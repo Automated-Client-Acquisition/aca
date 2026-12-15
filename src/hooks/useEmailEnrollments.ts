@@ -1,10 +1,11 @@
 import { useQuery, useMutation, useQueryClient, keepPreviousData } from "@tanstack/react-query";
+import type { Json } from "@/integrations/supabase/types";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { toast } from "sonner";
 import { chunkedMutate } from "@/hooks/crm/useContacts";
-import type { EmailSequenceEnrollment, EnrollmentStatus } from "@/types/email";
-import { describeEmailEnrollmentResult, normalizeEmailEnrollmentResult } from "@/lib/email-enrollment-result";
+import type { EmailSequenceEnrollment, EnrollmentStatus, SequenceSenderWait } from "@/types/email";
+import { describeEmailEnrollmentResult, normalizeEmailEnrollmentResult, readEnrollmentFunctionError } from "@/lib/email-enrollment-result";
 
 // ============================================================================
 // Queries
@@ -15,6 +16,7 @@ export interface EmailEnrollmentsFilters {
   pageSize?: number;
   search?: string;
   statusFilter?: EnrollmentStatus | "all";
+  includeSenderWait?: boolean;
 }
 
 export interface PaginatedEmailEnrollments {
@@ -31,15 +33,16 @@ export function useEmailEnrollments(sequenceId: string | undefined, filters?: Em
   const pageSize = filters?.pageSize ?? 50;
   const search = filters?.search;
   const statusFilter = filters?.statusFilter ?? "all";
+  const includeSenderWait = filters?.includeSenderWait ?? false;
 
   return useQuery({
-    queryKey: ["email-enrollments", sequenceId, { page, pageSize, search, statusFilter }, currentOrganization?.id],
+    queryKey: ["email-enrollments", sequenceId, { page, pageSize, search, statusFilter, includeSenderWait }, currentOrganization?.id],
     placeholderData: keepPreviousData,
+    refetchInterval: (query) => includeSenderWait && query.state.data?.data.some((lead) => lead.status === "active") ? 30_000 : false,
     queryFn: async (): Promise<PaginatedEmailEnrollments> => {
       if (!sequenceId || !currentOrganization) return { data: [], total: 0, page: 1, pageSize, totalPages: 0 };
 
       // Single server-side RPC handles search + status filter + pagination + all JOINs
-      // @ts-ignore - RPC exists but not in generated types
       const { data, error } = await supabase.rpc("search_sequence_enrollments", {
         p_sequence_id: sequenceId,
         p_search: search || null,
@@ -50,8 +53,18 @@ export function useEmailEnrollments(sequenceId: string | undefined, filters?: Em
 
       if (error) throw error;
 
-      const row = (data as any)?.[0] || { enrollments: [], total_count: 0 };
-      const enrollments = (row.enrollments || []) as EmailSequenceEnrollment[];
+      const row = data?.[0] || { enrollments: [], total_count: 0 };
+      const enrollments = (row.enrollments || []) as unknown as EmailSequenceEnrollment[];
+      if (includeSenderWait && enrollments.length) {
+        const { data: waits, error: waitError } = await supabase
+          .from("email_sequence_enrollments")
+          .select("id, sender_wait:metadata->sender_wait")
+          .eq("sequence_id", sequenceId)
+          .in("id", enrollments.map(({ id }) => id));
+        if (waitError) throw waitError;
+        const byId = new Map(waits?.map((row) => [row.id, row.sender_wait as unknown as SequenceSenderWait | null]));
+        for (const enrollment of enrollments) enrollment.sender_wait = byId.get(enrollment.id) ?? null;
+      }
       const total = Number(row.total_count) || 0;
 
       return {
@@ -86,7 +99,6 @@ export function useFetchAllEnrollmentIds() {
       let page = 1;
 
       while (true) {
-        // @ts-expect-error - RPC exists but not in generated types
         const { data, error } = await supabase.rpc("search_sequence_enrollments", {
           p_sequence_id: sequenceId,
           p_search: search || null,
@@ -97,7 +109,7 @@ export function useFetchAllEnrollmentIds() {
 
         if (error) throw error;
 
-        const row = (data as { enrollments?: { id: string }[] }[] | null)?.[0] || { enrollments: [] };
+        const row = data?.[0] || { enrollments: [] };
         const enrollments = (row.enrollments || []) as { id: string }[];
         allIds.push(...enrollments.map((e) => e.id));
 
@@ -239,7 +251,7 @@ export function useBulkEnrollLeads() {
             ...(delay_hours ? { delayHours: delay_hours } : {}),
           },
         });
-        if (error) throw error;
+        if (error) throw await readEnrollmentFunctionError(error);
         if (data?.error) throw new Error(data.error);
         return data;
       };
@@ -320,6 +332,72 @@ export function useUpdateEnrollmentStatus() {
     },
     onError: (error: Error) => {
       toast.error(`Failed to update enrollment: ${error.message}`);
+    },
+  });
+}
+
+/**
+ * A move applies only to the waiting step, is never a direct send, and starts
+ * a new thread. Recheck the waiting state and version before saving.
+ */
+export function useWaitingSenderAction() {
+  const { currentOrganization } = useAuth();
+  const client = useQueryClient();
+
+  return useMutation({
+    mutationFn: async ({ id, sequenceId, action }: { id: string; sequenceId: string; action: "move" | "retry" }) => {
+      if (!currentOrganization) throw new Error("No organization selected");
+      const { data: sequence, error: sequenceError } = await supabase.from("email_sequences")
+        .select("id").eq("id", sequenceId).eq("organization_id", currentOrganization.id).maybeSingle();
+      if (sequenceError) throw sequenceError;
+      if (!sequence) throw new Error("This sequence is not in the current workspace.");
+
+      const { data: enrollment, error } = await supabase.from("email_sequence_enrollments")
+        .select("id, status, current_step, updated_at, mailbox_id, metadata")
+        .eq("sequence_id", sequenceId).eq("id", id).maybeSingle();
+      if (error) throw error;
+      if (!enrollment || enrollment.current_step === null) throw new Error("This lead is no longer in the sequence.");
+      const metadata = typeof enrollment.metadata === "object" && enrollment.metadata && !Array.isArray(enrollment.metadata)
+        ? { ...enrollment.metadata } : {};
+      const wait = metadata.sender_wait as unknown as SequenceSenderWait | undefined;
+      const legacy = enrollment.status === "sender_disconnected";
+      if ((!legacy && enrollment.status !== "active") ||
+          (!legacy && (!wait || wait.reason === "daily_limit" || wait.reason === "replacement_unavailable")) ||
+          (action === "retry" && !legacy) ||
+          // A legacy worker never writes a sender_wait marker. Don’t expose
+          // reallocation until this lead is handled by the continuity worker.
+          (action === "move" && (legacy || !wait))) throw new Error("This lead is no longer waiting for that sender. Refresh and try again.");
+
+      const now = new Date().toISOString();
+      const nextMetadata: Record<string, Json | undefined> = { ...metadata };
+      if (action === "move") {
+        nextMetadata.sender_reassignment = {
+          step: enrollment.current_step,
+          from_mailbox_id: wait?.mailbox_id ?? enrollment.mailbox_id,
+          requested_at: now,
+        };
+        nextMetadata.sender_wait = {
+          reason: "replacement_unavailable",
+          mailbox_id: wait?.mailbox_id ?? enrollment.mailbox_id,
+        };
+      }
+      let update = supabase.from("email_sequence_enrollments")
+        .update({ metadata: nextMetadata, status: "active", next_send_at: now, updated_at: now })
+        .eq("id", id).eq("sequence_id", sequenceId)
+        .eq("status", enrollment.status!).eq("current_step", enrollment.current_step);
+      update = enrollment.updated_at ? update.eq("updated_at", enrollment.updated_at) : update.is("updated_at", null);
+      const { data: changed, error: updateError } = await update.select("id").maybeSingle();
+      if (updateError) throw updateError;
+      if (!changed) throw new Error("The lead changed while you were editing. Refresh and try again.");
+      return { sequenceId, action };
+    },
+    onSuccess: ({ sequenceId, action }) => {
+      void client.invalidateQueries({ queryKey: ["email-enrollments", sequenceId] });
+      void client.invalidateQueries({ queryKey: ["email-enrollment-counts", sequenceId] });
+      toast.success(action === "move" ? "Sender move queued" : "Original sender retry queued");
+    },
+    onError: (error: Error) => {
+      toast.error(error.message);
     },
   });
 }

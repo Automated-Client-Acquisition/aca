@@ -1,39 +1,42 @@
 import { useEffect, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
-import { OnboardingProgress } from "@/components/onboarding/OnboardingProgress";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { ArrowRight, Check } from "lucide-react";
 import { OnboardingWelcome } from "@/components/onboarding/OnboardingWelcome";
 import { OnboardingQuickSetup } from "@/components/onboarding/OnboardingQuickSetup";
 import { OnboardingQuickWin } from "@/components/onboarding/OnboardingQuickWin";
 import { OnboardingOutboundWin } from "@/components/onboarding/OnboardingOutboundWin";
 import { useOnboardingState, type OnboardingStep } from "@/hooks/useOnboardingState";
 import { loadPendingSignalSelection, type PendingSignalSelection } from "@/lib/signalSelection";
+import "@/styles/onboarding-account.css";
 
-// New streamlined 4-step flow (was 8 steps)
 const STEP_ORDER: OnboardingStep[] = [
-  'welcome',    // Intro splash
-  'setup',      // Quick AI setup (skippable)
-  'quick-win',  // Add first idea
-  'success',    // Done - redirect to outreach automations
+  "welcome",
+  "setup",
+  "quick-win",
+  "success",
 ];
+
+const HEADER_STAGES = [
+  { id: "welcome", label: "Welcome" },
+  { id: "setup", label: "Connect keys" },
+  { id: "quick-win", label: "First step" },
+] as const;
 
 export default function Onboarding() {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const { currentStep, updateStep, completeOnboarding, isCompleted } = useOnboardingState();
 
-  // Visitors who picked companies on /signals get an outbound first-win instead
-  // of the content-idea quick-win. Read once on mount; leave it in storage so the
-  // campaign builder can consume it after onboarding completes.
   const [pendingSelection] = useState<PendingSignalSelection | null>(() => loadPendingSignalSelection());
   const [isStartingOutbound, setIsStartingOutbound] = useState(false);
 
-  // Handle legacy steps by mapping them to new flow
-  const rawStep = searchParams.get('step') || currentStep || 'welcome';
+  const rawStep = searchParams.get("step") || currentStep || "welcome";
   const step = mapLegacyStep(rawStep as string);
+  const activeIdx = Math.max(0, HEADER_STAGES.findIndex((s) => s.id === step));
 
   useEffect(() => {
     if (isCompleted) {
-      navigate('/campaigns');
+      navigate("/campaigns");
     }
   }, [isCompleted, navigate]);
 
@@ -46,11 +49,9 @@ export default function Onboarding() {
     const currentIndex = STEP_ORDER.indexOf(step);
     if (currentIndex < STEP_ORDER.length - 1) {
       const nextStep = STEP_ORDER[currentIndex + 1];
-      if (nextStep === 'success') {
-        // Complete onboarding and land on outreach automations, matching
-        // the "book meetings" promise (not the content jobs list).
+      if (nextStep === "success") {
         await completeOnboarding.mutateAsync();
-        navigate('/campaigns');
+        navigate("/campaigns");
       } else {
         goToStep(nextStep);
       }
@@ -65,66 +66,115 @@ export default function Onboarding() {
   };
 
   const handleSkipSetup = () => {
-    // Skip to quick-win, user can set up later via checklist
-    goToStep('quick-win');
+    goToStep("quick-win");
   };
 
-  // Outbound first-win: finish onboarding and drop them straight into the
-  // campaign builder, which reads the still-stored selection as a draft list.
+  const handleSkipAll = async () => {
+    await completeOnboarding.mutateAsync();
+    navigate("/campaigns");
+  };
+
   const handleStartOutbound = async () => {
     setIsStartingOutbound(true);
     try {
       await completeOnboarding.mutateAsync();
-      navigate('/campaigns/new?source=public-signals');
+      navigate("/campaigns/new?source=public-signals");
     } catch {
       setIsStartingOutbound(false);
     }
   };
 
   return (
-    <div className="min-h-screen bg-background">
-      {step !== 'welcome' && step !== 'success' && (
-        <OnboardingProgress currentStep={step} />
-      )}
+    <div className="gs-shell">
+      <div className="gs-nav-wrap">
+        <header className="gs-header">
+          <div className="gs-header__inner">
+            <Link to="/campaigns" className="gs-brand" aria-label="ACA workspace">
+              <img src="/logo.svg" alt="ACA" width="76" height="28" />
+            </Link>
 
-      {step === 'welcome' && <OnboardingWelcome onNext={handleNext} />}
-      {step === 'setup' && (
-        <OnboardingQuickSetup
-          onNext={handleNext}
-          onBack={handleBack}
-          onSkip={handleSkipSetup}
-        />
-      )}
-      {step === 'quick-win' && (
-        pendingSelection ? (
-          <OnboardingOutboundWin
-            selection={pendingSelection}
-            onStartCampaign={handleStartOutbound}
-            onSkip={handleNext}
-            onBack={handleBack}
-            isStarting={isStartingOutbound}
-          />
-        ) : (
-          <OnboardingQuickWin onNext={handleNext} onBack={handleBack} />
-        )
-      )}
+            <nav className="gs-stepper" aria-label="Workspace onboarding steps">
+              {HEADER_STAGES.map((stage, idx) => {
+                const done = idx < activeIdx;
+                const current = idx === activeIdx;
+                return (
+                  <div
+                    key={stage.id}
+                    className={`gs-step${done ? " is-done" : ""}${current ? " is-current" : ""}`}
+                  >
+                    <span className="gs-step__num">
+                      {done ? <Check size={11} strokeWidth={2.8} /> : idx + 1}
+                    </span>
+                    <span className="gs-step__lbl">{stage.label}</span>
+                  </div>
+                );
+              })}
+            </nav>
+
+            <div className="gs-header__right">
+              <button
+                type="button"
+                className="gs-back-pill"
+                onClick={handleSkipAll}
+                style={{ cursor: "pointer" }}
+              >
+                <span>Skip to workspace</span>
+                <ArrowRight size={14} aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        </header>
+      </div>
+
+      <main className="gs-main">
+        {step === "welcome" && (
+          <OnboardingWelcome onNext={handleNext} onSkipAll={handleSkipAll} />
+        )}
+        {step === "setup" && (
+          <div className="gs-bezel gs-bezel--ready">
+            <div className="gs-card">
+              <OnboardingQuickSetup
+                onNext={handleNext}
+                onBack={handleBack}
+                onSkip={handleSkipSetup}
+              />
+            </div>
+          </div>
+        )}
+        {step === "quick-win" && (
+          <div className="gs-bezel gs-bezel--ready">
+            <div className="gs-card">
+              {pendingSelection ? (
+                <OnboardingOutboundWin
+                  selection={pendingSelection}
+                  onStartCampaign={handleStartOutbound}
+                  onSkip={handleNext}
+                  onBack={handleBack}
+                  isStarting={isStartingOutbound}
+                />
+              ) : (
+                <OnboardingQuickWin onNext={handleNext} onBack={handleBack} />
+              )}
+            </div>
+          </div>
+        )}
+      </main>
     </div>
   );
 }
 
-// Map legacy 8-step flow to new 4-step flow for backwards compatibility
 function mapLegacyStep(step: string): OnboardingStep {
   const legacyToNew: Record<string, OnboardingStep> = {
-    'welcome': 'welcome',
-    'llm': 'setup',
-    'media': 'setup',
-    'voice': 'setup',
-    'storage': 'setup',
-    'research': 'setup',
-    'publishing': 'setup',
-    'setup': 'setup',
-    'quick-win': 'quick-win',
-    'success': 'success',
+    welcome: "welcome",
+    llm: "setup",
+    media: "setup",
+    voice: "setup",
+    storage: "setup",
+    research: "setup",
+    publishing: "setup",
+    setup: "setup",
+    "quick-win": "quick-win",
+    success: "success",
   };
-  return legacyToNew[step] || 'welcome';
+  return legacyToNew[step] || "welcome";
 }

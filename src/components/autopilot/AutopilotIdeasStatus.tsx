@@ -16,7 +16,7 @@ export function AutopilotIdeasStatus({ autopilotId, className }: { autopilotId: 
   const state = fuelState(f, { ignorePause: true });
   const hungry = needsIdeas(state);
   const action = fuelAction(f.autopilot_id, state);
-  const href = hungry ? action.href : f.draws_from_all ? "/ideas" : `/ideas?feed=${f.autopilot_id}`;
+  const href = hungry ? action.href : f.draws_from_all ? "/strategy/ideas" : `/strategy/ideas?feed=${f.autopilot_id}`;
 
   return (
     <div

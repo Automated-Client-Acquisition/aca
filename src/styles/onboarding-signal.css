@@ -1,0 +1,98 @@
+.home-signal {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  align-items: end;
+  justify-items: center;
+  align-self: stretch;
+  min-width: 0;
+  min-height: clamp(440px, 33vw, 520px);
+}
+.home-signal__art {
+  position: absolute;
+  z-index: -1;
+  inset: -32px -8% 12px -8%;
+  overflow: hidden;
+  pointer-events: none;
+  mask-image: linear-gradient(90deg, transparent, black 14%, black 92%, transparent), linear-gradient(transparent, black 10%, black 81%, transparent);
+  mask-composite: intersect;
+}
+.home-signal__art img { width: 100%; height: 100%; object-fit: cover; object-position: center 38%; }
+.home-signal__record {
+  width: min(94%, 474px);
+  min-width: 0;
+  padding: 2px 21px 0;
+  margin-bottom: 4px;
+  color: #23332d;
+  background: #fff9eb;
+  border: 1px solid #e8dfc9;
+  border-radius: 12px;
+  box-shadow: 0 14px 34px -10px #09252588, 0 2px 3px #12292322;
+}
+.home-signal__head,
+.home-signal__foot,
+.home-signal__controls { display: flex; align-items: center; }
+.home-signal__head, .home-signal__foot { justify-content: space-between; gap: 8px; }
+.home-signal__head { min-height: 42px; border-bottom: 1px solid #dcd9c9; }
+.home-signal__head a,
+.home-signal__foot a,
+.home-signal__controls button,
+.home-signal__company { display: inline-flex; align-items: center; gap: 6px; }
+.home-signal__head a, .home-signal__foot a {
+  min-height: 42px;
+  font-size: 13px;
+  font-weight: 640;
+  color: #30524c;
+}
+.home-signal__head a > svg:first-child { color: #916623; }
+.home-signal__controls { gap: 1px; }
+.home-signal__controls button {
+  justify-content: center;
+  width: 37px;
+  min-height: 42px;
+  color: #31534c;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.home-signal__controls button:hover { background: #ebe8da; }
+.home-signal__controls span { color: #62685d; font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.home-signal__fact { padding: 13px 0 8px; }
+.home-signal__company {
+  max-width: 100%;
+  color: #182f2c;
+  font-size: clamp(22px, 2.4vw, 32px);
+  font-weight: 650;
+  letter-spacing: -.05em;
+  line-height: 1.12;
+  overflow-wrap: anywhere;
+}
+.home-signal__company svg { flex: none; color: #596c59; }
+.home-signal__record .home-signal__fact p {
+  margin-top: 5px;
+  color: #39483e;
+  font-size: 15px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.home-signal__foot { border-top: 1px solid #e5dfcd; }
+.home-signal__foot time { color: #666b60; font-size: 12px; }
+.home-signal__record a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.acq-world .acq-intro .home-signal__record :is(a, button):focus-visible { outline-color: #315f49; }
+
+@media (max-width: 850px) and (min-width: 701px) {
+  .home-signal { min-height: 390px; }
+  .home-signal__record { width: 100%; padding-inline: 14px; }
+}
+@media (max-width: 700px) {
+  .home-signal { min-height: clamp(285px, 73vw, 410px); width: min(100%, 480px); margin-inline: auto; }
+  .home-signal__art { inset: -17px -5% 34px; }
+  .home-signal__record { width: min(100%, 408px); margin: 0; padding-inline: 16px; }
+  .home-signal__fact { padding: 9px 0 8px; }
+  .home-signal__fact p { font-size: 14px; }
+}
+@media (max-width: 360px) {
+  .home-signal__record { padding-inline: 12px; }
+  .home-signal__controls button { width: 32px; }
+}

@@ -16,7 +16,11 @@ import {
   APP_URL,
   draftPlanNote,
 } from "../_shared/mcp-activation.ts";
-import { MCP_URL } from "../_shared/site-config.ts";
+import { APP_URL as ACA_APP_URL, MCP_URL } from "../_shared/site-config.ts";
+import { ApiError } from "../_shared/rest-api.ts";
+import { callTableColumnTool, isTableColumnTool, TABLE_COLUMN_TOOLS } from "../_shared/table-column-tools.ts";
+import * as creative from "../_shared/creative-strategy.ts";
+import * as concepts from "../_shared/creative-concepts.ts";
 import {
   createSchedulerPost,
   getSchedulerPost,
@@ -42,19 +46,42 @@ const headers = {
   "Content-Type": "application/json",
   "X-Content-Type-Options": "nosniff",
 };
-const SERVER_VERSION = "1.6.0";
+const SERVER_VERSION = "1.7.0";
 // Sent once at initialize. Clients that support it add this to the model's
 // context, so it decides when ACA is relevant and how to start.
 const SERVER_INSTRUCTIONS = [
   "ACA (Automated Client Acquisition) runs B2B outbound for the user: prospects, lead lists, LinkedIn and email campaigns, replies, and content.",
-  "Only use ACA tools when the user is asking about prospecting, outreach, their pipeline, replies, or ACA content. Do not bring ACA up in unrelated conversations.",
+  "Only use ACA tools when the user is asking about prospecting, outreach, their pipeline, replies, ACA data tables, or ACA content. Do not bring ACA up in unrelated conversations.",
   "At the start of an ACA task, call get_started. It returns the workspace stage and up to three next steps the user can choose from.",
+  "For creative strategy, call get_strategy_board. Research the audience and results, develop a concept with evidence and a success metric, read its production brief, then record what happened and what to change.",
   "Never invent people, emails, companies, or results. Contacts come from the user or from ACA. Report counts exactly as returned.",
   "Campaign, lead-magnet and social post tools create inactive drafts only. Sending, activation, scheduling or publishing posts, and connecting LinkedIn, mailboxes or social accounts happen in the ACA app; share the app_url a tool returns.",
   "Ask the user before any write.",
 ].join(" ");
 const protectedResourceMetadata =
   `${MCP_URL}/.well-known/oauth-protected-resource`;
+// Text-only pipelines. The connector never generates images, video or audio:
+// those pipelines run in the ACA app only (Claude directory policy).
+const MCP_TEXT_PIPELINES: string[] = [
+  "rich_article",
+  "social_media_post",
+  "instagram_carousel",
+  "video_script",
+];
+const READ_ONLY = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  openWorldHint: false,
+  idempotentHint: true,
+};
+const SAVE_DRAFT = {
+  readOnlyHint: false,
+  destructiveHint: false,
+  openWorldHint: false,
+  idempotentHint: false,
+};
+const conceptReference = { type: "string", description: "Concept UUID or code, e.g. C-014" };
+
 const tools: Record<
   string,
   {
@@ -380,6 +407,7 @@ const tools: Record<
       },
     },
   },
+  ...TABLE_COLUMN_TOOLS,
   create_lead_list: {
     description:
       "Create a manual ACA lead list. Use only after the user approves the list name and purpose.",
@@ -642,7 +670,7 @@ const tools: Record<
   },
   start_content_generation: {
     description:
-      "Start a content-generation job from an active blueprint. Sends prompts to external AI providers and may consume billable credits that cannot be undone. Generated content remains unapproved and unpublished.",
+      "Start a text content-generation job (articles, social post captions, carousel copy rendered on templates, video scripts) from an active blueprint. Sends prompts to external AI text models and may consume billable credits that cannot be undone. Generated content remains unapproved and unpublished. Image and video generation are only available in the ACA app.",
     scope: "content:write",
     annotations: {
       readOnlyHint: false,
@@ -657,16 +685,7 @@ const tools: Record<
         blueprint_id: { type: "string" },
         pipeline: {
           type: "string",
-          enum: [
-            "rich_article",
-            "social_media_post",
-            "instagram_carousel",
-            "image_only",
-            "ugc_video",
-            "generative_video_oneshot",
-            "video_script",
-            "storyboard_video_longform",
-          ],
+          enum: MCP_TEXT_PIPELINES,
         },
         items: {
           type: "array",
@@ -773,7 +792,7 @@ const tools: Record<
     annotations: {
       readOnlyHint: true,
       destructiveHint: false,
-      openWorldHint: false,
+      openWorldHint: true,
       idempotentHint: true,
     },
     schema: { type: "object", properties: {} },
@@ -833,7 +852,7 @@ const tools: Record<
     annotations: {
       readOnlyHint: false,
       destructiveHint: false,
-      openWorldHint: false,
+      openWorldHint: true,
       idempotentHint: false,
     },
     schema: {
@@ -871,6 +890,172 @@ const tools: Record<
         range_start: { type: "string" },
         range_end: { type: "string" },
         timezone: { type: "string" },
+      },
+    },
+  },
+  get_strategy_board: {
+    description:
+      "Start Creative Strategist for organic content and paid creative. Returns audiences, products, customer evidence, concepts, open tests and recent learnings. Then use list_winners, create_concepts, get_concept_handoff and record_concept_learning.",
+    scope: "content:read",
+    annotations: READ_ONLY,
+    schema: { type: "object", properties: {} },
+  },
+  list_winners: {
+    description:
+      "Read creative research and performance examples: measured organic posts, workspace Meta ads, long-running competitor ads and trending posts. For organic, start with own_post and trending. Use the returned type and id to cite the example in a concept.",
+    scope: "content:read",
+    annotations: READ_ONLY,
+    schema: {
+      type: "object",
+      properties: {
+        source: { type: "string", enum: [...concepts.WINNER_SOURCES] },
+        days: { type: "integer", minimum: 1, maximum: 180 },
+        limit: { type: "integer", minimum: 1, maximum: 90 },
+      },
+    },
+  },
+  get_teardown: {
+    description: "Read a trending organic post and any existing teardown. Pass the id of a research_content result from list_winners.",
+    scope: "content:read",
+    annotations: READ_ONLY,
+    schema: {
+      type: "object",
+      required: ["id"],
+      properties: { id: { type: "string" } },
+    },
+  },
+  list_concepts: {
+    description:
+      "Read organic or paid concepts with their saved strategy, evidence, production status and available results. Supply a UUID or code to get one concept. For organic, compare measured engagement lift with the account baseline and check the sample size.",
+    scope: "content:read",
+    annotations: READ_ONLY,
+    schema: {
+      type: "object",
+      properties: {
+        concept: conceptReference,
+        channel: { type: "string", enum: [...creative.CHANNELS] },
+        status: { type: "string", description: "Comma-separated concept statuses: idea, approved, launched, briefed, retired" },
+        limit: { type: "integer", minimum: 1, maximum: 90 },
+      },
+    },
+  },
+  create_concepts: {
+    description:
+      "Save up to six new concept drafts, after the user approves the write. Match the requested channel, platform and medium, defaulting to organic when unspecified. Include the audience, objective, insight, hypothesis, evidence, success metric and production direction. Text can have no visual. Review, edit and approve the drafts in ACA.",
+    scope: "content:write",
+    annotations: SAVE_DRAFT,
+    schema: {
+      type: "object",
+      required: ["concepts"],
+      properties: {
+        concepts: {
+          type: "array", minItems: 1, maxItems: 6,
+          items: {
+            type: "object",
+            required: ["title", "premise"],
+            properties: {
+              title: { type: "string" },
+              premise: { type: "string" },
+              channel: { type: "string", enum: [...creative.CHANNELS] },
+              platform: { type: "string", enum: [...creative.PLATFORMS] },
+              format: { type: "string", enum: [...creative.FORMATS] },
+              hook: { type: "string" },
+              body: { type: "string" },
+              cta: { type: "string" },
+              visual: { type: "string" },
+              strategy: {
+                type: "object",
+                properties: {
+                  audience: { type: "string" },
+                  objective: { type: "string" },
+                  insight: { type: "string" },
+                  hypothesis: { type: "string" },
+                  success_metric: { type: "string" },
+                  production_notes: { type: "string" },
+                },
+              },
+              evidence: {
+                type: "array",
+                items: {
+                  type: "object",
+                  required: ["type", "id"],
+                  properties: {
+                    type: { type: "string", enum: [...creative.CONCEPT_EVIDENCE_TYPES] },
+                    id: { type: "string", description: "Source identifier, or an HTTPS reference for type url" },
+                    title: { type: "string" },
+                    note: { type: "string" },
+                  },
+                },
+              },
+              inspired_by: {
+                type: "array",
+                items: {
+                  type: "object",
+                  required: ["type", "id"],
+                  properties: {
+                    type: { type: "string", enum: [...creative.INSPIRED_BY_TYPES] },
+                    id: { type: "string" },
+                    note: { type: "string" },
+                  },
+                },
+              },
+              change: { type: "string", enum: [...creative.CONCEPT_CHANGES] },
+            },
+          },
+        },
+      },
+    },
+  },
+  get_concept_handoff: {
+    description:
+      "Read a saved concept's production brief for a writer, designer or producer. Includes audience, objective, evidence, hypothesis, success metric, copy, visual direction and production notes.",
+    scope: "content:read",
+    annotations: READ_ONLY,
+    schema: {
+      type: "object",
+      required: ["concept"],
+      properties: { concept: conceptReference },
+    },
+  },
+  create_concept_post_draft: {
+    description:
+      "Create an inactive Calendar draft from a concept already approved in ACA, keeping the concept attached for performance measurement. Use only after the user approves the write. Get account IDs with list_scheduler_accounts. The user schedules or publishes in ACA.",
+    scope: "content:write",
+    annotations: { ...SAVE_DRAFT, openWorldHint: true },
+    schema: {
+      type: "object",
+      required: ["concept", "accounts"],
+      properties: {
+        concept: conceptReference,
+        accounts: { type: "array", minItems: 1, maxItems: 30, items: { type: "string" } },
+      },
+    },
+  },
+  get_creative_performance: {
+    description: "Read performance of linked creative briefs, grouped by angle, hook, format, platform, audience or brief. For organic concept-level results, use list_concepts.",
+    scope: "content:read",
+    annotations: READ_ONLY,
+    schema: {
+      type: "object",
+      properties: {
+        channel: { type: "string", enum: [...creative.CHANNELS] },
+        group_by: { type: "string", enum: [...creative.GROUP_BY] },
+        days: { type: "integer", minimum: 1, maximum: 180 },
+      },
+    },
+  },
+  record_concept_learning: {
+    description:
+      "After user approval, save the latest observation and next action for a concept. Refer to the measured metric, timeframe, sample and source, or say what data is pending and when to review.",
+    scope: "content:write",
+    annotations: { ...SAVE_DRAFT, destructiveHint: true },
+    schema: {
+      type: "object",
+      required: ["concept", "observation", "next_step"],
+      properties: {
+        concept: conceptReference,
+        observation: { type: "string" },
+        next_step: { type: "string" },
       },
     },
   },
@@ -958,6 +1143,16 @@ async function call(
   assertScope(caller, definition.scope);
   const supabase = db();
   const org = caller.organization_id;
+  if (isTableColumnTool(name)) {
+    try {
+      return await callTableColumnTool(name, supabase, org, args);
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.status >= 500) throw error;
+      const code = error.status === 404 ? "NOT_FOUND" : error.status === 409 ? "CONFLICT" :
+        error.status === 403 ? "FORBIDDEN" : "VALIDATION_ERROR";
+      throw new OAuthError(code, error.message, error.status);
+    }
+  }
   if (name === "get_started") {
     const { data: workspace, error } = await supabase.from("organizations")
       .select("id,name,plan_tier,limits").eq("id", org).maybeSingle();
@@ -1752,18 +1947,11 @@ async function call(
   if (name === "start_content_generation") {
     const blueprintId = requireString(args, "blueprint_id");
     const pipeline = requireString(args, "pipeline");
-    const validPipelines = new Set([
-      "rich_article",
-      "social_media_post",
-      "instagram_carousel",
-      "image_only",
-      "ugc_video",
-      "generative_video_oneshot",
-      "video_script",
-      "storyboard_video_longform",
-    ]);
-    if (!validPipelines.has(pipeline)) {
-      throw new OAuthError("VALIDATION_ERROR", "Unsupported content pipeline");
+    if (!MCP_TEXT_PIPELINES.includes(pipeline)) {
+      throw new OAuthError(
+        "VALIDATION_ERROR",
+        "This pipeline isn't available through the connector. Image and video generation run in the ACA app.",
+      );
     }
     const rawItems = args.items;
     if (!Array.isArray(rawItems) || !rawItems.length || rawItems.length > 10) {
@@ -1817,6 +2005,8 @@ async function call(
           pipeline,
           model_config: blueprint.model_config || {},
           auto_approve_all: false,
+          // The connector only writes text; never generate post images here.
+          skip_image_generation: true,
         },
         progress: { total: items.length, completed: 0, failed: 0 },
         cost: { estimated: items.length * 0.05, current: 0 },
@@ -2007,9 +2197,106 @@ async function call(
       plan_note: draftPlanNote(plan.tier, plan.limits, "lead_magnets"),
     };
   }
+  const strategy = await creativeStrategyTool(name, args, caller, supabase);
+  if (strategy !== undefined) return strategy;
   const scheduled = await schedulerTool(name, args, org);
   if (scheduled !== undefined) return scheduled;
   throw new OAuthError("NOT_FOUND", `Tool not implemented: ${name}`, 404);
+}
+
+async function creativeStrategyTool(
+  name: string,
+  args: Record<string, unknown>,
+  caller: McpCaller,
+  supabase: ReturnType<typeof db>,
+): Promise<unknown> {
+  const org = caller.organization_id;
+  const actor = { label: "MCP", userId: caller.user_id };
+  const app_url = creative.boardUrl();
+  try {
+    switch (name) {
+      case "get_strategy_board":
+        return {
+          ...await creative.getStrategyBoard(supabase, org),
+          next_steps: [
+            "Read list_winners for measured examples and inspect promising organic research with get_teardown.",
+            "Save ideas with create_concepts and read the production brief with get_concept_handoff.",
+            "Approve a concept in ACA, then use create_concept_post_draft for supported organic formats or hand the brief to production.",
+            "Review results with list_concepts and save the next action with record_concept_learning.",
+          ],
+        };
+      case "list_winners":
+        return await concepts.listWinners(supabase, org, args);
+      case "get_teardown":
+        return await creative.getTeardown(supabase, org, requireString(args, "id"));
+      case "list_concepts":
+        return await creative.listConcepts(supabase, org, { ...args, limit: args.limit ?? 15 });
+      case "create_concepts": {
+        if (!Array.isArray(args.concepts) || !args.concepts.length || args.concepts.length > 6) {
+          throw new OAuthError("VALIDATION_ERROR", "concepts needs one to six drafts");
+        }
+        const drafts = args.concepts.map((item: unknown) => {
+          if (!item || typeof item !== "object" || Array.isArray(item)) {
+            throw new OAuthError("VALIDATION_ERROR", "Each concept must be an object");
+          }
+          const draft = item as Record<string, unknown>;
+          const { channel, platform, format, hook, body, cta, visual, strategy, evidence, inspired_by, change } = draft;
+          return {
+            title: requireString(draft, "title"),
+            premise: requireString(draft, "premise"),
+            channel, platform, format, hook, body, cta, visual, strategy, evidence, inspired_by, change,
+            status: "idea",
+          };
+        });
+        return {
+          ...await creative.upsertConcepts(supabase, org, { concepts: drafts }, actor),
+          app_url,
+        };
+      }
+      case "get_concept_handoff":
+        return {
+          ...await concepts.getConceptHandoff(supabase, org, requireString(args, "concept")),
+          app_url,
+        };
+      case "create_concept_post_draft": {
+        const concept = requireString(args, "concept");
+        const { accounts } = args;
+        if (!Array.isArray(accounts) || !accounts.length || accounts.length > 30 || accounts.some((id) => typeof id !== "string" || !id.trim())) {
+          throw new OAuthError("VALIDATION_ERROR", "accounts needs one to thirty account IDs");
+        }
+        const { brief, concept: saved } = await concepts.getConceptHandoff(supabase, org, concept);
+        if (brief.channel !== "organic") {
+          throw new OAuthError("VALIDATION_ERROR", "Calendar drafts require an organic concept");
+        }
+        if (saved.status !== "approved" && !(saved.status === "launched" && saved.post_group_id)) {
+          throw new OAuthError("CONFLICT", "Approve the concept in ACA before creating its Calendar draft");
+        }
+        return {
+          app_url: `${ACA_APP_URL}/calendar`,
+          ...await concepts.launchConcept(supabase, org, { concept, accounts, require_approved: true }, actor),
+        };
+      }
+      case "get_creative_performance":
+        return await creative.getPerformance(supabase, org, args);
+      case "record_concept_learning":
+        return {
+          ...await concepts.recordConceptLearning(supabase, org, requireString(args, "concept"), args),
+          app_url,
+        };
+      default:
+        return undefined;
+    }
+  } catch (error) {
+    if (!(error instanceof creative.CreativeError)) throw error;
+    const code = error.status === 404
+      ? "NOT_FOUND"
+      : error.status === 409
+      ? "CONFLICT"
+      : error.status >= 500
+      ? "UPSTREAM_ERROR"
+      : "VALIDATION_ERROR";
+    throw new OAuthError(code, error.message, error.status >= 500 ? 502 : error.status);
+  }
 }
 
 /** Social Scheduler tools: reads and inactive drafts only (publishing stays in the app). */
@@ -2019,7 +2306,7 @@ async function schedulerTool(
   org: string,
 ): Promise<unknown> {
   const supabase = db();
-  const app_url = `${APP_URL}/scheduler`;
+  const app_url = `${APP_URL}/calendar`;
   try {
     if (name === "list_scheduler_accounts") {
       return { ...(await listSchedulerAccounts(supabase, org)), app_url };
@@ -2075,6 +2362,15 @@ async function schedulerTool(
   }
 }
 
+// Directory review requires a human-readable title on every tool.
+function toolTitle(name: string) {
+  const words = name.split("_").map((w) =>
+    w === "aca" ? "ACA" : w === "dbr" ? "DBR" : w
+  );
+  const text = words.join(" ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { status: 204, headers });
@@ -2125,9 +2421,10 @@ Deno.serve(async (req) => {
           result: {
             tools: Object.entries(tools).map(([name, tool]) => ({
               name,
+              title: toolTitle(name),
               description: tool.description,
               inputSchema: tool.schema,
-              annotations: tool.annotations,
+              annotations: { title: toolTitle(name), ...tool.annotations },
             })),
           },
         }),

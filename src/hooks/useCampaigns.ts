@@ -414,6 +414,15 @@ export function useStartCampaign() {
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ["linkedin-campaigns"] });
       queryClient.invalidateQueries({ queryKey: ["linkedin-campaign", currentOrganization?.id, data.id] });
+      // AI fit criteria: start checking the audience now instead of waiting
+      // for the next worker tick. Fire and forget; the cron catches up anyway.
+      const aiFit = (data as { enroll_filter_criteria?: { ai_fit?: { text?: string } } })
+        .enroll_filter_criteria?.ai_fit;
+      if (aiFit?.text?.trim()) {
+        void supabase.functions.invoke("lead-fit-check", {
+          body: { mode: "process", targetType: "campaign", targetId: data.id },
+        });
+      }
       toast.success("Campaign started");
     },
     onError: (error) => {

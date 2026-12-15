@@ -7,7 +7,7 @@ import { FilterDialog, FilterConfig } from "../FilterDialog";
 import { DataTable, DataTableColumn } from "../DataTable";
 import { TablePagination } from "../TablePagination";
 import { BulkActionsToolbar } from "../BulkActionsToolbar";
-import { AssetEmptyState } from "../assets/AssetEmptyState";
+import { AssetAddButton, AssetEmptyState, AssetLoadError } from "../assets/AssetEmptyState";
 import { StrategyDetailDialog } from "./StrategyDetailDialog";
 import type { SortConfig } from "@/lib/tableUtils";
 import { sortData, loadColumnConfig, saveColumnConfig, formatDate } from "@/lib/tableUtils";
@@ -22,7 +22,7 @@ interface StrategiesTableProps {
 }
 
 export function StrategiesTable({ onAdd }: StrategiesTableProps) {
-  const { documents, isLoading, updateDocument, deleteDocument, deleteBulkDocuments, isUpdating, isDeletingBulk } = useStrategyDocuments();
+  const { documents, isLoading, error, updateDocument, deleteDocument, deleteBulkDocuments, isUpdating, isDeletingBulk } = useStrategyDocuments();
   const [searchQuery, setSearchQuery] = useState("");
   const [filters, setFilters] = useState<Record<string, any>>({});
   const [filterDialogOpen, setFilterDialogOpen] = useState(false);
@@ -200,9 +200,14 @@ export function StrategiesTable({ onAdd }: StrategiesTableProps) {
 
   if (isLoading) return <div className="space-y-4"><Skeleton className="h-12 w-full" /><Skeleton className="h-[600px] w-full" /></div>;
 
+  if (error && !documents.length) return <AssetLoadError />;
+  if (documents.length === 0 && onAdd) return <AssetEmptyState type="strategies" onAdd={onAdd} />;
+
   return (
     <>
       <ContentToolbar
+        responsive
+        actions={onAdd && <AssetAddButton type="strategies" onAdd={onAdd} />}
         searchValue={searchQuery}
         onSearchChange={setSearchQuery}
         activeFilters={activeFilters}
@@ -226,7 +231,6 @@ export function StrategiesTable({ onAdd }: StrategiesTableProps) {
           setDetailsDialogOpen(true);
         }}
         emptyMessage="No strategy documents found. Create your first strategy to get started."
-        emptyState={onAdd ? <AssetEmptyState type="strategies" onAdd={onAdd} /> : undefined}
         selectable={true}
         selectedIds={selectedIds}
         onSelectionChange={setSelectedIds}

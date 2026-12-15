@@ -40,7 +40,7 @@ export function OnboardingOutboundWin({
             <p className="text-muted-foreground">
               You picked <strong>{signals.length.toLocaleString()}</strong>{" "}
               {signals.length === 1 ? "company" : "companies"} from the signal tracker. Let's turn them
-              into your first outbound campaign — ACA will source the contacts and write around the trigger.
+              into your first outbound campaign. ACA will source the contacts and write around the trigger.
             </p>
           </div>
         </div>

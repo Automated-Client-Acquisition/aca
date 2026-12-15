@@ -7,7 +7,7 @@ stop. This policy sets the rules.
 ## Who it covers
 
 - **ACA Cloud**, the hosted app, and **ACA's network services** (Microsoft 365 tenants, the warmup
-  network and the lead pool, including through `/v1/network`). Breaking this policy ends your access
+  network, including through `/v1/network`). Breaking this policy ends your access
   to them.
 - **Self-hosted ACA.** The software is yours to run under the [license](LICENSE.md). We can't police
   your server, but these rules describe the only way we support using ACA, and the network services

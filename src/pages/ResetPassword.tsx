@@ -5,9 +5,10 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "@/hooks/use-toast";
-import { Loader2, Eye, EyeOff, XCircle } from "lucide-react";
+import { Loader2, Eye, EyeOff, XCircle, ArrowLeft, ArrowRight } from "lucide-react";
+import { APP_HOME } from "@/components/hub/hubs";
 import "@/styles/aca-home.css";
-import { Logo } from "@/components/marketing/Logo";
+import "@/styles/marketing-system.css";
 
 const resetPasswordSchema = z.object({
   password: z
@@ -96,7 +97,7 @@ export default function ResetPassword() {
         toast({ title: "Couldn't update your password", description: detail, variant: "destructive" });
       } else {
         toast({ title: "Password updated", description: "Your password has been reset." });
-        navigate("/jobs");
+        navigate(APP_HOME);
       }
     } catch {
       const detail = "Couldn't reach the server. Check your connection and try again.";
@@ -107,12 +108,33 @@ export default function ResetPassword() {
     }
   };
 
+  const navChrome = (
+    <div className="aca-auth-nav-wrap">
+      <header className="aca-auth-nav">
+        <div className="aca-auth-nav__inner">
+          <Link to="/" className="aca-auth-nav__brand" aria-label="ACA home">
+            <img src="/logo.svg" alt="ACA" width="76" height="28" />
+          </Link>
+          <div className="aca-auth-nav__right">
+            <Link to="/auth?mode=login" className="aca-auth-nav__btn aca-auth-nav__btn--ghost">
+              <ArrowLeft size={14} />
+              <span>Sign in</span>
+            </Link>
+          </div>
+        </div>
+      </header>
+    </div>
+  );
+
   if (isValidSession === null) {
     return (
-      <div className="aca-marketing aca-auth-shell">
-        <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 16 }}>
-          <Loader2 className="h-8 w-8 animate-spin" style={{ color: "var(--accent)" }} />
-          <p style={{ color: "#6B6759" }}>Validating reset link…</p>
+      <div className="aca-marketing aca-auth-shell aca-auth-shell--unified">
+        {navChrome}
+        <div className="aca-auth-center">
+          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 16 }}>
+            <Loader2 className="h-8 w-8 animate-spin" style={{ color: "#d9462f" }} />
+            <p style={{ color: "#686863" }}>Validating reset link…</p>
+          </div>
         </div>
       </div>
     );
@@ -120,35 +142,37 @@ export default function ResetPassword() {
 
   if (!isValidSession) {
     return (
-      <div className="aca-marketing aca-auth-shell">
-        <div className="aca-auth-card">
-          <div className="aca-auth-logo">
-            <Link to="/"><Logo size={36} /></Link>
+      <div className="aca-marketing aca-auth-shell aca-auth-shell--unified">
+        {navChrome}
+        <div className="aca-auth-center">
+          <div className="aca-auth-bezel">
+            <div className="aca-auth-card">
+              <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 12, padding: "8px 0 20px" }}>
+                <XCircle className="w-10 h-10" style={{ color: "#d9462f" }} />
+              </div>
+              <h1>Invalid or <em>expired</em> link.</h1>
+              <p className="aca-auth-sub">
+                {linkError
+                  ? `${linkError} Request a new one to continue.`
+                  : "Reset links work once and expire quickly. Request a new one to continue."}
+              </p>
+              <button className="aca-auth-submit" onClick={() => navigate("/forgot-password")}>
+                Request new link <ArrowRight size={14} />
+              </button>
+            </div>
           </div>
-          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 12, padding: "12px 0 24px" }}>
-            <XCircle className="w-10 h-10" style={{ color: "var(--accent)" }} />
-          </div>
-          <h1>Invalid or <em>expired</em> link.</h1>
-          <p className="aca-auth-sub">
-            {linkError
-              ? `${linkError} Request a new one to continue.`
-              : "Reset links work once and expire quickly. Request a new one to continue."}
-          </p>
-          <button className="aca-auth-submit" onClick={() => navigate("/forgot-password")}>
-            Request new link →
-          </button>
         </div>
       </div>
     );
   }
 
   return (
-    <div className="aca-marketing aca-auth-shell">
-      <div className="aca-auth-card">
-        <div className="aca-auth-logo">
-          <Link to="/"><Logo size={36} /></Link>
-        </div>
-        <h1>Set a new <em>password</em>.</h1>
+    <div className="aca-marketing aca-auth-shell aca-auth-shell--unified">
+      {navChrome}
+      <div className="aca-auth-center">
+        <div className="aca-auth-bezel">
+          <div className="aca-auth-card">
+            <h1>Set a new <em>password</em>.</h1>
         <p className="aca-auth-sub">Enter your new password below.</p>
 
         {submitError && (
@@ -219,6 +243,8 @@ export default function ResetPassword() {
             {isLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : "Reset password →"}
           </button>
         </form>
+          </div>
+        </div>
       </div>
     </div>
   );

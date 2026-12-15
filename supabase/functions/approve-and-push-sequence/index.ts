@@ -191,8 +191,8 @@ async function approveAndPushOne(
       progressId: sequence.progress_id,
       internalCampaignId: sequence.campaign_id,
     };
-  } else if (toolType === 'instantly') {
-    pushFunction = 'push-to-instantly';
+  } else if (toolType === 'instantly' || toolType === 'plusvibe') {
+    pushFunction = toolType === 'plusvibe' ? 'push-to-plusvibe' : 'push-to-instantly';
     pushBody = {
       connectionId: nodeConfig?.connectionId,
       campaignId: nodeConfig?.externalCampaignId,
@@ -316,7 +316,7 @@ async function approveAndPushOne(
       progress_id: sequence.progress_id,
       contact_id: sequence.contact_id,
       node_id: 'review-approved',
-      node_type: toolType === 'zapmail' ? 'sendToZapMail' : toolType === 'leadconnector' ? 'sendToLeadConnector' : toolType === 'instantly' ? 'sendToInstantly' : 'sendToSmartlead',
+      node_type: toolType === 'zapmail' ? 'sendToZapMail' : toolType === 'leadconnector' ? 'sendToLeadConnector' : toolType === 'instantly' ? 'sendToInstantly' : toolType === 'plusvibe' ? 'sendToPlusVibe' : 'sendToSmartlead',
       action_type: 'email_handoff',
       channel: 'email',
       status: 'success',

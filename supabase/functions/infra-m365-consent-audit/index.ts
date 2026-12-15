@@ -34,6 +34,7 @@ import {
   GRAPH_MAIL_SEND_ROLE_ID,
   GRAPH_MAIL_READWRITE_ROLE_ID,
 } from '../_shared/m365-client.ts';
+import { isServiceRoleRequest } from '../_shared/org-access.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -53,6 +54,13 @@ interface TenantReport {
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response(null, { headers: corsHeaders });
+
+  // Internal only: cron, workers and other functions send the service key.
+  if (!isServiceRoleRequest(req)) {
+    return new Response(JSON.stringify({ error: 'Unauthorized' }), {
+      status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    });
+  }
 
   const supabase = createClient(
     Deno.env.get('SUPABASE_URL')!,

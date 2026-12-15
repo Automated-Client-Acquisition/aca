@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { AppLayout } from "@/components/AppLayout";
+import { HubNav } from "@/components/hub/HubNav";
 import { UserProfileMenu } from "@/components/UserProfileMenu";
 import { AssetsHeader } from "@/components/AssetsHeader";
 import { AssetsTabs } from "@/components/AssetsTabs";
@@ -86,6 +87,7 @@ const Assets = () => {
       <div className="flex-1 p-4 sm:p-8">
         <div className="max-w-[1600px] mx-auto">
           <AssetsHeader onStarterPackClick={() => setStarterPackDialogOpen(true)} />
+          <HubNav className="mb-6" />
           <BrandKitDefaultsCard
             activeTab={activeTab}
             onOpenTab={openTabFromCard}
@@ -95,7 +97,7 @@ const Assets = () => {
             }}
           />
           <div ref={tabsRef} className="scroll-mt-4" />
-          <AssetsTabs value={activeTab} onTabChange={setActiveTab} onAdd={() => openAddDialog(activeTab)}>
+          <AssetsTabs value={activeTab} onTabChange={setActiveTab}>
             <TabsContent value="brands" className="mt-0">
               <BrandVoicesTable onAdd={() => setBrandVoiceDialogOpen(true)} />
             </TabsContent>

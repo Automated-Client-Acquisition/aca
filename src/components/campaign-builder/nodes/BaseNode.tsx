@@ -29,6 +29,7 @@ export interface BaseNodeProps {
   variant?:
     | "smartlead"
     | "instantly"
+    | "plusvibe"
     | "leadconnector"
     | "zapmail"
     | "enrichment"
@@ -68,8 +69,11 @@ const CHANNEL_CHIPS: Record<string, { name: string; tone: NodeTone; logo: Lucide
 const VARIANT_CHIPS: Record<string, { name: string; tone: NodeTone }> = {
   smartlead: { name: "Smartlead", tone: TONES.linkedin },
   instantly: { name: "Instantly", tone: TONES.gold },
+  plusvibe: { name: "PlusVibe", tone: TONES.violet },
   leadconnector: { name: "LeadConnector", tone: TONES.green },
-  zapmail: { name: "ZapMail", tone: TONES.email },
+  // The sendToZapMail step enrolls people in one of the org's own email sequences;
+  // "zapmail" is a legacy internal name, not the ZapMail product.
+  zapmail: { name: "Email sequence", tone: TONES.email },
   enrichment: { name: "Enrichment", tone: TONES.gold },
   notion: { name: "Notion", tone: TONES.neutral },
 };
@@ -90,12 +94,12 @@ function nodeChip(category: BaseNodeProps["category"], channel?: ChannelType, va
 }
 
 const HANDLE_CLASS =
-  "!w-2 !h-2 !border-0 !bg-stone-400 dark:!bg-stone-500 ring-2 ring-card transition-[width,height,opacity] before:absolute before:-inset-3 before:rounded-full group-hover/sequence-node:!w-3 group-hover/sequence-node:!h-3 hover:!bg-amber-600 hover:ring-amber-500/20";
+  "!h-2 !w-2 !border !border-muted-foreground !bg-background transition-[width,height,opacity,border-color,background-color] before:absolute before:-inset-3 before:rounded-full group-hover/sequence-node:!h-2.5 group-hover/sequence-node:!w-2.5 hover:!border-primary hover:!bg-primary";
 
 const ADD_BUTTON_CLASS =
-  "nodrag nopan pointer-events-auto flex items-center justify-center rounded-full border border-dashed border-[#ccc6b5] bg-card text-muted-foreground shadow-sm transition-colors hover:border-solid hover:border-amber-500 hover:text-amber-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 dark:border-stone-600";
+  "nodrag nopan pointer-events-auto grid place-items-center rounded-full border bg-background text-muted-foreground shadow-sm transition-colors hover:border-primary hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40";
 
-const CARD_BORDER = "border-[#ddd8ca] dark:border-stone-700/80";
+const CARD_BORDER = "border-border hover:border-foreground/30";
 
 export function BaseNode({
   icon,
@@ -142,12 +146,10 @@ export function BaseNode({
   return (
     <div
       className={cn(
-        "group/sequence-node relative w-[320px] text-card-foreground",
-        !compact && "rounded-xl border border-t-[3px] bg-card shadow-[0_1px_2px_rgba(35,35,31,0.06)] transition-[border-color,box-shadow] hover:shadow-[0_4px_14px_rgba(35,35,31,0.08)]",
+        "group/sequence-node relative w-[300px] text-card-foreground",
+        !compact && "rounded-xl border bg-card shadow-sm transition-[border-color,box-shadow]",
         !compact && (hasErrors ? "border-destructive/60" : CARD_BORDER),
-        selected && !compact &&
-          "border-amber-500/80 dark:border-amber-500/80 ring-1 ring-amber-500/30 shadow-[0_3px_12px_rgba(245,158,11,0.1)]",
-        !compact && chip.tone.stripe,
+        selected && !compact && "border-primary ring-2 ring-primary/20",
       )}
     >
       {handles.target && (
@@ -162,29 +164,30 @@ export function BaseNode({
 
       {compact ? (
         <div className={cn(
-          "mx-auto flex w-fit max-w-[288px] items-center rounded-full border bg-card shadow-[0_1px_2px_rgba(35,35,31,0.06)]",
-          stacked ? "gap-2.5 py-2 pl-3.5 pr-5" : "gap-2 py-2 pl-2 pr-4",
+          "mx-auto flex w-fit max-w-[280px] items-center rounded-xl border bg-card shadow-sm transition-[border-color,box-shadow]",
+          stacked ? "gap-2.5 px-3 py-2.5" : "gap-2.5 px-3 py-2",
           CARD_BORDER,
-          selected && "border-amber-500/80 ring-1 ring-amber-500/30 dark:border-amber-500/80",
+          selected && "border-primary ring-2 ring-primary/20",
         )}>
           <div className={cn(
-            "flex shrink-0 items-center justify-center",
-            stacked ? "text-muted-foreground [&_svg]:h-4 [&_svg]:w-4" : cn("h-6 w-6 rounded-full [&_svg]:h-3.5 [&_svg]:w-3.5", chip.tone.chip),
+            "grid h-7 w-7 shrink-0 place-items-center rounded-lg [&_svg]:h-3.5 [&_svg]:w-3.5",
+            chip.tone.chip,
           )}>
             {icon}
           </div>
           {stacked ? (
             <div className="min-w-0">
-              <p className="truncate text-[13px] font-semibold leading-5 tracking-[-0.015em]" title={displayLabel}>{displayLabel}</p>
+              <span className="block text-[10px] uppercase tracking-wide text-muted-foreground">{chip.name}</span>
+              <p className="truncate text-sm font-medium leading-5" title={displayLabel}>{displayLabel}</p>
               <p className="truncate text-xs leading-4 text-muted-foreground" title={sublabel}>{sublabel}</p>
             </div>
           ) : (
           <div className="flex min-w-0 flex-1 items-center gap-1.5">
-            <p className="truncate text-[13px] font-semibold leading-5 tracking-[-0.015em]" title={displayLabel}>
+            <p className="truncate text-sm font-medium leading-5" title={displayLabel}>
               {displayLabel}
             </p>
             {sublabel && category === "control" && !displayLabel.endsWith(` ${sublabel}`) && (
-              <p className="shrink-0 text-[13px] leading-5 text-muted-foreground" title={sublabel}>
+              <p className="shrink-0 text-xs leading-5 text-muted-foreground" title={sublabel}>
                 {sublabel}
               </p>
             )}
@@ -192,27 +195,31 @@ export function BaseNode({
           )}
         </div>
       ) : (
-        <div className="px-4 pb-3 pt-3.5">
+        <div className="flex items-start gap-2.5 p-3">
           <span className={cn(
-            "mb-2 inline-flex max-w-full items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-semibold leading-4 [&_svg]:h-3 [&_svg]:w-3 [&_svg]:shrink-0",
+            "grid h-8 w-8 shrink-0 place-items-center rounded-lg [&_svg]:h-4 [&_svg]:w-4",
             chip.tone.chip,
           )}>
             {chip.logo ? <chip.logo aria-hidden="true" /> : icon}
-            <span className="truncate">{chip.name}</span>
           </span>
-          <p className="line-clamp-2 text-[14px] font-semibold leading-5 tracking-[-0.015em]" title={displayLabel}>
-            {displayLabel}
-          </p>
-          {sublabel && (
-            <p className="mt-0.5 text-xs leading-[18px] text-muted-foreground" title={sublabel}>
-              {sublabel}
+          <div className="min-w-0 flex-1">
+            <span className="block truncate text-[11px] uppercase tracking-wide text-muted-foreground">
+              {chip.name}
+            </span>
+            <p className="line-clamp-2 text-sm font-medium leading-5" title={displayLabel}>
+              {displayLabel}
             </p>
-          )}
+            {sublabel && (
+              <p className="mt-0.5 truncate text-xs leading-4 text-muted-foreground" title={sublabel}>
+                {sublabel}
+              </p>
+            )}
+          </div>
         </div>
       )}
 
       {children && (
-        <div className="-mt-1.5 px-4 pb-3.5 [&_p]:text-[13px] [&_p]:leading-[21px] [&_p]:break-words">
+        <div className="px-3 pb-3 pt-0 [&_p]:text-xs [&_p]:leading-5 [&_p]:break-words">
           {children}
         </div>
       )}

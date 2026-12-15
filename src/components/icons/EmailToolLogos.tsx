@@ -117,13 +117,36 @@ export function NotionLogo({ className, size = "md" }: EmailToolLogoProps) {
 }
 
 /**
+ * PlusVibe logo - white plus on a violet rounded square
+ */
+export function PlusVibeLogo({ className, size = "md" }: EmailToolLogoProps) {
+  return (
+    <div
+      className={cn(
+        "rounded-lg flex items-center justify-center bg-gradient-to-br from-violet-500 to-indigo-600",
+        sizeClasses[size],
+        className
+      )}
+    >
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        className={size === "sm" ? "w-3 h-3" : size === "md" ? "w-4 h-4" : "w-5 h-5"}
+      >
+        <path d="M12 4v16M4 12h16" stroke="white" strokeWidth="3.5" strokeLinecap="round" />
+      </svg>
+    </div>
+  );
+}
+
+/**
  * Generic email tool logo component that renders the appropriate logo based on tool type
  */
 export function EmailToolLogo({
   toolType,
   className,
   size = "md",
-}: EmailToolLogoProps & { toolType: "smartlead" | "instantly" | "successai" | "notion" }) {
+}: EmailToolLogoProps & { toolType: "smartlead" | "instantly" | "successai" | "notion" | "plusvibe" }) {
   switch (toolType) {
     case "smartlead":
       return <SmartLeadLogo className={className} size={size} />;
@@ -133,6 +156,8 @@ export function EmailToolLogo({
       return <SuccessAILogo className={className} size={size} />;
     case "notion":
       return <NotionLogo className={className} size={size} />;
+    case "plusvibe":
+      return <PlusVibeLogo className={className} size={size} />;
     default:
       return null;
   }

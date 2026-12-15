@@ -45,6 +45,7 @@ const toolNames: Record<ToolType, string> = {
   smartlead: 'SmartLead',
   instantly: 'Instantly',
   successai: 'Success.ai',
+  plusvibe: 'PlusVibe',
 };
 
 export function DeleteFromEmailToolDialog({

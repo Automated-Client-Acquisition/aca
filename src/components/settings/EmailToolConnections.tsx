@@ -4,9 +4,11 @@ import {
   useCreateToolConnection,
   useDeleteToolConnection,
   type ToolConnection,
+  type ExternalWorkspace,
 } from "@/hooks/useToolConnections";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/EmptyState";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -43,10 +45,11 @@ import {
   Trash2,
   ExternalLink,
   Loader2,
-  Zap,
 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { EmailToolLogo } from "@/components/icons/EmailToolLogos";
+import { PlusVibeCampaignsDialog } from "@/components/plusvibe/PlusVibeCampaignsDialog";
+import { PlusVibeMailboxesDialog } from "@/components/plusvibe/PlusVibeMailboxesDialog";
 
 const TOOL_INFO: Record<string, { name: string; color: string; docsUrl: string; description: string }> = {
   smartlead: {
@@ -67,10 +70,18 @@ const TOOL_INFO: Record<string, { name: string; color: string; docsUrl: string; 
     docsUrl: "https://api.success.ai/api/docs",
     description: "AI-powered cold email outreach platform",
   },
+  plusvibe: {
+    name: "PlusVibe",
+    color: "violet",
+    docsUrl: "https://app.plusvibe.ai/v2/settings/api-access/",
+    description: "Cold email platform. Replies, labels and bounces sync back into ACA. API access needs the Business plan.",
+  },
 };
 
+type EmailToolType = "smartlead" | "instantly" | "successai" | "plusvibe";
+
 export function EmailToolConnections() {
-  const { data: allConnections, isLoading } = useToolConnections();
+  const { data: allConnections, isLoading, isError, refetch } = useToolConnections();
   const connections = allConnections?.filter(c => c.tool_type !== 'notion');
   const createConnection = useCreateToolConnection();
   const deleteConnection = useDeleteToolConnection();
@@ -80,9 +91,20 @@ export function EmailToolConnections() {
   const [deletingConnection, setDeletingConnection] = useState<string | null>(null);
 
   // Form state for adding new connection
-  const [toolType, setToolType] = useState<"smartlead" | "instantly" | "successai">("smartlead");
+  const [toolType, setToolType] = useState<EmailToolType>("smartlead");
   const [connectionName, setConnectionName] = useState("");
   const [apiKey, setApiKey] = useState("");
+  // PlusVibe: a key can reach several workspaces; the user picks one.
+  const [workspaces, setWorkspaces] = useState<ExternalWorkspace[] | null>(null);
+  const [workspaceId, setWorkspaceId] = useState("");
+
+  const resetForm = () => {
+    setConnectionName("");
+    setApiKey("");
+    setToolType("smartlead");
+    setWorkspaces(null);
+    setWorkspaceId("");
+  };
 
   const handleAdd = async () => {
     if (!connectionName.trim() || !apiKey.trim()) {
@@ -94,23 +116,45 @@ export function EmailToolConnections() {
       return;
     }
 
+    if (workspaces && !workspaceId) {
+      toast({
+        title: "Pick a workspace",
+        description: "Choose which PlusVibe workspace this connection uses",
+        variant: "destructive",
+      });
+      return;
+    }
+
     try {
-      await createConnection.mutateAsync({
+      const result = await createConnection.mutateAsync({
         toolType,
         name: connectionName.trim(),
         apiKey: apiKey.trim(),
+        workspaceId: toolType === "plusvibe" && workspaceId ? workspaceId : undefined,
       });
 
-      toast({
-        title: "Connection added",
-        description: `Successfully connected to ${TOOL_INFO[toolType].name}`,
-      });
+      if (result.needsWorkspace && result.workspaces) {
+        setWorkspaces(result.workspaces);
+        return;
+      }
 
-      // Reset form
+      if (toolType === "plusvibe" && result.webhookRegistered === false) {
+        toast({
+          title: "Connected, but replies won't sync yet",
+          description: result.webhookError || "The PlusVibe webhook could not be registered. Reconnect to retry.",
+          variant: "destructive",
+        });
+      } else {
+        toast({
+          title: "Connection added",
+          description: result.connection?.workspaceName
+            ? `Connected to ${TOOL_INFO[toolType].name} workspace "${result.connection.workspaceName}"`
+            : `Successfully connected to ${TOOL_INFO[toolType].name}`,
+        });
+      }
+
       setShowAddDialog(false);
-      setConnectionName("");
-      setApiKey("");
-      setToolType("smartlead");
+      resetForm();
     } catch (error) {
       toast({
         title: "Connection failed",
@@ -160,37 +204,27 @@ export function EmailToolConnections() {
                 Email Tool Connections
               </CardTitle>
               <CardDescription>
-                Connect to external email tools (Smartlead, Instantly, Success.ai) for campaign handoffs
+                Connect to external email tools (Smartlead, Instantly, Success.ai, PlusVibe) for campaign handoffs
               </CardDescription>
             </div>
-            <Button
-              variant="cta"
-              onClick={() => setShowAddDialog(true)}
-              className="font-medium shadow-lg"
-            >
-              <Plus className="h-4 w-4 mr-2" />
-              Add Connection
-            </Button>
+            {!!connections?.length && (
+              <Button variant="outline" onClick={() => setShowAddDialog(true)}>
+                <Plus className="h-4 w-4 mr-2" />
+                Add connection
+              </Button>
+            )}
           </div>
         </CardHeader>
         <CardContent>
-          {!connections || connections.length === 0 ? (
-            <div className="text-center py-12">
-              <Zap className="h-12 w-12 mx-auto text-muted-foreground mb-4" />
-              <h3 className="text-lg font-semibold mb-2">No Email Tools Connected</h3>
-              <p className="text-muted-foreground mb-4 max-w-md mx-auto">
-                Connect your Smartlead, Instantly, or Success.ai account to enable campaign handoffs.
-                Leads will be pushed with fully personalized email content.
-              </p>
-              <Button
-                variant="cta"
-                onClick={() => setShowAddDialog(true)}
-                className="font-medium shadow-lg"
-              >
-                <Plus className="h-4 w-4 mr-2" />
-                Add Connection
-              </Button>
-            </div>
+          {isError && !connections ? (
+            <EmptyState size="compact" concept="settings" title="Couldn't load email tool connections"
+              actions={<Button variant="outline" onClick={() => refetch()}>Try again</Button>}
+            />
+          ) : !connections || connections.length === 0 ? (
+            <EmptyState size="compact" concept="sequences" title="Connect your first email tool"
+              description="Connect Smartlead, Instantly, Success.ai, or PlusVibe to hand off leads with personalized email content."
+              actions={<Button variant="outline" onClick={() => setShowAddDialog(true)}>Add connection</Button>}
+            />
           ) : (
             <div className="space-y-4">
               {connections.map((connection) => (
@@ -206,12 +240,18 @@ export function EmailToolConnections() {
       </Card>
 
       {/* Add Connection Dialog */}
-      <Dialog open={showAddDialog} onOpenChange={setShowAddDialog}>
+      <Dialog
+        open={showAddDialog}
+        onOpenChange={(open) => {
+          setShowAddDialog(open);
+          if (!open) resetForm();
+        }}
+      >
         <DialogContent className="sm:max-w-[500px]">
           <DialogHeader>
             <DialogTitle>Add Email Tool Connection</DialogTitle>
             <DialogDescription>
-              Connect to Smartlead, Instantly, or Success.ai to enable campaign handoffs with personalized emails.
+              Connect to Smartlead, Instantly, Success.ai or PlusVibe to enable campaign handoffs with personalized emails.
             </DialogDescription>
           </DialogHeader>
 
@@ -220,7 +260,12 @@ export function EmailToolConnections() {
               <Label htmlFor="toolType">Email Tool</Label>
               <Select
                 value={toolType}
-                onValueChange={(v) => setToolType(v as "smartlead" | "instantly" | "successai")}
+                onValueChange={(v) => {
+                  setToolType(v as EmailToolType);
+                  setWorkspaces(null);
+                  setWorkspaceId("");
+                }}
+                disabled={!!workspaces}
               >
                 <SelectTrigger>
                   <SelectValue />
@@ -242,6 +287,12 @@ export function EmailToolConnections() {
                     <div className="flex items-center gap-2">
                       <EmailToolLogo toolType="successai" size="sm" />
                       Success.ai
+                    </div>
+                  </SelectItem>
+                  <SelectItem value="plusvibe" textValue="PlusVibe">
+                    <div className="flex items-center gap-2">
+                      <EmailToolLogo toolType="plusvibe" size="sm" />
+                      PlusVibe
                     </div>
                   </SelectItem>
                 </SelectContent>
@@ -271,7 +322,11 @@ export function EmailToolConnections() {
                 type="password"
                 placeholder="Enter your API key"
                 value={apiKey}
-                onChange={(e) => setApiKey(e.target.value)}
+                onChange={(e) => {
+                  setApiKey(e.target.value);
+                  setWorkspaces(null);
+                  setWorkspaceId("");
+                }}
               />
               <p className="text-xs text-muted-foreground">
                 Your API key will be encrypted and stored securely.{" "}
@@ -286,6 +341,27 @@ export function EmailToolConnections() {
                 </a>
               </p>
             </div>
+
+            {toolType === "plusvibe" && workspaces && (
+              <div className="space-y-2">
+                <Label htmlFor="workspace">PlusVibe Workspace</Label>
+                <Select value={workspaceId} onValueChange={setWorkspaceId}>
+                  <SelectTrigger id="workspace">
+                    <SelectValue placeholder="Choose a workspace" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {workspaces.map((w) => (
+                      <SelectItem key={w.id} value={w.id}>
+                        {w.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <p className="text-xs text-muted-foreground">
+                  This key reaches {workspaces.length} workspaces. Add one connection per workspace you want in ACA.
+                </p>
+              </div>
+            )}
           </div>
 
           <DialogFooter>
@@ -302,6 +378,8 @@ export function EmailToolConnections() {
                   <Loader2 className="h-4 w-4 mr-2 animate-spin" />
                   Connecting...
                 </>
+              ) : workspaces ? (
+                "Connect Workspace"
               ) : (
                 "Connect"
               )}
@@ -359,6 +437,8 @@ function ConnectionCard({
 }) {
   const toolInfo = TOOL_INFO[connection.tool_type];
   const isActive = connection.status === "active";
+  const [campaignsOpen, setCampaignsOpen] = useState(false);
+  const [mailboxesOpen, setMailboxesOpen] = useState(false);
 
   const bgClass = isActive
     ? "bg-green-50 dark:bg-green-950/20 border-green-200 dark:border-green-900"
@@ -368,10 +448,13 @@ function ConnectionCard({
     <div className={`flex items-center justify-between p-4 border rounded-lg transition-colors ${bgClass}`}>
       <div className="flex-1">
         <div className="flex items-center gap-3 mb-2">
-          <EmailToolLogo toolType={connection.tool_type as "smartlead" | "instantly" | "successai"} size="md" />
+          <EmailToolLogo toolType={connection.tool_type as EmailToolType} size="md" />
           <div>
             <h4 className="font-semibold">{connection.name}</h4>
-            <p className="text-xs text-muted-foreground">{toolInfo?.name || connection.tool_type}</p>
+            <p className="text-xs text-muted-foreground">
+              {toolInfo?.name || connection.tool_type}
+              {connection.external_workspace_name ? ` · ${connection.external_workspace_name}` : ""}
+            </p>
           </div>
           {isActive ? (
             <Badge className="gap-1 bg-green-600 hover:bg-green-700 text-white">
@@ -390,12 +473,46 @@ function ConnectionCard({
             Last verified: {new Date(connection.last_verified_at).toLocaleDateString()}
           </p>
         )}
+        {connection.tool_type === "plusvibe" && (
+          <p className="text-xs text-muted-foreground">
+            {connection.webhook_registered
+              ? connection.webhook_last_received_at
+                ? `Reply sync on · last event ${new Date(connection.webhook_last_received_at).toLocaleString()}`
+                : "Reply sync on · waiting for the first event"
+              : "Reply sync off"}
+          </p>
+        )}
+        {connection.last_alert && (
+          <p className="text-xs text-amber-600 dark:text-amber-400 mt-1">
+            PlusVibe alert: {connection.last_alert.alert.replace(/_/g, " ").toLowerCase()} (
+            {new Date(connection.last_alert.at).toLocaleString()})
+          </p>
+        )}
+        {connection.error_message && (
+          <p className="text-xs text-destructive mt-1">{connection.error_message}</p>
+        )}
       </div>
       <div className="flex items-center gap-2">
+        {connection.tool_type === "plusvibe" && (
+          <>
+            <Button variant="outline" size="sm" onClick={() => setCampaignsOpen(true)}>
+              Campaigns
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => setMailboxesOpen(true)}>
+              Mailboxes
+            </Button>
+          </>
+        )}
         <Button variant="outline" size="sm" onClick={onDelete}>
           <Trash2 className="h-4 w-4" />
         </Button>
       </div>
+      {connection.tool_type === "plusvibe" && (
+        <>
+          <PlusVibeCampaignsDialog connection={connection} open={campaignsOpen} onOpenChange={setCampaignsOpen} />
+          <PlusVibeMailboxesDialog connection={connection} open={mailboxesOpen} onOpenChange={setMailboxesOpen} />
+        </>
+      )}
     </div>
   );
 }

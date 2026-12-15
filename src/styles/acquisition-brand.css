@@ -1,0 +1,152 @@
+/* Shared by the public homepage and its onboarding flow. */
+.acq-brand {
+  --acq-paper: #f6f4ef;
+  --acq-ink: #151619;
+  --acq-muted: #555652;
+  --acq-subtle: #686863;
+  --acq-subtle-warm: #4a4b4e;
+  --acq-line: rgba(21, 22, 25, 0.1);
+  --acq-gold: #121316;
+  --world-coral: #d9462f;
+  --world-teal: #107a4d;
+  --acq-font: "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --acq-display: "Bricolage Grotesque", "Inter", system-ui, sans-serif;
+  --acq-title-size: clamp(38px, 4.1vw, 56px);
+  --acq-title-leading: 1.04;
+  --acq-title-tracking: -.038em;
+  --acq-cta-ink: #ffffff;
+  --acq-gold-edge: #121316;
+  --acq-gold-hover: #23252b;
+  --acq-input-edge: rgba(21, 22, 25, 0.16);
+}
+.acq-brand .acq-wrap {
+  width: min(1280px, calc(100% - 96px));
+  margin-inline: auto;
+}
+.acq-brand .acq-skip {
+  position: fixed;
+  top: 12px;
+  left: 15px;
+  padding: 12px 18px;
+  background: white;
+  border: 1px solid var(--acq-line);
+  border-radius: 6px;
+  transform: translateY(-180%);
+  z-index: 100;
+}
+.acq-brand .acq-skip:focus {
+  transform: none;
+}
+.acq-brand .acq-header {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  border-bottom: 1px solid rgba(21, 22, 25, 0.08);
+  background: rgba(246, 244, 239, 0.88);
+  backdrop-filter: blur(14px);
+}
+.acq-brand .acq-header__inner {
+  display: flex;
+  align-items: center;
+  height: 82px;
+  gap: 40px;
+}
+.acq-brand .acq-logo {
+  flex: none;
+  display: flex;
+  align-items: center;
+}
+.acq-brand .acq-logo img {
+  width: 92px;
+  height: 36px;
+  object-fit: contain;
+}
+.acq-brand .acq-cta {
+  height: 50px;
+  padding: 0 22px;
+  gap: 14px;
+  border: 1px solid var(--acq-gold-edge);
+  border-radius: 12px;
+  background: var(--acq-gold);
+  color: var(--acq-cta-ink);
+  font-size: 14.5px;
+  line-height: 1.3;
+  font-weight: 650;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 6px 16px -4px rgba(18, 19, 22, 0.24);
+}
+.acq-brand .acq-cta:hover {
+  background: var(--acq-gold-hover);
+  color: var(--acq-cta-ink);
+  transform: translateY(-1px);
+}
+.acq-website {
+  flex: 1 1 240px;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 52px;
+  padding: 0 16px;
+  border: 1px solid var(--acq-input-edge);
+  border-radius: 12px;
+  background: #ffffff;
+  color: var(--acq-subtle);
+  transition: border-color 0.18s, box-shadow 0.18s;
+}
+.acq-website:focus-within {
+  border-color: var(--acq-ink);
+  box-shadow: 0 0 0 3px rgba(18, 19, 22, 0.08);
+}
+.acq-website input {
+  flex: 1;
+  align-self: stretch;
+  min-height: 50px;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  font: 500 16px var(--acq-font);
+  color: var(--acq-ink);
+  outline: 0;
+}
+/* The wrapper draws focus; drop the input's own outline and the forms-plugin ring. */
+.acq-brand .acq-website input:is(:focus, :focus-visible) {
+  outline: 0;
+  box-shadow: none;
+}
+@media (max-width: 1150px) {
+  .acq-brand .acq-wrap {
+    width: min(1280px, calc(100% - 60px));
+  }
+  .acq-brand .acq-header__inner {
+    gap: 30px;
+  }
+}
+@media (max-width: 900px) {
+  .acq-brand .acq-header__inner {
+    height: 68px;
+    gap: 18px;
+  }
+}
+@media (max-width: 650px) {
+  .acq-brand .acq-wrap {
+    width: calc(100% - 36px);
+  }
+  .acq-brand .acq-logo img {
+    width: 75px;
+    height: 30px;
+  }
+  .acq-brand .acq-cta {
+    padding-inline: 18px;
+    font-size: 12px;
+    height: 49px;
+    gap: 18px;
+  }
+}
+@media (max-width: 540px) {
+  .acq-brand { --acq-title-size: clamp(34px, 9.4vw, 42px); --acq-title-leading: 1.04; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .acq-brand .acq-cta:hover { transform: none; }
+}

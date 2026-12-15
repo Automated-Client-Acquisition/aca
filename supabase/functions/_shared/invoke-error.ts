@@ -8,6 +8,20 @@
 export interface InvokeErrorDetail {
   message: string;
   status?: number;
+  /** The callee's `retry_after_seconds` (e.g. publish-to-linkedin on a Unipile rate limit). */
+  retryAfterSeconds?: number;
+}
+
+/**
+ * Seconds to wait, read from a rate-limit message such as Unipile's
+ * "We only allow 100 requests. Retry in 20 hours." Null when the message names no wait.
+ */
+export function retryAfterFromMessage(message: string): number | null {
+  const m = /retry in (\d+(?:\.\d+)?)\s*(second|sec|minute|min|hour|hr|day)s?\b/i.exec(message);
+  if (!m) return null;
+  const unit = m[2].toLowerCase();
+  const scale = unit.startsWith('d') ? 86400 : unit.startsWith('h') ? 3600 : unit.startsWith('m') ? 60 : 1;
+  return Math.round(Number(m[1]) * scale);
 }
 
 function pickMessage(body: any): string | null {
@@ -24,11 +38,15 @@ export async function readInvokeError(error: unknown): Promise<InvokeErrorDetail
   }
 
   let message = fallback;
+  let retryAfterSeconds: number | undefined;
   try {
     const text = (await context.text()).trim();
     if (text) {
       try {
-        message = pickMessage(JSON.parse(text)) ?? text;
+        const body = JSON.parse(text);
+        message = pickMessage(body) ?? text;
+        const wait = body?.retry_after_seconds;
+        if (typeof wait === 'number' && Number.isFinite(wait) && wait >= 0) retryAfterSeconds = wait;
       } catch {
         message = text; // not JSON
       }
@@ -37,7 +55,7 @@ export async function readInvokeError(error: unknown): Promise<InvokeErrorDetail
     // Body already consumed or unreadable; keep the generic message.
   }
 
-  return { message: message.slice(0, 1000), status: context.status };
+  return { message: message.slice(0, 1000), status: context.status, ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}) };
 }
 
 /** 4xx (bar timeout/rate limit) will fail the same way again; retrying is noise. */

@@ -1,10 +1,10 @@
 import { EmailSettings } from "@/components/settings/EmailSettings";
-import { McpApiKeysSettings } from "@/components/settings/McpApiKeysSettings";
-import { CliApiTokensSettings } from "@/components/settings/CliApiTokensSettings";
+import { DeveloperAccessSettings } from "@/components/settings/DeveloperAccessSettings";
+import { ApiKeysSettings } from "@/components/settings/ApiKeysSettings";
 import { NetworkAccessSettings } from "@/components/settings/NetworkAccessSettings";
 import { StorageSettings } from "@/components/settings/StorageSettings";
 import { ModelSettings } from "@/components/settings/ModelSettings";
-import { AIAgentsSettings } from "@/components/settings/AIAgentsSettings";
+import { WorkspaceMemorySettings } from "@/components/settings/WorkspaceMemorySettings";
 import { CalendarTab } from "@/components/settings/CalendarTab";
 import { TeamSettings } from "@/components/settings/TeamSettings";
 import { AccountSettings } from "@/components/settings/AccountSettings";
@@ -42,10 +42,17 @@ import {
 import { useEffect, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 
+// Old tab names that now live inside another tab. The value after the colon
+// is the section to scroll to.
+const TAB_ALIASES: Record<string, string> = {
+  "mcp-keys": "developer:mcp",
+  "cli-tokens": "developer:tokens",
+};
+
 const validTabs = [
   "plans-usage",
-  "mcp-keys",
-  "cli-tokens",
+  "api-keys",
+  "developer",
   "network",
   "storage",
   "models",
@@ -68,6 +75,7 @@ const validTabs = [
   "idea-tags",
   "custom-fields",
   "ai-agents",
+  "ai-memory",
   "notifications",
   "billing",
 ];
@@ -75,27 +83,38 @@ const validTabs = [
 export default function Settings() {
   const { pathname } = useLocation();
   const navigate = useNavigate();
-  const [searchParams, setSearchParams] = useSearchParams();
-  const tabFromUrl = pathname === "/settings/tokens" ? "cli-tokens" : searchParams.get("tab");
+  const [searchParams] = useSearchParams();
+  const rawTab = pathname === "/settings/tokens" ? "cli-tokens" : searchParams.get("tab");
+  const [aliasTab, aliasSection] = (rawTab && TAB_ALIASES[rawTab] ? TAB_ALIASES[rawTab] : "").split(":");
+  const tabFromUrl = aliasTab || rawTab;
   const [activeTab, setActiveTab] = useState(
     tabFromUrl && validTabs.includes(tabFromUrl) ? tabFromUrl : "account"
   );
 
   useEffect(() => {
-    const tab = tabFromUrl;
-    // Backward compat: redirect api-keys to integrations
-    if (tab === "api-keys") {
-      setSearchParams({ tab: "integrations" }, { replace: true });
-      return;
+    if (tabFromUrl && validTabs.includes(tabFromUrl) && tabFromUrl !== activeTab) {
+      setActiveTab(tabFromUrl);
     }
-    if (tab && validTabs.includes(tab) && tab !== activeTab) {
-      setActiveTab(tab);
-    }
-  }, [tabFromUrl, activeTab, setSearchParams]);
+  }, [tabFromUrl, activeTab]);
+
+  // Old links (/settings/tokens, ?tab=mcp-keys) land on the merged page,
+  // scrolled to their section.
+  useEffect(() => {
+    if (!aliasSection) return;
+    const id = window.setTimeout(() => {
+      document.getElementById(aliasSection)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 300);
+    return () => window.clearTimeout(id);
+  }, [aliasSection]);
+
+  // Conversation agents moved to the Agents page (one place for every agent).
+  useEffect(() => {
+    if (tabFromUrl === "ai-agents") navigate("/ai-agents?kind=conversation", { replace: true });
+  }, [tabFromUrl, navigate]);
 
   const handleTabChange = (tab: string) => {
     setActiveTab(tab);
-    navigate(tab === "cli-tokens" ? "/settings/tokens" : `/settings?tab=${tab}`);
+    navigate(`/settings?tab=${tab}`);
   };
 
   const renderContent = () => {
@@ -110,20 +129,20 @@ export default function Settings() {
         return <BrandingSettings />;
       case "plans-usage":
         return <PlansAndUsageSettings />;
+      case "api-keys":
+        return <ApiKeysSettings />;
       case "integrations":
         return <IntegrationsTab />;
       case "calendar":
         return <CalendarTab />;
       case "webhooks":
         return <WebhookSettings />;
-      case "mcp-keys":
-        return <McpApiKeysSettings />;
-      case "cli-tokens":
-        return <CliApiTokensSettings />;
+      case "developer":
+        return <DeveloperAccessSettings />;
       case "network":
         return <NetworkAccessSettings />;
-      case "ai-agents":
-        return <AIAgentsSettings />;
+      case "ai-memory":
+        return <WorkspaceMemorySettings />;
       case "models":
         return <ModelSettings />;
       case "storage":

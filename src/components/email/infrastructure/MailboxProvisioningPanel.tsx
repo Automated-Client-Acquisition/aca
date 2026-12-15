@@ -1402,7 +1402,7 @@ export function MailboxProvisioningPanel({ domain, tenant }: MailboxProvisioning
                     </p>
                   </div>
                   <Button variant="outline" size="sm" className="h-7 text-xs shrink-0" asChild>
-                    <a href="/settings?tab=integrations" target="_blank" rel="noopener noreferrer">
+                    <a href="/settings?tab=api-keys" target="_blank" rel="noopener noreferrer">
                       {aiKeyStatus === "invalid" ? "Fix key" : "Add key"}
                       <ExternalLink className="w-3 h-3 ml-1.5" />
                     </a>

@@ -257,7 +257,7 @@ export async function fetchNewEmails(
         uid: true,
         envelope: true,
         source: true,
-      })) {
+      }, { uid: true })) {
         // Skip if we somehow got the sinceUid itself
         if (message.uid <= sinceUid) continue;
 
@@ -398,7 +398,7 @@ export async function fetchSpamFolderEmails(
         uid: true,
         envelope: true,
         source: true,
-      })) {
+      }, { uid: true })) {
         if (message.uid <= sinceUid) continue;
 
         try {

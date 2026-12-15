@@ -11,6 +11,7 @@ import {
   MessageCircle,
   Plus,
   Radio,
+  Reply,
   Search,
   ShieldCheck,
   Trash2,
@@ -19,6 +20,8 @@ import {
   Zap,
 } from "lucide-react";
 import { toast } from "sonner";
+import { signalTypeMeta } from "@/components/signals/trigger-meta";
+import { ENTRY_META } from "@/components/campaign-builder/entry-trigger-meta";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -43,6 +46,8 @@ import {
 } from "@/components/ui/select";
 import { CampaignIntegrationGuide } from "@/components/campaign-builder/CampaignIntegrationGuide";
 import { CampaignTriggerActivity } from "@/components/campaign-builder/CampaignTriggerActivity";
+import { TriggerReplyFilters } from "@/components/campaign-builder/TriggerReplyFilters";
+import { AiFitCriteriaBox } from "@/components/lead-lists/AiFitCriteriaBox";
 import type { CampaignBuilderReturn } from "@/hooks/useCampaignBuilder";
 import { useProducts } from "@/hooks/useProducts";
 import { useLeadLists } from "@/hooks/useLeadLists";
@@ -50,14 +55,20 @@ import { useUnipileAccounts } from "@/hooks/useUnipileAccounts";
 import {
   ENTRY_CATALOG,
   ENTRY_TYPES,
+  SIGNAL_ENTRY_TYPES,
   createEntryRule,
   entryRuleErrors,
   entryRuleSummary,
+  isAccountEntryRule,
+  isCommentEntryRule,
+  isLegacyScoreGate,
   normalizeEntryPost,
+  normalizeEntryProfile,
   previewEntryDecision,
   splitEntryValues,
   type CampaignEntryRule,
   type CampaignEntryType,
+  type EntryFitPreview,
 } from "@/lib/campaign-entry";
 import { cn } from "@/lib/utils";
 
@@ -69,23 +80,13 @@ const ICONS = {
   signal: Radio,
   list_member_added: ListPlus,
   integration_event: Webhook,
+  reply_intent: Reply,
 };
 const CHANNELS = [
   "linkedin",
   "instagram",
   "whatsapp",
   "telegram",
-];
-const SIGNALS = [
-  "funding",
-  "acquisition",
-  "hiring",
-  "hiring_demand",
-  "job_change",
-  "executive_hire",
-  "customer_win",
-  "award",
-  "growth",
 ];
 const CHANNEL_NAMES: Record<string, string> = { linkedin: "LinkedIn", whatsapp: "WhatsApp", instagram: "Instagram", telegram: "Telegram", email: "Email", sms: "SMS" };
 const formatValue = (value: string) =>
@@ -204,6 +205,8 @@ function TriggerLists({ rule, onChange }: {
 function TriggerPreview({ rule }: { rule: CampaignEntryRule }) {
   const [text, setText] = useState("");
   const [score, setScore] = useState("");
+  const [fit, setFit] = useState<EntryFitPreview>("match");
+  const legacy = isLegacyScoreGate(rule);
   const [result, setResult] = useState<string | null>(null);
   useEffect(() => setResult(null), [rule]);
   return (
@@ -213,11 +216,11 @@ function TriggerPreview({ rule }: { rule: CampaignEntryRule }) {
       </summary>
       <div className="mt-4 space-y-3">
         <p className="text-xs text-muted-foreground">
-          Try sample text and an ICP score. This previews keyword and
+          Try sample text and an ICP result. This previews keyword and
           qualification rules; account, suppression and enrollment checks run on
           real events. Nothing is sent or enrolled.
         </p>
-        <div className="grid gap-3 sm:grid-cols-[1fr_120px]">
+        <div className="grid gap-3 sm:grid-cols-[1fr_160px]">
           <div className="space-y-2">
             <Label htmlFor="trigger-sample-text">Sample content</Label>
             <Input
@@ -230,21 +233,43 @@ function TriggerPreview({ rule }: { rule: CampaignEntryRule }) {
               placeholder="e.g. Looking for an AI solution"
             />
           </div>
-          <div className="space-y-2">
-            <Label htmlFor="trigger-sample-score">ICP score</Label>
-            <Input
-              id="trigger-sample-score"
-              type="number"
-              min={0}
-              max={100}
-              value={score}
-              onChange={(event) => {
-                setScore(event.target.value);
-                setResult(null);
-              }}
-              placeholder="Unknown"
-            />
-          </div>
+          {legacy ? (
+            <div className="space-y-2">
+              <Label htmlFor="trigger-sample-score">ICP score</Label>
+              <Input
+                id="trigger-sample-score"
+                type="number"
+                min={0}
+                max={100}
+                value={score}
+                onChange={(event) => {
+                  setScore(event.target.value);
+                  setResult(null);
+                }}
+                placeholder="Unknown"
+              />
+            </div>
+          ) : (
+            <div className="space-y-2">
+              <Label htmlFor="trigger-sample-fit">AI ICP check</Label>
+              <Select
+                value={fit}
+                onValueChange={(value) => {
+                  setFit(value as EntryFitPreview);
+                  setResult(null);
+                }}
+              >
+                <SelectTrigger id="trigger-sample-fit">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="match">Fits</SelectItem>
+                  <SelectItem value="no_match">Doesn’t fit</SelectItem>
+                  <SelectItem value="unknown">Not enough info</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          )}
         </div>
         <Button
           variant="outline"
@@ -255,6 +280,7 @@ function TriggerPreview({ rule }: { rule: CampaignEntryRule }) {
                 rule,
                 text,
                 score === "" ? null : Number(score),
+                fit,
               ),
             )
           }
@@ -298,20 +324,15 @@ function TriggerForm({
   const patch = (values: Partial<CampaignEntryRule>) =>
     onChange({ ...rule, ...values });
   const isInvite = rule.type === "connection_request";
-  const native =
-    ["connection_request", "message_received", "post_comment"].includes(
-      rule.type,
-    ) ||
-    (rule.type === "keyword_match" && rule.keywordSource !== "integration");
-  const needsPosts =
-    rule.type === "post_comment" ||
-    (rule.type === "keyword_match" && rule.keywordSource === "comments");
+  // Comment triggers are scraped with Apify; only invitations and inbox messages use accounts.
+  const native = isAccountEntryRule(rule);
+  const needsPosts = isCommentEntryRule(rule);
   const availableAccounts = (accounts.data?.accounts ?? []).filter(
     (account) => {
       const channel = account.provider.toLowerCase();
       return (
         CHANNELS.includes(channel) &&
-        (isInvite || needsPosts
+        (isInvite
           ? channel === "linkedin"
           : rule.channel === "any" || rule.channel === channel)
       );
@@ -322,14 +343,16 @@ function TriggerForm({
   );
   const notSenders = rule.accountIds.filter((id) => !senderIds.includes(id));
   const errors = entryRuleErrors(rule);
-  if (rule.qualification.enabled && rule.qualification.productId && !products.isLoading && !products.error && !products.products?.some(product => product.id === rule.qualification.productId)) {
+  const legacyGate = isLegacyScoreGate(rule);
+  const legacyProduct = products.products?.find(product => product.id === rule.qualification.productId);
+  if (rule.qualification.enabled && legacyGate && !products.isLoading && !products.error && !products.products?.some(product => product.id === rule.qualification.productId)) {
     errors.push("Choose an available product for ICP verification.");
   }
   const Icon = ICONS[rule.type] || Zap;
   return (
     <div className="space-y-6">
       <div className="flex items-start gap-3">
-        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border bg-amber-500/5 text-amber-700 dark:text-amber-400">
+        <div className={cn("flex h-10 w-10 shrink-0 items-center justify-center rounded-xl", ENTRY_META[rule.type]?.tile ?? "bg-amber-500/5 text-amber-700")}>
           <Icon className="h-5 w-5" />
         </div>
         <div>
@@ -357,6 +380,7 @@ function TriggerForm({
           </span>
           <h4 className="text-sm font-semibold">When this happens</h4>
         </div>
+        {rule.type === "reply_intent" && <TriggerReplyFilters rule={rule} patch={patch} />}
         {rule.type === "list_member_added" && (
           <>
             <TriggerLists rule={rule} onChange={listIds => patch({ listIds })} />
@@ -377,7 +401,8 @@ function TriggerForm({
                 patch({
                   keywordSource: value as CampaignEntryRule["keywordSource"],
                   channel: value === "comments" ? "linkedin" : rule.channel,
-                  accountIds: value === "integration" || value === "comments" && rule.channel !== "linkedin" ? [] : rule.accountIds,
+                  // Comments are scraped with Apify; only inbox messages use receiving accounts.
+                  accountIds: value === "messages" ? rule.accountIds : [],
                 })
               }
             >
@@ -387,7 +412,7 @@ function TriggerForm({
               <SelectContent>
                 <SelectItem value="messages">Incoming messages</SelectItem>
                 <SelectItem value="comments">
-                  Comments on selected LinkedIn posts
+                  Comments on LinkedIn profiles or posts
                 </SelectItem>
                 <SelectItem value="integration">
                   Keyword monitor in n8n / GHL
@@ -427,9 +452,8 @@ function TriggerForm({
           <div className="space-y-2">
             <Label>Receiving accounts</Label>
             <p className="text-xs text-muted-foreground">
-              Choose the accounts this trigger watches. Invitations and comments
-              are checked periodically; messages arrive through your connected
-              inbox.
+              Choose the accounts this trigger watches. Invitations are checked
+              periodically; messages arrive through your connected inbox.
             </p>
             {accounts.isLoading ? (
               <Skeleton className="h-20" />
@@ -534,16 +558,34 @@ function TriggerForm({
           </div>
         )}
         {needsPosts && (
-          <ValuesField
-            key={`${rule.id}-posts`}
-            id="trigger-posts"
-            label="LinkedIn posts"
-            values={rule.postIds}
-            onChange={(postIds) => patch({ postIds })}
-            normalize={normalizeEntryPost}
-            placeholder="Paste a LinkedIn post URL or activity ID"
-            hint="One post per line, up to 20. Only new comments are captured; lead-magnet reply settings stay separate."
-          />
+          <div className="space-y-4">
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              Watch your own profile, a competitor, or anyone your buyers
+              follow. Comments are scraped with Apify, so no LinkedIn account is
+              needed and nothing runs from your profile. Only comments made
+              after this trigger is turned on are captured.
+            </p>
+            <ValuesField
+              key={`${rule.id}-profiles`}
+              id="trigger-profiles"
+              label="Profiles and company pages"
+              values={rule.profileUrls ?? []}
+              onChange={(profileUrls) => patch({ profileUrls })}
+              normalize={normalizeEntryProfile}
+              placeholder={"https://www.linkedin.com/in/competitor-founder\nhttps://www.linkedin.com/company/competitor"}
+              hint="One per line, up to 10. Their recent posts are checked for new comments about every 3 hours."
+            />
+            <ValuesField
+              key={`${rule.id}-posts`}
+              id="trigger-posts"
+              label="Specific posts (optional)"
+              values={rule.postIds}
+              onChange={(postIds) => patch({ postIds })}
+              normalize={normalizeEntryPost}
+              placeholder="Paste a LinkedIn post URL or activity ID"
+              hint="One post per line, up to 20. Checked for new comments about every hour. Lead-magnet reply settings stay separate."
+            />
+          </div>
         )}
         {["message_received", "post_comment", "keyword_match"].includes(
           rule.type,
@@ -573,45 +615,80 @@ function TriggerForm({
               Company-only signals wait until a contact is available. Existing
               audience lists can still enroll through their own rules.
             </p>
-            <div className="flex flex-wrap gap-2">
-              {SIGNALS.map((type) => (
-                <button
-                  key={type}
-                  type="button"
-                  aria-pressed={rule.signalTypes.includes(type)}
-                  onClick={() =>
-                    patch({
-                      signalTypes: rule.signalTypes.includes(type)
-                        ? rule.signalTypes.filter((value) => value !== type)
-                        : [...rule.signalTypes, type],
-                    })
-                  }
-                  className={cn(
-                    "inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs transition-colors",
-                    rule.signalTypes.includes(type)
-                      ? "border-amber-500/40 bg-amber-500/5 text-foreground"
-                      : "text-muted-foreground hover:bg-muted",
-                  )}
-                >
-                  {rule.signalTypes.includes(type) && (
-                    <Check className="h-3 w-3" />
-                  )}
-                  {formatValue(type)}
-                </button>
-              ))}
+            <div className="space-y-1">
+              <p className="text-sm font-medium">Which signals start it?</p>
+              <p className="text-xs text-muted-foreground">
+                Leave all unticked to start on any signal, including custom ones.
+              </p>
+            </div>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {SIGNAL_ENTRY_TYPES.map(({ type, label, description }) => {
+                const selected = rule.signalTypes.includes(type);
+                const meta = signalTypeMeta(type);
+                const SignalGlyph = meta.icon;
+                return (
+                  <button
+                    key={type}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() =>
+                      patch({
+                        signalTypes: selected
+                          ? rule.signalTypes.filter((value) => value !== type)
+                          : [...rule.signalTypes, type],
+                      })
+                    }
+                    className={cn(
+                      "flex items-start gap-3 rounded-lg border px-3 py-3 text-left transition-all",
+                      selected
+                        ? meta.selected
+                        : "hover:border-foreground/20 hover:bg-muted/40",
+                    )}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        "flex h-9 w-9 shrink-0 items-center justify-center rounded-lg",
+                        meta.tile,
+                      )}
+                    >
+                      <SignalGlyph className="h-4 w-4" />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-sm font-medium">{label}</span>
+                      <span className="mt-0.5 block text-xs leading-snug text-muted-foreground">
+                        {description}
+                      </span>
+                    </span>
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        "mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 transition",
+                        selected
+                          ? "border-foreground bg-foreground text-background"
+                          : "border-muted-foreground/30",
+                      )}
+                    >
+                      {selected && <Check className="h-3 w-3" strokeWidth={3} />}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
             <p className="text-xs text-muted-foreground">
               {rule.signalTypes.length
-                ? `${rule.signalTypes.length} signal types selected`
-                : "Any signal type, including custom types"}
+                ? `Starts on ${rule.signalTypes.length} of ${SIGNAL_ENTRY_TYPES.length} signal types.`
+                : "Starts on any signal type."}{" "}
+              <Link
+                to="/tables"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-0.5 font-medium text-foreground underline underline-offset-4"
+              >
+                See your signal tables
+                <ArrowUpRight className="h-3 w-3" />
+              </Link>
             </p>
-            <Link
-              to="/signals/dashboard"
-              className="inline-flex items-center gap-1 text-xs font-medium underline underline-offset-4"
-            >
-              Manage signal sources
-              <ArrowUpRight className="h-3 w-3" />
-            </Link>
           </div>
         )}
         {rule.type === "integration_event" && (
@@ -654,76 +731,49 @@ function TriggerForm({
         </div>
         <p className="text-xs leading-relaxed text-muted-foreground">
           {isInvite
-            ? "Invitation decisions always require ICP verification. Missing information goes to review."
-            : "Use ACA’s existing product qualification. Missing or failed analysis goes to review."}
+            ? "Invitation decisions always require an ICP check. Describe who you want to accept."
+            : "Describe who should get in, in your own words, or start from a product or service in your library."}
         </p>
         {rule.qualification.enabled && (
-          <div className="grid gap-4 sm:grid-cols-[1fr_120px]">
-            <div className="space-y-2">
-              <Label htmlFor="trigger-product">Product / offer</Label>
-              <Select
-                value={rule.qualification.productId || "__none"}
-                onValueChange={(productId) =>
-                  patch({
-                    qualification: {
-                      ...rule.qualification,
-                      productId: productId === "__none" ? "" : productId,
-                    },
-                  })
-                }
-              >
-                <SelectTrigger id="trigger-product">
-                  <SelectValue placeholder="Choose a product" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="__none">Choose a product</SelectItem>
-                  {(products.products ?? []).map((product) => (
-                    <SelectItem key={product.id} value={product.id}>
-                      {product.name}
-                    </SelectItem>
-                  ))}
-                  {rule.qualification.productId &&
-                    !products.products?.some(
-                      (product) => product.id === rule.qualification.productId,
-                    ) && (
-                      <SelectItem value={rule.qualification.productId}>
-                        Unavailable product
-                      </SelectItem>
-                    )}
-                </SelectContent>
-              </Select>
-              {products.error && (
-                <p role="alert" className="text-xs text-destructive">
-                  Products could not be loaded. Reopen this section to retry.
-                </p>
-              )}
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="trigger-threshold">Minimum score</Label>
-              <Input
-                id="trigger-threshold"
-                type="number"
-                min={0}
-                max={100}
-                value={
-                  rule.qualification.minScore < 0
-                    ? ""
-                    : rule.qualification.minScore
-                }
-                onChange={(event) =>
-                  patch({
-                    qualification: {
-                      ...rule.qualification,
-                      minScore:
-                        event.target.value === ""
-                          ? -1
-                          : Number(event.target.value),
-                    },
-                  })
-                }
-              />
-            </div>
-          </div>
+          <>
+            {legacyGate && (
+              <p className="rounded-md bg-muted/60 p-2.5 text-xs text-muted-foreground">
+                This trigger still uses the old product score (
+                {legacyProduct?.name ?? "a product"}, ICP score at least{" "}
+                {rule.qualification.minScore}). Describe who should pass to
+                replace it.
+              </p>
+            )}
+            <AiFitCriteriaBox
+              context="trigger"
+              listIds={[]}
+              value={
+                rule.qualification.text?.trim()
+                  ? {
+                      text: rule.qualification.text,
+                      product_id: rule.qualification.productId || null,
+                      icp_id: rule.qualification.icpId ?? null,
+                    }
+                  : undefined
+              }
+              onChange={(next) =>
+                patch({
+                  qualification: {
+                    ...rule.qualification,
+                    text: next?.text ?? "",
+                    // An old score gate keeps its product until a description
+                    // replaces it; clearing a description leaves no gate.
+                    productId: next
+                      ? (next.product_id ?? "")
+                      : legacyGate
+                        ? rule.qualification.productId
+                        : "",
+                    icpId: next?.icp_id ?? null,
+                  },
+                })
+              }
+            />
+          </>
         )}
       </section>
       <section aria-label="Entry outcomes" className="space-y-4 border-t pt-5">
@@ -761,7 +811,7 @@ function TriggerForm({
             </Select>
           </div>
           <div className="space-y-2">
-            <Label htmlFor="trigger-mismatch">When below threshold</Label>
+            <Label htmlFor="trigger-mismatch">When not a fit</Label>
             <Select
               value={rule.onMismatch}
               onValueChange={(onMismatch) =>
@@ -787,14 +837,14 @@ function TriggerForm({
         <div className="flex items-start gap-2 rounded-lg bg-muted/50 p-3 text-xs leading-relaxed text-muted-foreground">
           <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" />
           <span>
-            Missing ICP information → review. Suppressed contacts, exclusions,
+            Not enough information to tell → review. Suppressed contacts, exclusions,
             and people already in this campaign never enter again.
           </span>
         </div>
         {isInvite && rule.onMismatch === "decline" && (
           <p className="text-xs leading-relaxed text-amber-700 dark:text-amber-400">
-            This will decline requests automatically only after a verified score
-            falls below your threshold.
+            This will decline requests automatically only when the ICP check
+            says they don’t fit. Unclear ones go to review.
           </p>
         )}
       </section>
@@ -813,7 +863,8 @@ function TriggerForm({
           </ul>
         </div>
       )}
-      <TriggerPreview key={rule.id} rule={rule} />
+      {/* The preview tests keywords and ICP results; reply triggers decide on the AI's reading of the reply */}
+      {rule.type !== "reply_intent" && <TriggerPreview key={rule.id} rule={rule} />}
       {(rule.type === "integration_event" ||
         (rule.type === "keyword_match" &&
           rule.keywordSource === "integration")) && (
@@ -827,17 +878,19 @@ export function StepTriggers({
   builder,
   campaignId,
   active,
+  embedded = false,
 }: {
   builder: CampaignBuilderReturn;
   campaignId?: string;
   active: boolean;
+  /** Rendered inside the Entry step, which owns the heading. */
+  embedded?: boolean;
 }) {
   const [tab, setTab] = useState<"rules" | "activity">("rules");
   const [pickerOpen, setPickerOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const rules = builder.state.entryTriggers;
   const accounts = useUnipileAccounts();
-  const products = useProducts();
   const selected = rules.find((rule) => rule.id === selectedId) ?? rules[0];
   const senderIds = [
     ...new Set([
@@ -852,9 +905,14 @@ export function StepTriggers({
     );
   const add = (type: CampaignEntryType) => {
     if (rules.length >= 20) return;
-    const productId = products.products?.some(product => product.id === builder.state.icpProductId) ? builder.state.icpProductId : "";
-    const rule = createEntryRule(type, productId);
-    if (type === "connection_request" || type === "post_comment")
+    const aiFit = builder.state.enrollFilterCriteria?.ai_fit;
+    const rule = createEntryRule(
+      type,
+      aiFit?.text
+        ? { text: aiFit.text, productId: aiFit.product_id ?? null, icpId: aiFit.icp_id ?? null }
+        : undefined,
+    );
+    if (type === "connection_request")
       rule.accountIds =
         builder.state.senderAccounts.linkedin ?? builder.state.senderAccountIds;
     builder.updateField("entryTriggers", [...rules, rule]);
@@ -875,8 +933,8 @@ export function StepTriggers({
     builder.updateFields({ senderAccounts, senderAccountIds: senderAccounts.linkedin ?? builder.state.senderAccountIds });
   };
   return (
-    <div className="space-y-6 pb-6">
-      <div className="flex flex-wrap items-start justify-between gap-4">
+    <div className={cn("space-y-6", !embedded && "pb-6")}>
+      {!embedded && <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="max-w-xl">
           <div className="mb-2 flex items-center gap-2 text-xs font-medium text-muted-foreground">
             <Zap className="h-3.5 w-3.5" />
@@ -894,7 +952,7 @@ export function StepTriggers({
           <Plus className="mr-2 h-4 w-4" />
           Add trigger
         </Button>
-      </div>
+      </div>}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border bg-card px-4 py-3 text-xs">
         <span className="inline-flex items-center gap-1.5 font-medium">
           <Fingerprint className="h-4 w-4 text-muted-foreground" />
@@ -914,7 +972,7 @@ export function StepTriggers({
           {active ? "Runs while campaign is active" : "Waiting for launch"}
         </Badge>
       </div>
-      <div className="flex gap-5 border-b">
+      <div className="flex items-end gap-5 border-b">
         <button
           type="button"
           className={cn(
@@ -944,6 +1002,12 @@ export function StepTriggers({
         >
           Activity & review
         </button>
+        {embedded && rules.length > 0 && (
+          <Button variant="outline" size="sm" className="mb-2 ml-auto h-8 lg:hidden" disabled={rules.length >= 20} onClick={() => setPickerOpen(true)}>
+            <Plus className="mr-1.5 h-3.5 w-3.5" />
+            Add trigger
+          </Button>
+        )}
       </div>
       {tab === "activity" ? (
         <CampaignTriggerActivity
@@ -963,8 +1027,8 @@ export function StepTriggers({
                   onClick={() => add(type)}
                   className="group flex flex-col items-start rounded-xl border bg-card p-5 text-left transition-colors hover:border-amber-500/40 hover:bg-amber-500/[0.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
-                  <span className="mb-4 flex h-9 w-9 items-center justify-center rounded-lg border bg-background">
-                    <Icon className="h-4 w-4 text-muted-foreground group-hover:text-foreground" />
+                  <span className={cn("mb-4 flex h-10 w-10 items-center justify-center rounded-xl transition-transform group-hover:scale-105", ENTRY_META[type].tile)}>
+                    <Icon className="h-5 w-5" />
                   </span>
                   <span className="text-sm font-semibold">
                     {ENTRY_CATALOG[type].title}
@@ -980,11 +1044,11 @@ export function StepTriggers({
               );
             })}
           </div>
-          <p className="text-xs leading-relaxed text-muted-foreground">
+          {!embedded && <p className="text-xs leading-relaxed text-muted-foreground">
             Triggers are optional. Your attached lists and existing
             lead-processing routes keep their own enrollment behavior. n8n and
             GHL remain responsible for broader workflow automation.
-          </p>
+          </p>}
         </div>
       ) : (
         <div className="grid items-start gap-5 lg:grid-cols-[240px_minmax(0,1fr)]">
@@ -1013,7 +1077,9 @@ export function StepTriggers({
                       : "bg-card hover:bg-muted/40",
                   )}
                 >
-                  <Icon className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+                  <span className={cn("flex h-7 w-7 shrink-0 items-center justify-center rounded-lg", ENTRY_META[rule.type]?.tile ?? "bg-muted text-muted-foreground")}>
+                    <Icon className="h-3.5 w-3.5" />
+                  </span>
                   <span className="min-w-0">
                     <span className="block truncate text-sm font-medium">
                       {rule.name || "Untitled trigger"}
@@ -1102,7 +1168,9 @@ export function StepTriggers({
                   onClick={() => add(type)}
                   className="flex items-start gap-3 rounded-xl border p-4 text-left hover:border-amber-500/40 hover:bg-muted/40"
                 >
-                  <Icon className="mt-1 h-5 w-5 shrink-0 text-muted-foreground" />
+                  <span className={cn("flex h-9 w-9 shrink-0 items-center justify-center rounded-lg", ENTRY_META[type].tile)}>
+                    <Icon className="h-4 w-4" />
+                  </span>
                   <span>
                     <span className="block text-sm font-semibold">
                       {ENTRY_CATALOG[type].title}

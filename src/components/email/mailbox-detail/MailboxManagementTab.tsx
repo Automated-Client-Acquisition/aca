@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import {
   Card,
   CardContent,
@@ -73,10 +74,6 @@ export function MailboxManagementTab({ mailbox }: MailboxManagementTabProps) {
     updateStatus.mutate({ id: mailbox.id, status: "paused" });
   };
 
-  const handleResume = () => {
-    updateStatus.mutate({ id: mailbox.id, status: "ready" });
-  };
-
   const handleDisconnect = () => {
     disconnectMailbox.mutate(mailbox.id, {
       onSuccess: () => setShowDisconnectDialog(false),
@@ -103,7 +100,7 @@ export function MailboxManagementTab({ mailbox }: MailboxManagementTabProps) {
           <AlertTitle>High Bounce Rate</AlertTitle>
           <AlertDescription>
             Bounce rate is {(mailbox.bounce_rate * 100).toFixed(1)}% (threshold:
-            5%). This mailbox may be auto-paused to protect sender reputation.
+            5%). Review the affected sequence and recipient list.
           </AlertDescription>
         </Alert>
       )}
@@ -355,11 +352,12 @@ export function MailboxManagementTab({ mailbox }: MailboxManagementTabProps) {
             {mailbox.status === "paused" && (
               <Button
                 variant="outline"
-                onClick={handleResume}
-                disabled={updateStatus.isPending}
+                asChild
               >
-                <Play className="h-4 w-4 mr-2" />
-                Resume Mailbox
+                <Link to={`/settings?tab=mailboxes&status=paused&mailbox=${encodeURIComponent(mailbox.email_address)}`}>
+                  <Play className="h-4 w-4 mr-2" />
+                  Review resume in Mailboxes
+                </Link>
               </Button>
             )}
             {mailbox.status !== "disconnected" && (

@@ -698,10 +698,17 @@ export interface DomainDeliveryMonitoring {
     send_failed: number;
     unconfirmed: number;
   }>;
+  probe_status?: {
+    last_skip_at: string | null;
+    last_skip_reason: "no_probe_sender" | "no_probe_seed" | null;
+    has_candidate_sender: boolean;
+    has_seed: boolean;
+  };
   probes: Array<{
     seed_provider: string;
     attempted: number;
     delivered: number;
+    smtp_accepted?: number;
     reputation_rejected: number;
     spam: number;
     send_failed: number;

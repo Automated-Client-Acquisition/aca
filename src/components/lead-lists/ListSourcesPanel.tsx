@@ -15,7 +15,6 @@ import {
   Trash2,
   UserRound,
 } from "lucide-react";
-import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -45,7 +44,6 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { useUnipileAccounts } from "@/hooks/useUnipileAccounts";
 import {
   parsePostUrl,
   parseProfileUrl,
@@ -101,13 +99,10 @@ export function ListSourcesPanel({ listId }: Props) {
   const addSources = useAddLeadListSources();
   const updateSource = useUpdateLeadListSource();
   const deleteSource = useDeleteLeadListSource();
-  const { data: accountsData } = useUnipileAccounts();
-  const linkedinAccounts = accountsData?.linkedinAccounts || [];
 
   const [showAddDialog, setShowAddDialog] = useState(false);
   const [tab, setTab] = useState<"posts" | "creators">("posts");
   const [urlsInput, setUrlsInput] = useState("");
-  const [accountId, setAccountId] = useState("");
   const [includeReactors, setIncludeReactors] = useState(true);
   const [includeCommenters, setIncludeCommenters] = useState(true);
   const [selectedReactions, setSelectedReactions] = useState<string[]>([]);
@@ -152,7 +147,6 @@ export function ListSourcesPanel({ listId }: Props) {
           sourceType: tab === "posts" ? "linkedin_post" : "linkedin_creator",
           url: u.url,
         })),
-        accountId: accountId || null,
         includeReactors,
         includeCommenters,
         reactionTypes: selectedReactions,
@@ -371,16 +365,16 @@ export function ListSourcesPanel({ listId }: Props) {
               />
             </TabsContent>
             <TabsContent value="creators" className="space-y-2 pt-2">
-              <Label htmlFor="source-urls-creators">LinkedIn profile URLs (one per line)</Label>
+              <Label htmlFor="source-urls-creators">LinkedIn profile or company page URLs (one per line)</Label>
               <Textarea
                 id="source-urls-creators"
                 value={urlsInput}
                 onChange={(e) => setUrlsInput(e.target.value)}
-                placeholder={"https://www.linkedin.com/in/username\nhttps://www.linkedin.com/in/another-creator"}
+                placeholder={"https://www.linkedin.com/in/username\nhttps://www.linkedin.com/company/competitor"}
                 rows={4}
               />
               <p className="text-xs text-muted-foreground">
-                We watch each creator's new posts and pull in their commenters and reactors as they engage.
+                We watch each profile's or page's new posts and pull in their commenters and reactors as they engage.
               </p>
             </TabsContent>
           </Tabs>
@@ -389,7 +383,7 @@ export function ListSourcesPanel({ listId }: Props) {
             <p className="text-sm text-destructive flex items-center gap-1">
               <AlertCircle className="h-4 w-4 shrink-0" />
               {invalidUrls.length} line{invalidUrls.length === 1 ? " doesn't" : "s don't"} look like{" "}
-              {tab === "posts" ? "a LinkedIn post URL" : "a LinkedIn profile URL"}
+              {tab === "posts" ? "a LinkedIn post URL" : "a LinkedIn profile or company page URL"}
             </p>
           )}
 
@@ -424,45 +418,23 @@ export function ListSourcesPanel({ listId }: Props) {
             </div>
           )}
 
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1.5">
-              <Label>LinkedIn account</Label>
-              <Select value={accountId} onValueChange={setAccountId}>
-                <SelectTrigger>
-                  <SelectValue placeholder="Auto (any active)" />
-                </SelectTrigger>
-                <SelectContent>
-                  {linkedinAccounts.map((account) => (
-                    <SelectItem key={account.id} value={account.id}>
-                      <div className="flex items-center gap-2">
-                        <Avatar className="h-5 w-5">
-                          <AvatarImage src={account.avatar_url || undefined} referrerPolicy="no-referrer" />
-                          <AvatarFallback className="text-[9px] bg-primary/10">
-                            {(account.display_name || account.username)?.charAt(0) || "?"}
-                          </AvatarFallback>
-                        </Avatar>
-                        {account.display_name || account.username || "LinkedIn Account"}
-                      </div>
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-1.5">
-              <Label>Watch window</Label>
-              <Select value={watchDays} onValueChange={setWatchDays}>
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {WATCH_WINDOWS.map((w) => (
-                    <SelectItem key={w.value} value={w.value}>
-                      {w.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
+          <div className="space-y-1.5">
+            <Label>Watch window</Label>
+            <Select value={watchDays} onValueChange={setWatchDays}>
+              <SelectTrigger className="w-40">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {WATCH_WINDOWS.map((w) => (
+                  <SelectItem key={w.value} value={w.value}>
+                    {w.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <p className="text-xs text-muted-foreground">
+              Scraped with Apify, so no LinkedIn account is used. Runs on your Apify key if one is connected in Settings → Integrations.
+            </p>
           </div>
 
           {!includeReactors && !includeCommenters && (

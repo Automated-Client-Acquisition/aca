@@ -1,6 +1,10 @@
 import { useEffect, useState, useMemo } from "react";
 import { useSearchParams } from "react-router-dom";
+import { Input } from "@/components/ui/input";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { isTechnicallyBlockedDomain, mailboxResumeBlocker, mailboxSendingState, sequencePoolIncludesMailbox, type MailboxDomainChecks } from "@/lib/mailbox-recovery";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/EmptyState";
 import { Skeleton } from "@/components/ui/skeleton";
 import { MailboxTable } from "@/components/email/MailboxTable";
 import { ConnectMailboxDialog } from "@/components/email/ConnectMailboxDialog";
@@ -18,7 +22,9 @@ import { TablePagination } from "@/components/TablePagination";
 import { useTablePagination } from "@/hooks/useTablePagination";
 import {
   useEmailMailboxes,
-  useEmailMailboxStats,
+  useVerifiedMailboxResume,
+  useMailboxSequenceAssignments,
+  type MailboxResumeResult,
   useUpdateMailboxStatus,
   useDisconnectMailbox,
   useDeleteMailboxes,
@@ -32,26 +38,28 @@ import {
 import { useWatchMailboxAvatarSyncCompletion } from "@/hooks/useM365Mailboxes";
 import { DeleteConfirmDialog } from "@/components/DeleteConfirmDialog";
 import { Badge } from "@/components/ui/badge";
-import { Mail, Plus, Inbox, Shield, Pause, Unplug, ExternalLink, Download, Loader2, Flame } from "lucide-react";
-import { isStillWarming, WARMUP_GRADUATION_DAY } from "@/lib/mailbox-status";
+import { Plus, ExternalLink, Download, Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import type { EmailMailbox, MailboxStatus } from "@/types/email";
+import type { EmailMailbox } from "@/types/email";
 import { useFeatureAccess } from "@/hooks/useFeatureAccess";
 import { useOrganizationMembers } from "@/hooks/useOrganizationMembers";
 import { useEmailSendingDomains } from "@/hooks/useEmailSendingDomains";
 import { EmailCampaignsShowcase } from "@/components/showcase/EmailCampaignsShowcase";
 
-type StatusFilter = "all" | MailboxStatus;
+type StatusFilter = "all" | "ready" | "warming" | "paused" | "disconnected" | "attention";
 
-// "Ready" means ready to take campaign mail. A warmup mailbox keeps
-// status='ready' while it warms, so it is counted under "Warming" instead.
-function matchesStatusFilter(mailbox: EmailMailbox, filter: StatusFilter): boolean {
+function matchesStatusFilter(mailbox: EmailMailbox, filter: StatusFilter, domains: MailboxDomainChecks): boolean {
+  const { state } = mailboxSendingState(mailbox, domains);
   if (filter === "all") return true;
-  if (filter === "ready") return mailbox.status === "ready" && !isStillWarming(mailbox);
-  if (filter === "warming") {
-    return mailbox.status === "warming" || (mailbox.status === "ready" && isStillWarming(mailbox));
-  }
-  return mailbox.status === filter;
+  if (filter === "paused") return mailbox.status === "paused";
+  if (filter === "disconnected") return state === "reconnect";
+  if (filter === "attention") return state !== "ready" && state !== "warming";
+  return state === filter;
+}
+function reasonCounts(reasons: string[]) {
+  const counts = new Map<string, number>();
+  for (const reason of reasons) counts.set(reason, (counts.get(reason) ?? 0) + 1);
+  return [...counts].sort((a, b) => b[1] - a[1]);
 }
 
 function getMailboxWorkspaceName(mailbox: EmailMailbox): string | undefined {
@@ -64,8 +72,19 @@ function getMailboxWorkspaceName(mailbox: EmailMailbox): string | undefined {
 export function MailboxesSettings() {
   const { hasFeature, showUpgradePrompts } = useFeatureAccess();
   const canUseEmail = hasFeature("email_campaigns");
-  const { data: mailboxes, isLoading } = useEmailMailboxes();
-  const { data: stats } = useEmailMailboxStats();
+  const { data: mailboxes, isLoading, isError, refetch } = useEmailMailboxes();
+  const hasMailboxes = !!mailboxes?.length;
+  const verifiedResume = useVerifiedMailboxResume();
+  const sequenceAssignments = useMailboxSequenceAssignments();
+  const [sequenceId, setSequenceId] = useState("");
+  const sequence = sequenceAssignments.data?.find((item) => item.id === sequenceId);
+  const [resumeIds, setResumeIds] = useState<string[]>([]);
+  const [resumeResult, setResumeResult] = useState<MailboxResumeResult | null>(null);
+  const [resumeError, setResumeError] = useState(false);
+  const [searchParams] = useSearchParams();
+  const [search, setSearch] = useState(() => searchParams.get("mailbox") ?? "");
+  const [provider, setProvider] = useState(() => searchParams.get("provider") ?? "");
+  const [showDetails, setShowDetails] = useState(false);
   const updateStatusMutation = useUpdateMailboxStatus();
   const disconnectMutation = useDisconnectMailbox();
   const bulkRetestConnection = useBulkRetestConnection();
@@ -87,7 +106,6 @@ export function MailboxesSettings() {
   const [connectOpen, setConnectOpen] = useState(false);
   // ?status=disconnected|paused lands here pre-filtered from the
   // sending-health alerts on Automations / Sequences.
-  const [searchParams] = useSearchParams();
   const [statusFilter, setStatusFilter] = useState<StatusFilter>(() => {
     const status = searchParams.get("status");
     return status === "disconnected" || status === "paused" ? status : "all";
@@ -125,12 +143,13 @@ export function MailboxesSettings() {
 
   // Carry the explicit domain hold into each mailbox row.
   const domainBlockMap = useMemo(() => {
-    const map = new Map<string, { domain: string; pausedAt: string | null; reason: string | null }>();
+    const map = new Map<string, { domain: string; pausedAt: string | null; reason: string | null; blocked: boolean }>();
     sendingDomains?.forEach((d) => {
       map.set(d.id, {
         domain: d.domain,
         pausedAt: d.sending_paused_at ?? null,
         reason: d.sending_pause_reason ?? null,
+        blocked: isTechnicallyBlockedDomain(d),
       });
     });
     return map;
@@ -168,13 +187,20 @@ export function MailboxesSettings() {
     return counts;
   }, [mailboxes]);
 
+  const providers = [...new Set((mailboxes ?? []).map((m) => m.connection_type))].sort();
   const filtered = useMemo(() => mailboxes?.filter((m) => {
-    if (!matchesStatusFilter(m, statusFilter)) return false;
+    const term = search.trim().toLowerCase();
+    if (term.startsWith("@") && !m.email_address.toLowerCase().endsWith(term)) return false;
+    if (term && !term.startsWith("@") && ![m.email_address, m.display_name ?? "", domainMap.get(m.sending_domain_id ?? "") ?? ""]
+      .some((value) => value.toLowerCase().includes(term))) return false;
+    if (provider && m.connection_type !== provider) return false;
+    if (sequenceId && (!sequence || !sequencePoolIncludesMailbox(sequence.settings, m))) return false;
+    if (!matchesStatusFilter(m, statusFilter, domainBlockMap)) return false;
     if (selectedTags.length > 0 && (!m.tags || !selectedTags.every((tag) => m.tags.includes(tag)))) return false;
     if (selectedWorkspaces.length > 0 && !selectedWorkspaces.includes(getMailboxWorkspaceName(m) || "")) return false;
     if (selectedDomains.length > 0 && (!m.sending_domain_id || !selectedDomains.includes(m.sending_domain_id))) return false;
     return true;
-  }), [mailboxes, selectedDomains, selectedTags, selectedWorkspaces, statusFilter]);
+  }), [mailboxes, selectedDomains, selectedTags, selectedWorkspaces, statusFilter, domainBlockMap, domainMap, search, provider, sequenceId, sequence]);
 
   const { currentPage, pageSize, setCurrentPage, handlePageSizeChange, resetPage } =
     useTablePagination("email-mailboxes", 50);
@@ -190,7 +216,7 @@ export function MailboxesSettings() {
   // Reset to page 1 when filters change.
   useEffect(() => {
     resetPage();
-  }, [statusFilter, selectedTags, selectedWorkspaces, selectedDomains, resetPage]);
+  }, [statusFilter, selectedTags, selectedWorkspaces, selectedDomains, resetPage, search, provider, sequenceId]);
 
   const paginated = useMemo(() => {
     if (!filtered) return [];
@@ -215,37 +241,45 @@ export function MailboxesSettings() {
     });
   }, [visibleMailboxIds]);
 
-  const statusFilters: { key: StatusFilter; label: string; count: number; icon: React.ElementType; title?: string }[] = [
-    { key: "all", label: "All", count: stats?.total || 0, icon: Mail },
-    {
-      key: "ready",
-      label: "Ready",
-      count: stats?.readySending || 0,
-      icon: Shield,
-      title: "Connected and done warming: these take campaign mail today",
-    },
-    ...(stats?.warming || statusFilter === "warming"
-      ? [{
-          key: "warming" as StatusFilter,
-          label: "Warming",
-          count: stats?.warming || 0,
-          icon: Flame,
-          title: `Still building reputation: auto sending pools skip these until warmup day ${WARMUP_GRADUATION_DAY}`,
-        }]
-      : []),
-    { key: "paused", label: "Paused", count: stats?.paused || 0, icon: Pause },
-    // Only worth a pill when there is something to reconnect.
-    ...(stats?.disconnected || statusFilter === "disconnected"
-      ? [{ key: "disconnected" as StatusFilter, label: "Disconnected", count: stats?.disconnected || 0, icon: Unplug }]
-      : []),
-  ];
+  const statusFilters = ([
+    ["all", "All"], ["attention", "Needs attention"], ["ready", "Available"],
+    ["warming", "Warming"], ["paused", "Paused"], ["disconnected", "Connection issues"],
+  ] as const).map(([key, label]) => ({
+    key, label, count: (mailboxes ?? []).filter((m) => matchesStatusFilter(m, key, domainBlockMap)).length,
+  })).filter((item) => item.count || item.key === "all" || item.key === "attention" || item.key === statusFilter);
+  const resumeRows = (mailboxes ?? []).filter((mailbox) => resumeIds.includes(mailbox.id));
+  const eligibleResumeIds = resumeRows.filter((m) => !mailboxResumeBlocker(m, domainBlockMap)).map((m) => m.id);
+  const eligibleResumeSet = new Set(eligibleResumeIds);
+  const affectedSequences = resumeIds.length ? (sequenceAssignments.data ?? []).filter((item) => item.status === "active" && resumeRows.some((m) => eligibleResumeSet.has(m.id) && sequencePoolIncludesMailbox(item.settings, m))) : [];
+  const reviewReasons = reasonCounts([
+    ...resumeRows.flatMap((m) => {
+      const reason = mailboxResumeBlocker(m, domainBlockMap);
+      return reason ? [reason] : [];
+    }),
+    ...Array.from({ length: resumeIds.length - resumeRows.length }, () => "Mailbox no longer available"),
+  ]);
+  const openResume = (ids: string[]) => {
+    setResumeError(false);
+    setResumeResult(null);
+    setResumeIds(ids);
+  };
+  const submitResume = () => {
+    setResumeError(false);
+    verifiedResume.mutate(eligibleResumeIds, {
+      onSuccess: (result) => {
+        setResumeResult({ ...result, unchanged: [...result.unchanged, ...reviewReasons.flatMap(([label, count]) => Array(count).fill(label))] });
+        setSelectedIds(new Set());
+      },
+      onError: () => setResumeError(true),
+    });
+  };
 
   const handlePause = (id: string) => {
     updateStatusMutation.mutate({ id, status: "paused" });
   };
 
   const handleResume = (id: string) => {
-    updateStatusMutation.mutate({ id, status: "ready" });
+    openResume([id]);
   };
 
   const handleDisconnect = (id: string) => {
@@ -259,35 +293,18 @@ export function MailboxesSettings() {
     }
   };
 
-  // Both bulk paths record WHY, same as the single-mailbox ones. A manual pause
-  // has to be distinguishable from an automatic one — email-warmup-tick releases
-  // automatic pauses and must never touch one the operator set.
   const handleBulkPause = () => {
-    bulkUpdateMailboxes.mutate(
-      {
-        ids: Array.from(selectedIds),
-        columnUpdates: { status: "paused" },
-        metadataUpdates: { paused_reason: "manual", paused_at: new Date().toISOString() },
-      },
-      { onSuccess: () => setSelectedIds(new Set()) }
+    updateStatusMutation.mutate(
+      { ids: Array.from(selectedIds), status: "paused" },
+      { onSuccess: () => setSelectedIds(new Set()) },
     );
   };
 
-  const handleBulkResume = () => {
-    bulkUpdateMailboxes.mutate(
-      {
-        ids: Array.from(selectedIds),
-        columnUpdates: { status: "ready", last_error: null },
-        // bulk_update_mailboxes merges metadata, so null the keys rather than
-        // trying to unset them — a stale reason on a live mailbox misleads.
-        metadataUpdates: { paused_reason: null, paused_at: null, paused_stats: null },
-      },
-      { onSuccess: () => setSelectedIds(new Set()) }
-    );
-  };
+  const handleBulkResume = () => openResume(Array.from(selectedIds));
 
   const handleBulkTestConnection = () => {
-    bulkRetestConnection.mutate(Array.from(selectedIds));
+    const ids = (mailboxes ?? []).filter((m) => selectedIds.has(m.id) && m.status !== "paused" && !m.metadata?.paused_reason).map((m) => m.id);
+    if (ids.length && ids.length === selectedIds.size) bulkRetestConnection.mutate(ids);
   };
 
   // Warmup is the `warmup_enabled` flag, not the `status` column. The warmup
@@ -340,26 +357,26 @@ export function MailboxesSettings() {
   return (
     <>
       <div className="space-y-6">
-        <div className="flex items-start justify-between gap-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <h2 className="text-2xl font-bold">Mailboxes</h2>
             <p className="text-muted-foreground">
               Every mailbox your sequences send from, with its health, warmup and limits.
             </p>
           </div>
-          <Button variant="cta" className="shrink-0" onClick={() => setConnectOpen(true)}>
+          {hasMailboxes && <Button variant="outline" className="shrink-0" onClick={() => setConnectOpen(true)}>
             <Plus className="h-4 w-4 mr-2" />
             Connect Mailbox
-          </Button>
+          </Button>}
         </div>
 
         {/* Status Filter Pills + Tag Filter */}
-        <div className="flex items-center gap-3">
-          <div className="flex items-center gap-1.5">
+        {hasMailboxes && <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-1.5">
             {statusFilters.map((filter) => (
               <button
                 key={filter.key}
-                title={filter.title}
+                aria-pressed={statusFilter === filter.key}
                 onClick={() => setStatusFilter(filter.key)}
                 className={cn(
                   "px-3 py-1.5 text-xs font-medium rounded-full transition-all flex items-center gap-1.5",
@@ -380,6 +397,16 @@ export function MailboxesSettings() {
               </button>
             ))}
           </div>
+          <Input className="w-full sm:w-56" aria-label="Search mailboxes" placeholder="Search email, name or domain" value={search} onChange={(e) => setSearch(e.target.value)} />
+          <select aria-label="Filter by provider" className="h-9 max-w-full rounded-md border bg-background px-2 text-sm" value={provider} onChange={(e) => setProvider(e.target.value)}>
+            <option value="">All providers</option>
+            {providers.map((value) => <option key={value} value={value}>{value === "m365" ? "Microsoft 365" : value}</option>)}
+          </select>
+          {!!sequenceAssignments.data?.length && <select aria-label="Filter by sequence pool" className="h-9 max-w-full rounded-md border bg-background px-2 text-sm sm:max-w-56" value={sequenceId} onChange={(e) => setSequenceId(e.target.value)}>
+            <option value="">All sequence pools</option>
+            {sequenceAssignments.data.map((item) => <option value={item.id} key={item.id}>{item.name} · {item.status}</option>)}
+          </select>}
+          <Button size="sm" variant="ghost" aria-pressed={showDetails} onClick={() => setShowDetails(!showDetails)}>{showDetails ? "Compact view" : "Show details"}</Button>
           <MailboxTagFilterPopover
             selectedTags={selectedTags}
             onSelectedTagsChange={setSelectedTags}
@@ -398,10 +425,9 @@ export function MailboxesSettings() {
               workspaceMailboxCounts={workspaceMailboxCounts}
             />
           )}
-        </div>
+        </div>}
 
-        {/* Mailflow Recommendation Banner */}
-        <div className="flex items-center gap-3 px-4 py-3 rounded-lg border border-amber-500/20 bg-amber-500/5">
+        {hasMailboxes && <details className="text-sm text-muted-foreground"><summary className="cursor-pointer">Warmup tools & export</summary><div className="flex flex-wrap items-center gap-3 px-4 py-3 rounded-lg border border-amber-500/20 bg-amber-500/5">
           <div className="flex-1 min-w-0">
             <p className="text-sm font-medium">Warm up your mailboxes with Mailflow</p>
             <p className="text-xs text-muted-foreground">
@@ -440,7 +466,7 @@ export function MailboxesSettings() {
               </Button>
             </a>
           </div>
-        </div>
+        </div></details>}
 
         {/* Microsoft 365 avatar sync progress */}
         {avatarSyncJob && (avatarSyncJob.status === "pending" || avatarSyncJob.status === "running") && (
@@ -500,6 +526,7 @@ export function MailboxesSettings() {
           <>
             <MailboxTable
               mailboxes={paginated}
+              compact={!showDetails}
               selectedIds={selectedIds}
               onSelectionChange={setSelectedIds}
               onEditSettings={setEditMailbox}
@@ -528,30 +555,29 @@ export function MailboxesSettings() {
             />
           </>
         ) : (
-          <div className="text-center py-20 bg-gradient-to-b from-muted/30 to-muted/10 rounded-2xl border border-dashed">
-            <div className="w-16 h-16 mx-auto mb-6 rounded-2xl bg-muted/50 flex items-center justify-center">
-              <Inbox className="h-8 w-8 text-muted-foreground/50" />
-            </div>
-            <h3 className="text-xl font-semibold mb-2">
-              {statusFilter !== "all"
-                ? `No ${statusFilter} mailboxes`
-                : "No mailboxes connected"}
-            </h3>
-            <p className="text-muted-foreground text-sm mb-6 max-w-sm mx-auto">
-              {statusFilter !== "all"
-                ? "Try changing your filter to see other mailboxes"
-                : "Connect your first mailbox via SMTP or ZapMail to start sending emails with automatic warmup"}
-            </p>
-            {statusFilter === "all" && (
-              <Button
-                variant="cta"
-                onClick={() => setConnectOpen(true)}
-                size="lg"
-                className="shadow-lg"
-              >
-                <Plus className="h-4 w-4 mr-2" />
-                Connect First Mailbox
-              </Button>
+          <div className="rounded-xl border bg-card">
+            {isError ? (
+              <EmptyState size="compact" concept="settings" title="Couldn't load mailboxes"
+                actions={<Button variant="outline" onClick={() => refetch()}>Try again</Button>}
+              />
+            ) : hasMailboxes ? (
+              <EmptyState size="compact" concept="inbox" title="No mailboxes match these filters"
+                description="Clear the filters to see all your mailboxes."
+                actions={<Button variant="outline" onClick={() => {
+                  setStatusFilter("all");
+                  setSearch("");
+                  setProvider("");
+                  setSequenceId("");
+                  setSelectedTags([]);
+                  setSelectedWorkspaces([]);
+                  setSelectedDomains([]);
+                }}>Clear filters</Button>}
+              />
+            ) : (
+              <EmptyState concept="inbox" title="Connect your first mailbox"
+                description="Connect Google, Outlook, or an SMTP mailbox, or import from ZapMail to send email sequences."
+                actions={<Button variant="outline" onClick={() => setConnectOpen(true)}>Connect mailbox</Button>}
+              />
             )}
           </div>
         )}
@@ -616,6 +642,43 @@ export function MailboxesSettings() {
         onJobStarted={setAvatarSyncJobId}
       />
 
+      <Dialog open={resumeIds.length > 0} onOpenChange={(open) => { if (!open && !verifiedResume.isPending) setResumeIds([]); }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{resumeResult ? "Resume results" : "Review mailbox resume"}</DialogTitle>
+            <DialogDescription>
+              {resumeResult ? "Results reflect mailbox checks after updating. Sequence schedules and assignments still apply."
+                : "This removes manual mailbox pauses only. Active sequences already using these mailboxes may start sending again. Paused sequences and safety holds stay paused."}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="max-h-[45vh] overflow-y-auto space-y-3 text-sm" aria-live="polite">
+            {resumeResult ? <>
+              <p className="font-medium">{resumeResult.available} available after verification</p>
+              {reasonCounts(resumeResult.resumedWithLimits).map(([reason, count]) => <p key={reason}>{count} · {reason}</p>)}
+              {resumeResult.unchanged.length > 0 && <p className="font-medium">{resumeResult.unchanged.length} left unchanged</p>}
+              {reasonCounts(resumeResult.unchanged).map(([reason, count]) => <p key={reason}>{count} · {reason}</p>)}
+              {resumeResult.unverified > 0 && <p>{resumeResult.unverified} could not be verified. Refresh before retrying.</p>}
+            </> : <>
+              <p className="font-medium">{eligibleResumeIds.length} of {resumeIds.length} can have their manual pause lifted</p>
+              <ul className="space-y-1 text-muted-foreground" aria-label="Mailboxes selected for resume">
+                {resumeRows.slice(0, 5).map((m) => <li key={m.id} className="break-all">{m.email_address}</li>)}
+                {resumeRows.length > 5 && <li>And {resumeRows.length - 5} more</li>}
+              </ul>
+              {affectedSequences.length > 0 && <p><strong>Active pools that could use them:</strong> {affectedSequences.slice(0, 4).map((item) => item.name).join(", ")}{affectedSequences.length > 4 ? ` and ${affectedSequences.length - 4} more` : ""}.</p>}
+              {sequenceAssignments.isError && <p>Active sequence assignments could not be checked.</p>}
+              {reviewReasons.map(([reason, count]) => <p key={reason}>{count} left unchanged · {reason}</p>)}
+              {resumeError && <p role="alert">Resume could not be verified. Close and refresh before retrying.</p>}
+            </>}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" disabled={verifiedResume.isPending} onClick={() => setResumeIds([])}>{resumeResult ? "Done" : "Cancel"}</Button>
+            {!resumeResult && <Button disabled={!eligibleResumeIds.length || verifiedResume.isPending || resumeError} onClick={submitResume}>
+              {verifiedResume.isPending ? "Resuming and verifying…" : `Resume ${eligibleResumeIds.length}`}
+            </Button>}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <MailboxBulkActionsBar
         selectedCount={selectedIds.size}
         onClearSelection={() => { setSelectedIds(new Set()); bulkRetestConnection.clearTestStatuses(); }}
@@ -625,10 +688,13 @@ export function MailboxesSettings() {
         onBulkSetAvatar={() => setBulkSetAvatarOpen(true)}
         onBulkPause={handleBulkPause}
         onBulkResume={handleBulkResume}
+        canResume={(mailboxes ?? []).some((m) => selectedIds.has(m.id) && m.status === "paused")}
+        canPause={(mailboxes ?? []).some((m) => selectedIds.has(m.id) && m.status === "ready" && !m.metadata?.paused_reason) && !updateStatusMutation.isPending}
         onBulkStartWarming={handleBulkStartWarming}
         onBulkStopWarming={handleBulkStopWarming}
         onBulkTestConnection={handleBulkTestConnection}
         isTestingConnection={bulkRetestConnection.isPending}
+        canTestConnection={(mailboxes ?? []).filter((m) => selectedIds.has(m.id) && m.status !== "paused" && !m.metadata?.paused_reason).length === selectedIds.size}
         onBulkExportMailflow={() => exportMailflow.mutate(Array.from(selectedIds))}
         isExporting={exportMailflow.isPending}
         onBulkDelete={() => setBulkDeleteOpen(true)}

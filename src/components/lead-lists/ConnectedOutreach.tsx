@@ -24,7 +24,7 @@ export interface ProcessingOutreachDestination {
 function outreachAudienceHref(type: ProcessingOutreachDestination["type"], id: string) {
   return type === "email_sequence"
     ? `/email/sequences/${id}?tab=audience`
-    : `/campaigns/${id}/edit?section=leads`;
+    : `/campaigns/${id}/edit?section=entry`;
 }
 
 export function ConnectedOutreach({

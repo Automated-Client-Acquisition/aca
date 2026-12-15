@@ -2,6 +2,7 @@ import { assertEquals } from 'https://deno.land/std@0.224.0/assert/mod.ts';
 import { UnipileV2Client, UNIPILE_V2_BASE_URL } from './v2-client.ts';
 import { isInstagramComment } from '../unipile-client.ts';
 import { listOwnPosts, listPostComments, ownUserId, resolveMessagingId, toV1InstagramComment } from './instagram-v2.ts';
+import { toChatUserSummary } from './chat-user-v2.ts';
 
 function scripted(bodies: unknown[]) {
   const urls: string[] = [];
@@ -66,4 +67,16 @@ Deno.test('messaging id: from the comment when present, else from the profile', 
   assertEquals(urls.length, 0);
   assertEquals(await resolveMessagingId(client, 'acc_1', toV1InstagramComment(comment)), '1784');
   assertEquals(urls[0], `${UNIPILE_V2_BASE_URL}/acc_1/users/555`);
+});
+
+Deno.test('toChatUserSummary: handle, name, avatar and profile link from a v2 User', () => {
+  const s = toChatUserSummary({ id: '1', public_identifier: 'jane.doe', display_name: 'Jane', public_picture_url: 'https://cdn/x.jpg' });
+  assertEquals(s, { handle: 'jane.doe', name: 'Jane', avatarUrl: 'https://cdn/x.jpg', profileUrl: 'https://www.instagram.com/jane.doe/' });
+  assertEquals(toChatUserSummary({ id: '1' }), null);
+  assertEquals(toChatUserSummary(undefined), null);
+});
+
+Deno.test('toChatUserSummary: LinkedIn name from first/last and a linkedin.com profile link', () => {
+  const s = toChatUserSummary({ id: 'ACo1', public_identifier: 'jdoe', first_name: 'John', last_name: 'Doe', public_picture_url: 'https://media/x.jpg' }, 'LINKEDIN');
+  assertEquals(s, { handle: 'jdoe', name: 'John Doe', avatarUrl: 'https://media/x.jpg', profileUrl: 'https://www.linkedin.com/in/jdoe/' });
 });

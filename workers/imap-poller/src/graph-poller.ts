@@ -44,6 +44,7 @@ interface GraphMessage {
   body: { contentType: string; content: string };
   from: { emailAddress: { address: string; name: string } };
   toRecipients: Array<{ emailAddress: { address: string; name: string } }>;
+  ccRecipients?: Array<{ emailAddress: { address: string; name: string } }>;
   receivedDateTime: string;
   internetMessageHeaders?: Array<{ name: string; value: string }>;
   isRead: boolean;
@@ -121,26 +122,50 @@ async function graphGet(token: string, url: string): Promise<any> {
 // rows. Graph DOES honor a re-specified $select on a deltaLink, so we re-append
 // it to every request (first poll and stored deltaLink alike).
 const GRAPH_SELECT =
-  'id,internetMessageId,subject,bodyPreview,body,from,toRecipients,receivedDateTime,internetMessageHeaders,isRead,hasAttachments';
+  'id,internetMessageId,subject,bodyPreview,body,from,toRecipients,ccRecipients,receivedDateTime,internetMessageHeaders,isRead,hasAttachments';
 
 function withSelect(url: string): string {
   if (/[?&]\$select=/.test(url)) return url;
   return url + (url.includes('?') ? '&' : '?') + '$select=' + encodeURIComponent(GRAPH_SELECT);
 }
 
+const ATTACHMENT_FETCH_ATTEMPTS = 3;
+
+// Graph throttling and mailbox-move errors clear on their own; anything else
+// (a 404, a bad token) would fail the same way on a retry.
+const TRANSIENT_GRAPH_ERROR = /→ (429|502|503|504)\b|fetch failed|aborted|timed out/i;
+
 /**
  * A message's attached files. Inline body images, attached items/links
  * (itemAttachment, referenceAttachment) and bounce report parts are skipped;
- * bytes are fetched only for files within the size cap.
+ * bytes are fetched only for files within the size cap. Transient Graph
+ * errors are retried; a message whose files all get skipped is logged with
+ * what Graph listed, so a silently empty attachment list can be traced.
  */
 async function fetchGraphAttachments(tenantId: string, emailAddress: string, messageId: string): Promise<RawAttachment[]> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await fetchGraphAttachmentsOnce(tenantId, emailAddress, messageId);
+    } catch (err) {
+      const message = (err as Error).message;
+      if (attempt >= ATTACHMENT_FETCH_ATTEMPTS || !TRANSIENT_GRAPH_ERROR.test(message)) throw err;
+      console.warn(`[Attachments] ${emailAddress} ${messageId}: attempt ${attempt} failed, retrying: ${message.slice(0, 160)}`);
+      await new Promise((resolve) => setTimeout(resolve, 2_000 * attempt));
+    }
+  }
+}
+
+async function fetchGraphAttachmentsOnce(tenantId: string, emailAddress: string, messageId: string): Promise<RawAttachment[]> {
   const token = await getGraphToken(tenantId);
   const base = `https://graph.microsoft.com/v1.0/users/${encodeURIComponent(emailAddress)}/messages/${encodeURIComponent(messageId)}/attachments`;
   const data = await graphGet(token, `${base}?$select=id,name,contentType,size,isInline`);
+  const listed = (data.value || []) as Array<Record<string, any>>;
   const files: RawAttachment[] = [];
-  for (const a of (data.value || []) as Array<Record<string, any>>) {
-    if (a['@odata.type'] !== '#microsoft.graph.fileAttachment' || a.isInline) continue;
-    if (!isAttachedFileType(String(a.contentType || ''))) continue;
+  const skipped: string[] = [];
+  for (const a of listed) {
+    if (a['@odata.type'] !== '#microsoft.graph.fileAttachment') { skipped.push(`${a.name} (${a['@odata.type']})`); continue; }
+    if (a.isInline) { skipped.push(`${a.name} (inline)`); continue; }
+    if (!isAttachedFileType(String(a.contentType || ''))) { skipped.push(`${a.name} (${a.contentType})`); continue; }
     const listedSize = Number(a.size) || 0;
     let content: Buffer | null = null;
     if (listedSize <= MAX_ATTACHMENT_BYTES) {
@@ -157,6 +182,9 @@ async function fetchGraphAttachments(tenantId: string, emailAddress: string, mes
       size: content?.length ?? listedSize,
       content,
     });
+  }
+  if (files.length === 0 && listed.length > 0) {
+    console.warn(`[Attachments] ${emailAddress} ${messageId}: Graph listed ${listed.length} attachment(s), none kept: ${skipped.join(', ')}`);
   }
   return files;
 }
@@ -206,6 +234,7 @@ function graphMessageToInbound(
     from_email: msg.from?.emailAddress?.address?.toLowerCase() || '',
     from_name: msg.from?.emailAddress?.name || '',
     to_emails: (msg.toRecipients || []).map(r => r.emailAddress.address.toLowerCase()),
+    cc_emails: (msg.ccRecipients || []).map(r => r.emailAddress?.address?.toLowerCase()).filter(Boolean),
     subject: msg.subject || '',
     text_body: textBody,
     html_body: htmlBody,

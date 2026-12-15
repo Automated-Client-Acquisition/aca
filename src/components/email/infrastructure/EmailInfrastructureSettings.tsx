@@ -24,9 +24,9 @@ import {
   Copy,
   Check,
   KeyRound,
-  AlertTriangle,
-  Activity,
-  TrendingDown,
+
+
+
   CreditCard,
 } from "lucide-react";
 import {
@@ -68,10 +68,10 @@ import {
 } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ByoInfrastructureSettings } from "./byo/ByoInfrastructureSettings";
-import { PostShibaSettings } from "./postshiba/PostShibaSettings";
-import { useFeatureAccess } from "@/hooks/useFeatureAccess";
-import { DomainMonitoringDialog, DomainSendingBadge } from "@/components/email/infrastructure/DomainMonitoringPanel";
+import { DomainMonitoringDialog, DomainReputationBadge, DomainSendingBadge } from "@/components/email/infrastructure/DomainMonitoringPanel";
 import { toast } from "sonner";
+import { DomainFleetOverview } from "./DomainFleetOverview";
+import { domainReputationSignal, domainSendingState } from "@/lib/domain-observations";
 import type { DnsRecord } from "@/types/email";
 import type { LucideIcon } from "lucide-react";
 
@@ -116,8 +116,15 @@ function StatusBadge({ status }: { status: string }) {
 
 export function EmailInfrastructureSettings() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const { hasFeature } = useFeatureAccess();
-  const showPostShiba = hasFeature("postshiba");
+  const requestedView = searchParams.get("infra");
+  const view = searchParams.get("consent") === "granted" || requestedView === "m365" ? "m365"
+    : requestedView === "byo" ? "byo" : "domains";
+  const setView = (value: string) => {
+    const next = new URLSearchParams(searchParams);
+    next.set("tab", "email-infra");
+    if (value === "domains") next.delete("infra"); else next.set("infra", value);
+    setSearchParams(next, { replace: true });
+  };
   const [showTenantWizard, setShowTenantWizard] = useState(false);
   const [showBulkImport, setShowBulkImport] = useState(false);
   const [domainWizardTenant, setDomainWizardTenant] = useState<M365Tenant | null>(null);
@@ -127,7 +134,7 @@ export function EmailInfrastructureSettings() {
   const [expandedDomains, setExpandedDomains] = useState<Set<string>>(new Set());
 
   const { data: tenants = [], isLoading: tenantsLoading } = useM365Tenants();
-  const { data: domains = [] } = useEmailSendingDomains();
+  const { data: domains = [], isLoading: domainsLoading, isError: domainsError, refetch: refetchDomains } = useEmailSendingDomains();
 
   const refreshTenant = useRefreshM365Tenant();
   const disconnectTenant = useDisconnectM365Tenant();
@@ -147,7 +154,11 @@ export function EmailInfrastructureSettings() {
     const consentType = searchParams.get("consent_type");
     if (consent === "granted" && tenantId) {
       // Clear params first
-      setSearchParams({}, { replace: true });
+      const next = new URLSearchParams(searchParams);
+      for (const key of ["consent", "m365_tenant_id", "consent_type"]) next.delete(key);
+      next.set("tab", "email-infra");
+      next.set("infra", "m365");
+      setSearchParams(next, { replace: true });
       if (consentType === "exo") {
         // EXO consent just granted — validate to confirm
         toast.info("Verifying Exchange Online access...");
@@ -209,12 +220,13 @@ export function EmailInfrastructureSettings() {
     return () => window.removeEventListener("message", handler);
   }, [validateTenant]);
 
-  // Auto-expand all tenants on first load
+  // Keep larger workspaces compact. A single tenant can open by default.
+  const initializedExpansion = useRef(false);
   useEffect(() => {
-    if (tenants.length > 0 && expandedTenants.size === 0) {
-      setExpandedTenants(new Set(tenants.map((t) => t.id)));
-    }
-  }, [tenants.length]);
+    if (tenants.length === 0 || initializedExpansion.current) return;
+    initializedExpansion.current = true;
+    if (tenants.length === 1) setExpandedTenants(new Set([tenants[0].id]));
+  }, [tenants]);
 
   // Open domain wizard after tenant wizard completes
   useEffect(() => {
@@ -261,33 +273,36 @@ export function EmailInfrastructureSettings() {
   // Stats
   const totalMailboxes = m365Domains.reduce((sum, d) => sum + (d.mailbox_count || 0), 0);
   const activeDomains = m365Domains.filter((d) => d.m365_domain_verified).length;
-  const EMAILS_PER_MAILBOX_PER_DAY = 5;
-  const dailyCapacity = totalMailboxes * EMAILS_PER_MAILBOX_PER_DAY;
+  const heldDomains = m365Domains.filter((d) => ["paused", "unavailable"].includes(domainSendingState(d))).length;
 
   return (
     <div className="space-y-6">
-      {/* Header */}
-      <div className="flex items-center justify-between">
-        <div>
-          <h2 className="text-2xl font-bold">Domains &amp; servers</h2>
-          <p className="text-muted-foreground">
-            Connect Microsoft 365 tenants or bring your own server. Mailboxes from either path flow
-            through the same unified inbox, sequences, and warmup pipeline.
+      <div className="flex items-start gap-3">
+        <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border bg-muted/40 text-muted-foreground">
+          <Globe className="h-5 w-5" aria-hidden="true" />
+        </span>
+        <div className="min-w-0">
+          <h2 className="text-2xl font-semibold leading-tight tracking-tight">Domains &amp; servers</h2>
+          <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
+            Check sending status, review reputation signals, and manage your providers.
           </p>
         </div>
       </div>
 
-      <Tabs defaultValue="m365" className="space-y-6">
-        <TabsList>
+      <Tabs value={view} onValueChange={setView} className="space-y-5">
+        <TabsList aria-label="Domains and provider setup" className="h-auto max-w-full flex-wrap justify-start gap-1">
+          <TabsTrigger value="domains">Domains</TabsTrigger>
           <TabsTrigger value="m365">Microsoft 365</TabsTrigger>
-          <TabsTrigger value="byo">Bring Your Own Server</TabsTrigger>
-          {showPostShiba && <TabsTrigger value="postshiba">PostShiba</TabsTrigger>}
+          <TabsTrigger value="byo">Own server</TabsTrigger>
         </TabsList>
 
-        <TabsContent value="m365" className="space-y-6 mt-0">
+        <TabsContent value="domains" className="mt-0">
+          <DomainFleetOverview domains={domains} isLoading={domainsLoading} isError={domainsError} onRetry={() => void refetchDomains()} onSetup={() => setView("m365")} />
+        </TabsContent>
+        <TabsContent value="m365" className="space-y-5 mt-0">
 
       {/* Overview Stats */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 xl:grid-cols-4 gap-3">
         <Card>
           <CardContent className="pt-4 pb-4">
             <div className="text-2xl font-bold">{tenants.length}</div>
@@ -297,7 +312,7 @@ export function EmailInfrastructureSettings() {
         <Card>
           <CardContent className="pt-4 pb-4">
             <div className="text-2xl font-bold">{activeDomains}</div>
-            <div className="text-sm text-muted-foreground">Active Domains</div>
+            <div className="text-sm text-muted-foreground">Verified domains</div>
           </CardContent>
         </Card>
         <Card>
@@ -308,16 +323,19 @@ export function EmailInfrastructureSettings() {
         </Card>
         <Card>
           <CardContent className="pt-4 pb-4">
-            <div className="text-2xl font-bold">{dailyCapacity.toLocaleString()}</div>
-            <div className="text-sm text-muted-foreground">Daily Capacity</div>
+            <div className="text-2xl font-bold">{heldDomains}</div>
+            <div className="text-sm text-muted-foreground">Sending holds</div>
           </CardContent>
         </Card>
       </div>
 
-      <DnsProvidersSettings />
+      <details className="rounded-xl border bg-card px-4 py-3">
+        <summary className="cursor-pointer text-sm font-medium">DNS provider connections</summary>
+        <div className="pt-4"><DnsProvidersSettings /></div>
+      </details>
 
       {/* Tenants Section */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h3 className="text-lg font-semibold flex items-center gap-2">
             <Building2 className="w-5 h-5" />
@@ -327,7 +345,7 @@ export function EmailInfrastructureSettings() {
             Connect Microsoft 365 tenants, then add sending domains under each one.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button variant="outline" size="sm" asChild>
             <RouterLink to="/m365-tenants">
               <CreditCard className="w-4 h-4 mr-2" />
@@ -370,22 +388,23 @@ export function EmailInfrastructureSettings() {
             return (
               <Card key={tenant.id}>
                 <CardHeader className="pb-3">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-3">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="flex min-w-0 items-start gap-3">
                       <button
                         onClick={() => toggleTenant(tenant.id)}
+                        type="button" aria-expanded={isExpanded} aria-label={`Details for ${tenant.display_name || tenant.onmicrosoft_domain}`}
                         className="text-muted-foreground hover:text-foreground transition-colors"
                       >
                         {isExpanded ? <ChevronDown className="w-5 h-5" /> : <ChevronRight className="w-5 h-5" />}
                       </button>
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-2">
-                          <CardTitle className="text-base">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <CardTitle className="break-all text-base">
                             {tenant.display_name || tenant.onmicrosoft_domain}
                           </CardTitle>
                           <StatusBadge status={tenant.status} />
                         </div>
-                        <div className="text-sm text-muted-foreground">
+                        <div className="break-all text-sm text-muted-foreground">
                           {tenant.onmicrosoft_domain}
                           {tenant.admin_email && <> &middot; {tenant.admin_email}</>}
                           &nbsp;&middot;&nbsp;{tenantDomains.length} domain{tenantDomains.length !== 1 ? "s" : ""}
@@ -400,7 +419,7 @@ export function EmailInfrastructureSettings() {
                         )}
                       </div>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       {tenant.status === "connected" && (
                         <Button
                           variant="cta"
@@ -463,7 +482,7 @@ export function EmailInfrastructureSettings() {
                 {isExpanded && (
                   <CardContent className="pt-0">
                     <div className="space-y-3">
-                      <div className="flex items-center justify-between">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-xs font-medium text-muted-foreground uppercase tracking-wider flex items-center gap-1.5">
                           <Globe className="w-3.5 h-3.5" />
                           Sending Domains
@@ -523,11 +542,6 @@ export function EmailInfrastructureSettings() {
           <ByoInfrastructureSettings />
         </TabsContent>
 
-        {showPostShiba && (
-          <TabsContent value="postshiba" className="mt-0">
-            <PostShibaSettings />
-          </TabsContent>
-        )}
       </Tabs>
 
       {/* Wizards */}
@@ -709,167 +723,13 @@ function DnsRecordsDialog({
 // ── Domain Block ──────────────────────────────────────────────────────────────
 
 function DomainHealthRollup({ domains }: { domains: EmailSendingDomain[] }) {
-  if (!domains.length) return null;
-
-  const burned = domains.filter((d) => d.health_status === "burned").length;
-  const recovering = domains.filter((d) => d.health_status === "recovering").length;
-  const degrading = domains.filter((d) => d.health_status === "degrading").length;
-  const healthy = domains.filter((d) => d.health_status === "healthy").length;
-  const paused = domains.filter((d) => !!d.sending_paused_at).length;
-
-  // Counts as coloured dots + numbers rather than a row of pills. The pill
-  // version competed with the per-domain badges directly below it for the same
-  // attention, which is why the header read as noise.
-  const parts: Array<{ n: number; label: string; dot: string; text?: string }> = [
-    { n: burned, label: "reputation warnings", dot: "bg-destructive", text: "text-destructive" },
-    { n: recovering, label: "recovering", dot: "bg-sky-400" },
-    { n: degrading, label: "degrading", dot: "bg-amber-400" },
-    { n: healthy, label: "healthy observations", dot: "bg-green-400" },
-    { n: paused, label: "sending paused", dot: "bg-muted-foreground" },
-  ].filter((p) => p.n > 0);
-
-  if (!parts.length) return null;
-
-  return (
-    <div className="flex items-center gap-3 text-xs normal-case tracking-normal">
-      {parts.map((p) => (
-        <span key={p.label} className={cn("flex items-center gap-1.5", p.text ?? "text-muted-foreground")}>
-          <span className={cn("w-1.5 h-1.5 rounded-full shrink-0", p.dot)} />
-          {p.n} {p.label}
-        </span>
-      ))}
-    </div>
-  );
-}
-
-/** Observed reputation health, independent of operator sending controls. */
-function DomainHealthBadge({ domain }: { domain: EmailSendingDomain }) {
-  // whitespace-nowrap + shrink-0 are load-bearing: without them these badges
-  // wrap mid-label inside the flex row ("Not yet / checked") and shove the
-  // action buttons out of alignment.
-  const base = "text-[11px] h-5 px-1.5 font-medium whitespace-nowrap shrink-0 flex items-center gap-1";
-
-  switch (domain.health_status) {
-    case "burned":
-      return (
-        <Badge variant="outline" className={cn(base, "border-destructive/40 text-destructive bg-destructive/10")}>
-          <AlertTriangle className="w-3 h-3 shrink-0" />
-          Reputation warning
-        </Badge>
-      );
-    case "recovering":
-      return (
-        <Badge variant="outline" className={cn(base, "border-sky-500/30 text-sky-400 bg-sky-500/10")}>
-          <Activity className="w-3 h-3 shrink-0" />
-          Recovering
-        </Badge>
-      );
-    case "degrading":
-      return (
-        <Badge variant="outline" className={cn(base, "border-amber-500/30 text-amber-400 bg-amber-500/10")}>
-          <TrendingDown className="w-3 h-3 shrink-0" />
-          Degrading
-        </Badge>
-      );
-    case "healthy":
-      return (
-        <Badge variant="outline" className={cn(base, "border-green-500/30 text-green-400 bg-green-500/10")}>
-          <CheckCircle2 className="w-3 h-3 shrink-0" />
-          Healthy observation
-        </Badge>
-      );
-    default:
-      // 'unknown' / null — provisioned but never probed and with no reconciled
-      // traffic to judge it by. Still sendable; just not yet evidenced.
-      return (
-        <Badge variant="outline" className={cn(base, "text-muted-foreground border-border")}>
-          <Clock className="w-3 h-3 shrink-0" />
-          No health evidence
-        </Badge>
-      );
-  }
-}
-
-/**
- * Trim a raw SMTP rejection to the part a human acts on.
- *
- * EXO appends routing telemetry (OutboundProxyTargetIP / TargetHostName) and
- * Google appends a support URL. Neither changes what you'd do about it, and at
- * full length the blob was four monospace lines — the loudest thing on the card
- * for the one domain you can do the least about right now.
- */
-function summarizeRejection(raw: string): string {
-  return raw
-    .replace(/\s*OutboundProxyTarget\w*:.*$/gis, "")
-    .replace(/\s*For more information,? go to.*$/is, "")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-/**
- * Deliverability facts for a domain, as ONE dot-separated meta line plus the
- * remote server's verbatim words behind a disclosure.
- *
- * Earlier this rendered a red paragraph and a four-line monospace dump, which
- * made the burned domains — the ones you can act on least — the loudest thing in
- * the list. The state is already carried by the badge and the card's left edge;
- * this only has to supply the numbers, and keep the raw evidence one click away
- * for when someone needs to see exactly what the receiver said.
- */
-function DomainHealthDetail({
-  domain,
-  mailboxCount,
-}: {
-  domain: EmailSendingDomain;
-  mailboxCount: number;
-}) {
-  const [showRaw, setShowRaw] = useState(false);
-  const status = domain.health_status;
-  const fmt = (d: string) =>
-    new Date(d).toLocaleDateString(undefined, { day: "numeric", month: "short" });
-
-  const facts: string[] = [`${mailboxCount} mailbox${mailboxCount !== 1 ? "es" : ""}`];
-
-  if (status === "burned" && (domain.consecutive_550 ?? 0) > 1) {
-    facts.push(`${domain.consecutive_550} reputation refusals`);
-  }
-  if (status === "recovering") {
-    facts.push(`${domain.clean_probe_streak ?? 0}/3 clean probes`);
-  }
-  if (domain.last_probe_at) {
-    facts.push(`probed ${fmt(domain.last_probe_at)}`);
-  }
-  if (domain.next_probe_at) {
-    facts.push(`next ${fmt(domain.next_probe_at)}`);
-  }
-
-  const rejection = domain.last_550_reason ? summarizeRejection(domain.last_550_reason) : null;
-  const showRejection = !!rejection && status !== "healthy";
-
-  if (!facts.length && !showRejection) return null;
-
-  return (
-    <div className="text-xs text-muted-foreground mt-0.5 space-y-1">
-      <div className="flex items-center gap-1.5 flex-wrap">
-        <span>{facts.join(" · ")}</span>
-        {showRejection && (
-          <button
-            type="button"
-            onClick={() => setShowRaw((v) => !v)}
-            className="underline underline-offset-2 hover:text-foreground transition-colors shrink-0"
-          >
-            {showRaw ? "hide rejection" : "why?"}
-          </button>
-        )}
-      </div>
-
-      {showRaw && rejection && (
-        <div className="rounded border border-destructive/25 bg-destructive/5 p-2 font-mono text-[11px] leading-relaxed text-muted-foreground break-words max-w-2xl">
-          {rejection}
-        </div>
-      )}
-    </div>
-  );
+  const held = domains.filter((d) => ["paused", "unavailable"].includes(domainSendingState(d))).length;
+  const observed = domains.filter((d) => ["review", "watch", "recovering"].includes(domainReputationSignal(d))).length;
+  if (!held && !observed) return null;
+  return <div className="flex flex-wrap gap-2 text-xs normal-case tracking-normal">
+    {held > 0 && <span className="font-medium text-destructive">{held} sending {held === 1 ? "hold" : "holds"}</span>}
+    {observed > 0 && <span className="text-muted-foreground">{observed} under observation</span>}
+  </div>;
 }
 
 interface DomainBlockProps {
@@ -903,30 +763,20 @@ function DomainBlock({
   // "DKIM pending" breaking across two lines in a crowded row.
   const infraBadge = "text-[11px] h-5 px-1.5 font-medium whitespace-nowrap shrink-0 flex items-center gap-1";
 
-  // A colour on the card's edge carries the state without a paragraph of red
-  // text doing it — the list stays scannable when several domains are unhappy.
-  const accent =
-    domain.health_status === "burned"
-      ? "border-l-destructive/60"
-      : domain.health_status === "degrading"
-      ? "border-l-amber-500/60"
-      : domain.health_status === "recovering"
-      ? "border-l-sky-500/60"
-      : "border-l-transparent";
-
   return (
-    <div className={cn("rounded-lg border border-l-2 bg-card/50", accent)}>
-      <div className="flex items-start justify-between p-3 gap-3">
+    <div className="rounded-lg border bg-card/50">
+      <div className="flex flex-wrap items-start justify-between p-3 gap-3">
         <div className="flex items-start gap-2.5 min-w-0">
           <button
             onClick={onToggle}
+            type="button" aria-expanded={isExpanded} aria-label={`Setup details for ${domain.domain}`}
             className="text-muted-foreground hover:text-foreground transition-colors mt-0.5 shrink-0"
           >
             {isExpanded ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
           </button>
           <div className="min-w-0">
             <div className="flex items-center gap-1.5 flex-wrap">
-              <span className="font-medium text-sm mr-0.5">{domain.domain}</span>
+              <span className="break-all font-medium text-sm mr-0.5">{domain.domain}</span>
               {isFullyVerified ? (
                 <Badge variant="outline" className={cn(infraBadge, "border-green-500/30 text-green-400 bg-green-500/10")}>
                   <CheckCircle2 className="w-3 h-3 shrink-0" />
@@ -946,14 +796,16 @@ function DomainBlock({
               ) : (
                 <StatusBadge status={domain.dns_status || "pending"} />
               )}
-              <DomainHealthBadge domain={domain} />
               <DomainSendingBadge domain={domain} />
             </div>
-            <DomainHealthDetail domain={domain} mailboxCount={domain.mailbox_count || 0} />
+            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+              <span>{domain.mailbox_count ?? 0} {(domain.mailbox_count ?? 0) === 1 ? "mailbox" : "mailboxes"}</span>
+              <DomainReputationBadge domain={domain} />
+            </div>
           </div>
         </div>
-        <div className="flex items-center gap-2 shrink-0">
-          <Button variant="outline" size="sm" className="h-7 text-xs" onClick={() => setShowMonitoring(true)}>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" size="sm" className="h-8 text-xs" onClick={() => setShowMonitoring(true)}>
             Monitor
           </Button>
           {needsDns && (

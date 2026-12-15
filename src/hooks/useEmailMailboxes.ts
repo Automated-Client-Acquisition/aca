@@ -1,10 +1,12 @@
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
+import type { Json } from "@/integrations/supabase/types";
 import { toast } from "sonner";
 import { useAuth } from "@/contexts/AuthContext";
 import type { EmailMailbox, MailboxStatus } from "@/types/email";
 import { isStillWarming } from "@/lib/mailbox-status";
+import { mailboxResumeBlocker, mailboxSendingState, type SequenceSenders } from "@/lib/mailbox-recovery";
 
 // ============================================================================
 // Queries
@@ -214,55 +216,38 @@ export function useUpdateMailboxStatus() {
   const { currentOrganization } = useAuth();
 
   return useMutation({
-    mutationFn: async ({
-      id,
-      status,
-    }: {
-      id: string;
-      status: MailboxStatus;
-    }) => {
-      const updateData: Record<string, unknown> = {
-        status,
-        updated_at: new Date().toISOString(),
-      };
-
-      // Clear the stored failure when the operator puts a mailbox back in play,
-      // so a stale auto-pause message can't linger on a healthy row.
-      if (status !== "paused") updateData.last_error = null;
-
-      const { data, error } = await supabase
-        .from("email_mailboxes")
-        .update(updateData)
-        .eq("id", id)
-        .select()
-        .single();
-
-      if (error) throw error;
-
-      // Record WHY, key-scoped so we never clobber a concurrent metadata write.
-      // A manual pause must be distinguishable from an automatic one — otherwise
-      // the tick can't tell what it's allowed to release. Resuming clears the
-      // reason so the next pause can't inherit a stale one.
-      const { error: metaError } =
-        status === "paused"
-          ? await supabase.rpc("apply_mailbox_metadata_patch", {
-              p_id: id,
-              p_set: { paused_reason: "manual", paused_at: new Date().toISOString() },
-              p_unset: [],
-            })
-          : await supabase.rpc("apply_mailbox_metadata_patch", {
-              p_id: id,
-              p_set: {},
-              p_unset: ["paused_reason", "paused_at", "paused_stats", "bounce_spike_stats"],
-            });
-      if (metaError) console.warn("Failed to record pause reason:", metaError.message);
-
-      return data as unknown as EmailMailbox;
+    mutationFn: async (target: { id: string; status: "paused" } | { ids: string[]; status: "paused" }) => {
+      const orgId = currentOrganization?.id;
+      if (!orgId) throw new Error("Choose a workspace first.");
+      const ids = [...new Set("ids" in target ? target.ids : [target.id])];
+      let paused = 0;
+      let failed = 0;
+      for (let offset = 0; offset < ids.length; offset += 12) {
+        const batch = ids.slice(offset, offset + 12);
+        const { data, error } = await supabase.from("email_mailboxes").select("id, metadata, updated_at")
+          .eq("organization_id", orgId).eq("status", "ready").in("id", batch);
+        if (error) { failed += batch.length; continue; }
+        await Promise.all(data.map(async (mailbox) => {
+          const previous = (mailbox.metadata ?? {}) as Record<string, Json>;
+          if (previous.paused_reason != null) return;
+          const timestamp = new Date().toISOString();
+          const { data, error } = await supabase.from("email_mailboxes")
+            .update({ status: "paused", updated_at: timestamp, metadata: { ...previous, paused_reason: "manual", paused_at: timestamp } })
+            .eq("organization_id", orgId).eq("id", mailbox.id).eq("status", "ready")
+            .eq("updated_at", mailbox.updated_at).is("metadata->>paused_reason", null)
+            .select("id").maybeSingle();
+          if (error) failed++;
+          else if (data) paused++;
+        }));
+      }
+      return { paused, unchanged: ids.length - paused - failed, failed };
     },
-    onSuccess: (data) => {
+    onSuccess: ({ paused, unchanged, failed }) => {
       queryClient.invalidateQueries({ queryKey: ["email-mailboxes", currentOrganization?.id] });
       queryClient.invalidateQueries({ queryKey: ["email-mailbox-stats", currentOrganization?.id] });
-      toast.success(`Mailbox ${data.status === "paused" ? "paused" : "updated"}`);
+      const summary = `${paused} paused${unchanged ? ` · ${unchanged} unchanged` : ""}${failed ? ` · ${failed} not verified` : ""}`;
+      if (failed || unchanged) toast.warning(summary);
+      else toast.success(summary);
     },
     onError: (error: Error) => {
       toast.error(`Failed to update mailbox: ${error.message}`);
@@ -395,7 +380,6 @@ export function useBulkUpdateMailboxOwner() {
       ids: string[];
       userId: string | null;
     }) => {
-      // @ts-ignore - RPC exists after migration 20260522000000
       const { data, error } = await supabase.rpc("bulk_update_mailbox_owner", {
         p_ids: ids,
         p_user_id: userId,
@@ -880,7 +864,6 @@ export function useBulkUpdateMailboxTags() {
       mode?: "add" | "remove" | "set";
     }) => {
       // Single atomic RPC — applies the add/remove/set operation server-side.
-      // @ts-ignore - RPC exists after migration 20260522000000
       const { data, error } = await supabase.rpc("bulk_update_mailbox_tags", {
         p_ids: ids,
         p_tags: tags,
@@ -919,16 +902,15 @@ export function useBulkUpdateMailboxes() {
       metadataUpdates?: Record<string, unknown>;
     }) => {
       // Single atomic RPC — merges metadata via jsonb || and updates columns in one transaction.
-      // @ts-ignore - RPC exists after migration 20260401000007
       const { data, error } = await supabase.rpc("bulk_update_mailboxes", {
         p_ids: ids,
         p_column_updates:
           columnUpdates && Object.keys(columnUpdates).length > 0
-            ? columnUpdates
+            ? columnUpdates as Json
             : null,
         p_metadata_merge:
           metadataUpdates && Object.keys(metadataUpdates).length > 0
-            ? metadataUpdates
+            ? metadataUpdates as Json
             : null,
       });
       if (error) throw error;
@@ -1030,6 +1012,106 @@ export function useExportMailboxesForMailflow(options?: {
     },
     onError: (error: Error) => {
       toast.error(`Export failed: ${error.message}`);
+    },
+  });
+}
+
+export type MailboxResumeResult = {
+  available: number;
+  resumedWithLimits: string[];
+  unchanged: string[];
+  unverified: number;
+};
+
+export function useVerifiedMailboxResume() {
+  const { currentOrganization } = useAuth();
+  const client = useQueryClient();
+
+  return useMutation({
+    mutationFn: async (ids: string[]): Promise<MailboxResumeResult> => {
+      const orgId = currentOrganization?.id;
+      if (!orgId) throw new Error("Choose a workspace first.");
+      const uniqueIds = [...new Set(ids)];
+      const result: MailboxResumeResult = { available: 0, resumedWithLimits: [], unchanged: [], unverified: 0 };
+      const readDomains = async (rows: EmailMailbox[]) => {
+        const ids = [...new Set(rows.flatMap((m) => m.sending_domain_id ? [m.sending_domain_id] : []))];
+        if (!ids.length) return new Map<string, { pausedAt: string | null; blocked?: boolean }>();
+        const [domains, blocked] = await Promise.all([
+          supabase.from("email_sending_domains").select("id, sending_paused_at").eq("organization_id", orgId).in("id", ids),
+          supabase.from("blocked_sending_domains").select("id").eq("organization_id", orgId).in("id", ids),
+        ]);
+        if (domains.error) throw domains.error;
+        if (blocked.error) throw blocked.error;
+        const blockedIds = new Set(blocked.data.map((d) => d.id));
+        return new Map(domains.data.map((d) => [d.id, { pausedAt: d.sending_paused_at, blocked: blockedIds.has(d.id) }]));
+      };
+      // Keep requests bounded at fleet scale; only the cases still matching the
+      // confirmed manual hold are updated. Every changed row is then checked again.
+      for (let offset = 0; offset < uniqueIds.length; offset += 12) {
+        const batch = uniqueIds.slice(offset, offset + 12);
+        const { data, error } = await supabase.from("email_mailboxes").select("*")
+          .eq("organization_id", orgId).in("id", batch);
+        if (error) {
+          result.unchanged.push(...batch.map(() => "Could not read the mailbox"));
+          continue;
+        }
+        const rows = data as unknown as EmailMailbox[];
+        result.unchanged.push(...Array.from({ length: batch.length - rows.length }, () => "Mailbox no longer available"));
+        const domains = await readDomains(rows).catch(() => new Map<string, { pausedAt: string | null }>());
+        const changedIds = (await Promise.all(rows.map(async (mailbox) => {
+          const blocker = mailboxResumeBlocker(mailbox, domains);
+          if (blocker) {
+            result.unchanged.push(blocker);
+            return null;
+          }
+          const metadata = { ...mailbox.metadata };
+          for (const key of ["paused_reason", "paused_at", "paused_stats", "bounce_spike_stats"]) delete metadata[key];
+          const { data, error } = await supabase.from("email_mailboxes")
+            .update({ status: "ready", last_error: null, metadata: metadata as Json, updated_at: new Date().toISOString() })
+            .eq("organization_id", orgId).eq("id", mailbox.id).eq("status", "paused")
+            .eq("imap_connected", true).eq("updated_at", mailbox.updated_at)
+            .filter("metadata->>paused_reason", "eq", "manual")
+            .select("id").maybeSingle();
+          if (error) { result.unverified++; return null; }
+          if (!data) { result.unchanged.push("Mailbox changed during review"); return null; }
+          return data.id;
+        }))).filter((id): id is string => id !== null);
+        if (!changedIds.length) continue;
+        const { data: verified, error: verifyError } = await supabase.from("email_mailboxes").select("*")
+          .eq("organization_id", orgId).in("id", changedIds);
+        if (verifyError) { result.unverified += changedIds.length; continue; }
+        const verifiedRows = verified as unknown as EmailMailbox[];
+        const currentDomains = await readDomains(verifiedRows).catch(() => new Map<string, { pausedAt: string | null }>());
+        result.unverified += changedIds.length - verifiedRows.length;
+        for (const mailbox of verifiedRows) {
+          const state = mailboxSendingState(mailbox, currentDomains);
+          if (state.state === "ready" && state.detail === "Mailbox checks passed") result.available++;
+          else result.resumedWithLimits.push(state.state === "ready" ? state.detail : `${state.label}: ${state.detail}`);
+        }
+      }
+      return result;
+    },
+    onSettled: async () => {
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ["email-mailboxes", currentOrganization?.id] }),
+        client.invalidateQueries({ queryKey: ["email-mailbox-stats", currentOrganization?.id] }),
+      ]);
+    },
+  });
+}
+
+export function useMailboxSequenceAssignments() {
+  const { currentOrganization } = useAuth();
+  return useQuery({
+    queryKey: ["mailbox-sequence-assignments", currentOrganization?.id],
+    enabled: !!currentOrganization,
+    queryFn: async () => {
+      if (!currentOrganization) return [];
+      const { data, error } = await supabase.from("email_sequences").select("id, name, status, settings")
+        .eq("organization_id", currentOrganization.id).in("status", ["active", "paused", "draft"])
+        .order("name").order("id");
+      if (error) throw error;
+      return data.map((s) => ({ ...s, settings: s.settings as SequenceSenders | null }));
     },
   });
 }

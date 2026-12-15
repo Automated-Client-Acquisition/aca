@@ -45,3 +45,14 @@ Deno.test('acquisition presentation preserves the SEC filing items without overs
   assertStringIncludes(result.detail, 'Completion of Acquisition or Disposition of Assets');
   assertStringIncludes(result.whyItMatters!, 'integration');
 });
+
+Deno.test('growth from ATS boards presents as GTM hiring', () => {
+  const result = buildSignalPresentation('Acme', 'growth', {
+    new_role_count: 2,
+    total_open_roles: 40,
+    roles: [{ title: 'Head of Growth', location: 'London' }, { title: 'SDR' }],
+  });
+  assertEquals(result.title, 'Acme opened 2 new GTM roles');
+  assertEquals(result.detail, 'Acme opened 2 new GTM roles. Roles: Head of Growth (London); SDR. 40 total open roles.');
+  assertEquals(result.whyItMatters?.startsWith('They are hiring for go-to-market'), true);
+});

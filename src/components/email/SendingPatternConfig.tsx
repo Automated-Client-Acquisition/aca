@@ -231,8 +231,7 @@ export function SendingPatternConfig({
                 )}
               </p>
               <p className="mt-2 max-w-lg text-sm leading-relaxed text-muted-foreground">
-                The Emails per day target in Senders sets this limit and sizes
-                your automatic inbox pool.
+                The daily limit in Senders also sizes your automatic inbox pool.
               </p>
             </div>
             {onOpenAccounts && (

@@ -92,10 +92,12 @@ export function BrandKitDefaultsCard({ activeTab, onOpenTab, onAdd }: BrandKitDe
                 {isLoading ? (
                   <Skeleton className="h-9 w-full" />
                 ) : list.length === 0 ? (
-                  <Button variant="outline" className="w-full justify-start" onClick={() => onAdd(tab)}>
-                    <Plus className="mr-2 h-4 w-4" />
-                    {card.add}
-                  </Button>
+                  !open && (
+                    <Button variant="outline" className="w-full justify-start" onClick={() => onAdd(tab)}>
+                      <Plus className="mr-2 h-4 w-4" />
+                      {card.add}
+                    </Button>
+                  )
                 ) : (
                   <Select
                     value={value}
@@ -124,7 +126,7 @@ export function BrandKitDefaultsCard({ activeTab, onOpenTab, onAdd }: BrandKitDe
               )}
               {!isLoading && list.length === 0 && (
                 <p className="mt-2 text-xs text-muted-foreground">
-                  {kind === "person" ? "Optional. Only needed if you want a face in your visuals." : "Nothing yet, so content is written without it."}
+                  {kind === "person" ? "Optional. Only needed if you want a face in your visuals." : "Add one to set a default."}
                 </p>
               )}
             </div>

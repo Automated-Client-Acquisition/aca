@@ -59,7 +59,7 @@ export function useSetupStatus(): SetupStatus {
         id: "openrouter",
         label: "OpenRouter",
         description: "Required for AI replies, content, and agent reasoning",
-        link: "/settings?tab=integrations",
+        link: "/settings?tab=api-keys",
       });
     }
 

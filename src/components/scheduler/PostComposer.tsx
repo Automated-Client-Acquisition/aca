@@ -2,6 +2,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useNavigate } from "react-router-dom";
 import { addMinutes, format, isBefore, startOfDay } from "date-fns";
 import {
+  Hourglass,
+  MinusCircle,
   AlertTriangle,
   CalendarClock,
   CalendarDays,
@@ -89,7 +91,7 @@ interface PostComposerProps {
   accounts: ConnectedAccount[];
   /** Every account, hidden GHL copies included, so a post already on one shows it by name. */
   knownAccounts?: ConnectedAccount[];
-  /** Hidden GHL copy id → the Zernio account that replaces it (a duplicate moves across). */
+  /** Hidden GHL copy id → the Zernio or native LinkedIn account that replaces it (a duplicate moves across). */
   replacedBy?: Map<string, string>;
   busy: Array<{ account_id: string; at: Date }>;
   onDuplicate?: (prefill: ComposerPrefill) => void;
@@ -225,7 +227,7 @@ export function PostComposer({ open, onOpenChange, post, initialAt, prefill, acc
     } else {
       const firstSocial = chips.filter((a) => a.isActive && a.isValid !== false);
       // A duplicate only keeps accounts that are still connected and postable; one that went
-      // out through a GHL copy now goes to the Zernio account that replaced it.
+      // out through a GHL copy now goes to the Zernio or native LinkedIn account that replaced it.
       const usable = [...new Set((prefill?.accountIds ?? []).map((id) => replacedBy?.get(id) ?? id))].filter((id) =>
         firstSocial.some((a) => a.id === id),
       );
@@ -419,7 +421,7 @@ export function PostComposer({ open, onOpenChange, post, initialAt, prefill, acc
     }
   };
 
-  const title = !post ? "New post" : post.status === "draft" ? (post.origin === "agent" ? "Agent proposal" : "Draft") : readOnly ? statusLabel(post) + " post" : "Edit post";
+  const title = !post ? "New post" : post.status === "open" ? "Open slot" : post.status === "skipped" ? "Skipped slot" : post.status === "draft" ? (post.origin === "agent" ? "Agent proposal" : "Draft") : readOnly ? statusLabel(post) + " post" : "Edit post";
   const primaryLabel = post?.status === "draft" ? "Approve & schedule" : post ? "Save changes" : "Schedule";
   const previewAccount = chips.find((a) => selected.includes(a.id) && normPlatform(a.platform) === previewPlatform);
   const saving = save.isPending;
@@ -436,7 +438,11 @@ export function PostComposer({ open, onOpenChange, post, initialAt, prefill, acc
               {title}
             </SheetTitle>
             <SheetDescription className="truncate">
-              {post?.origin === "autopilot"
+              {post?.status === "open"
+                ? `Ordered by ${post.autopilotName ?? "a posting plan"}. Claude hasn't written it yet.`
+                : post?.status === "skipped"
+                  ? "This slot was skipped, so nothing went out."
+                  : post?.origin === "autopilot"
                 ? `Made by ${post.autopilotName ?? "an autopilot"}. Edits here only change this post.`
                 : readOnly
                   ? "This post has gone out. Duplicate it to post again."
@@ -470,6 +476,31 @@ export function PostComposer({ open, onOpenChange, post, initialAt, prefill, acc
                 <Button size="sm" variant="outline" disabled={retry.isPending} onClick={() => retry.mutate([post], { onSuccess: () => onOpenChange(false) })}>
                   <RotateCcw className="mr-1.5 h-3.5 w-3.5" /> Retry now
                 </Button>
+              </div>
+            )}
+            {(post?.status === "open" || post?.status === "skipped") && (
+              <div className="flex gap-2.5 rounded-lg border border-dashed p-3 text-sm">
+                {post.status === "open" ? (
+                  <Hourglass className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+                ) : (
+                  <MinusCircle className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+                )}
+                <div className="min-w-0 space-y-1">
+                  <div className="font-medium">
+                    {post.status === "open" ? "Empty slot, waiting for Claude" : "Skipped slot"}
+                  </div>
+                  <p className="text-muted-foreground">
+                    {post.slot?.format_name ? <>Format: <span className="text-foreground">{post.slot.format_name}</span>. </> : null}
+                    {post.slot?.idea_title
+                      ? <>Idea: <span className="text-foreground">{post.slot.idea_title}</span>.</>
+                      : "No idea attached: Claude picks the topic from your strategy and research."}
+                  </p>
+                  <p className="text-muted-foreground">
+                    {post.status === "open"
+                      ? "Your fill routine writes the caption and media before its time (or run aca slots fill). If nobody fills it, it's skipped 30 min after its time."
+                      : post.rows.find((r) => r.last_error)?.last_error ?? "Nobody filled it before its time."}
+                  </p>
+                </div>
               </div>
             )}
             {post?.status === "published" && <PostStatsPanel post={post} accountLabel={(id) => byId.get(id)?.name ?? "Account"} />}
@@ -884,7 +915,6 @@ export function PostComposer({ open, onOpenChange, post, initialAt, prefill, acc
                   handle={previewAccount?.username}
                   firstComment={showComment ? firstComment : undefined}
                   format={effectiveFormat}
-                  linkedinDocument={!previewAccount || !isNativeDestination(previewAccount)}
                 />
               ) : (
                 <div className="grid h-64 place-items-center rounded-lg border border-dashed text-center text-sm text-muted-foreground">
@@ -980,7 +1010,7 @@ export function PostComposer({ open, onOpenChange, post, initialAt, prefill, acc
                   })}
                 </div>
               )}
-              <div className="ml-auto flex items-center gap-2">
+              <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
                 {post && (
                   <Button
                     variant="ghost"

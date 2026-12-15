@@ -134,6 +134,7 @@ export class ProspeoAdapter implements EnrichmentAdapter {
           data.emailConfidence = this.getEmailConfidence(linkedinResult.response.email.email_status);
         }
 
+        data.rawResponse = (linkedinResult ?? undefined) as unknown as Record<string, unknown> | undefined;
         // Add any additional data from response
         if (linkedinResult?.response?.title) {
           data.title = linkedinResult.response.title;
@@ -156,6 +157,7 @@ export class ProspeoAdapter implements EnrichmentAdapter {
         const finderStatus = finderResult?.response?.email_status
           || finderResult?.person?.email?.email_status
           || finderResult?.person?.email?.status;
+        data.rawResponse = (finderResult ?? undefined) as unknown as Record<string, unknown> | undefined;
         if (finderEmail) {
           data.email = finderEmail;
           data.emailVerified = finderStatus?.toLowerCase() === 'valid' || finderStatus?.toLowerCase() === 'verified';

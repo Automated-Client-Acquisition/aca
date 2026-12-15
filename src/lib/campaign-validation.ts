@@ -91,7 +91,7 @@ export function validateLeadsStep(
   const hasEntrySource = data.entryTriggers?.some(rule => rule.enabled) && !entryRulesErrors(data.entryTriggers).length;
   if (!hasAttachedLists && !hasPipelineInflow && !hasEntrySource) {
     errors.push(
-      "Add a lead source: configure a trigger, attach a lead list, or route a list’s lead processing here"
+      "Choose how people enter: add a trigger or attach a lead list"
     );
   }
 

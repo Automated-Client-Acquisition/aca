@@ -1,18 +1,29 @@
 /**
  * Email Tool Connection Management
  *
- * Handles connecting to external email tools (Smartlead, Instantly, Success.ai)
- * and integrations (Notion).
+ * Handles connecting to external email tools (Smartlead, Instantly, Success.ai,
+ * PlusVibe) and integrations (Notion).
  * - Stores encrypted API keys
  * - Tests connections
  * - Lists available campaigns / databases
  *
  * LeadConnector uses the existing GHL OAuth flow (ghl-oauth-init, oauth-callback).
+ *
+ * PlusVibe: one key covers every workspace of the account, so connecting is two
+ * steps. POST without `workspaceId` tests the key and returns the workspaces
+ * (`needsWorkspace: true`, nothing saved); POST with `workspaceId` saves the
+ * connection and registers a signed webhook pointing at plusvibe-webhook.
  */
 
 import { serve } from 'https://deno.land/std@0.208.0/http/server.ts';
 import { createClient } from 'npm:@supabase/supabase-js@^2.39.0';
 import { encryptApiKey, decryptApiKey } from '../_shared/unipile-client.ts';
+import {
+  PlusVibeClient,
+  buildAcaWebhookEvents,
+  ACA_PLUSVIBE_SYSTEM_ALERTS,
+  randomHex,
+} from '../_shared/plusvibe-client.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -246,6 +257,217 @@ async function testNotionConnection(
   }
 }
 
+// ---------------------------------------------------------------------------
+// PlusVibe
+// ---------------------------------------------------------------------------
+
+function plusvibeWebhookUrl(token: string): string {
+  return `${Deno.env.get('SUPABASE_URL')}/functions/v1/plusvibe-webhook/${token}`;
+}
+
+/** Removes the connection's PlusVibe webhook. Best effort: logs and moves on. */
+async function removePlusVibeWebhook(
+  apiKey: string,
+  workspaceId: string | null,
+  webhookId: string | null,
+): Promise<void> {
+  if (!workspaceId || !webhookId) return;
+  try {
+    await new PlusVibeClient(apiKey, workspaceId).deleteWebhooks([webhookId]);
+  } catch (err) {
+    console.warn('[plusvibe] could not delete webhook', webhookId, err instanceof Error ? err.message : err);
+  }
+}
+
+/**
+ * Registers ACA's webhook in the PlusVibe workspace: replies, Unibox sends,
+ * campaign sends, bounces, every lead label, and the system alerts ACA shows.
+ */
+async function registerPlusVibeWebhook(
+  apiKey: string,
+  workspaceId: string,
+  token: string,
+  secret: string,
+  connectionName: string,
+): Promise<string> {
+  const client = new PlusVibeClient(apiKey, workspaceId);
+  let labelKeys: string[] = [];
+  try {
+    labelKeys = (await client.listLeadLabels()).map((l) => l.key).filter(Boolean);
+  } catch (err) {
+    console.warn('[plusvibe] could not list lead labels, using defaults:', err instanceof Error ? err.message : err);
+  }
+  const res = await client.addWebhook({
+    name: `ACA - ${connectionName}`.slice(0, 100),
+    url: plusvibeWebhookUrl(token),
+    eventTypes: buildAcaWebhookEvents(labelKeys),
+    secret,
+    alerts: ACA_PLUSVIBE_SYSTEM_ALERTS,
+    ignoreOoo: false,
+    ignoreAutomatic: false,
+  });
+  if (!res?._id) throw new Error('PlusVibe did not return a webhook id');
+  return res._id;
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+  });
+}
+
+/**
+ * Connect (or reconnect) a PlusVibe workspace. Reconnecting the same workspace
+ * reuses its row and URL token, rotates the webhook secret and replaces the
+ * webhook, so there is never more than one ACA webhook per workspace.
+ */
+async function connectPlusVibe(args: {
+  // deno-lint-ignore no-explicit-any
+  supabase: any;
+  encryptionKey: string;
+  organizationId: string;
+  name: string;
+  apiKey: string;
+  workspaceId?: string;
+  defaultCampaignId?: string;
+}): Promise<Response> {
+  const { supabase, encryptionKey, organizationId, name, apiKey, defaultCampaignId } = args;
+  let workspaceId = args.workspaceId;
+
+  let workspaces;
+  try {
+    workspaces = await new PlusVibeClient(apiKey).listWorkspaces();
+  } catch (err) {
+    return jsonResponse({
+      success: false,
+      error: `PlusVibe rejected the key: ${err instanceof Error ? err.message : String(err)}. API access needs the PlusVibe Business plan.`,
+    }, 400);
+  }
+  if (!workspaces.length) {
+    return jsonResponse({ success: false, error: 'This PlusVibe key does not reach any workspace.' }, 400);
+  }
+
+  if (!workspaceId) {
+    if (workspaces.length === 1) {
+      workspaceId = workspaces[0]._id;
+    } else {
+      // Step 1 of 2: let the user pick the workspace. Nothing is saved yet.
+      return jsonResponse({
+        success: true,
+        needsWorkspace: true,
+        workspaces: workspaces.map((w) => ({ id: w._id, name: w.name })),
+      });
+    }
+  }
+
+  const workspace = workspaces.find((w) => w._id === workspaceId);
+  if (!workspace) {
+    return jsonResponse({ success: false, error: 'That workspace is not reachable with this PlusVibe key.' }, 400);
+  }
+
+  // Existing row for this workspace (reconnect), else guard the name uniqueness.
+  const { data: byWorkspace } = await supabase
+    .from('email_tool_connections')
+    .select('id, api_key_encrypted, external_webhook_id, webhook_token')
+    .eq('organization_id', organizationId)
+    .eq('tool_type', 'plusvibe')
+    .eq('external_workspace_id', workspace._id)
+    .maybeSingle();
+  const { data: byName } = await supabase
+    .from('email_tool_connections')
+    .select('id')
+    .eq('organization_id', organizationId)
+    .eq('tool_type', 'plusvibe')
+    .eq('name', name)
+    .maybeSingle();
+  if (byName && byName.id !== byWorkspace?.id) {
+    return jsonResponse({
+      success: false,
+      error: `A PlusVibe connection named "${name}" already exists for another workspace. Pick another name.`,
+    }, 400);
+  }
+
+  // Drop the previous webhook (with whichever key can still reach it).
+  if (byWorkspace?.external_webhook_id) {
+    let oldKey = apiKey;
+    try {
+      oldKey = await decryptApiKey(byWorkspace.api_key_encrypted, encryptionKey);
+    } catch { /* fall back to the new key */ }
+    await removePlusVibeWebhook(oldKey, workspace._id, byWorkspace.external_webhook_id);
+  }
+
+  const token: string = byWorkspace?.webhook_token || randomHex(24);
+  const secret = randomHex(32);
+  const now = new Date().toISOString();
+
+  // Save the secret before registering, so the first delivery can be verified.
+  const row = {
+    organization_id: organizationId,
+    tool_type: 'plusvibe',
+    name,
+    api_key_encrypted: await encryptApiKey(apiKey, encryptionKey),
+    default_campaign_id: defaultCampaignId || null,
+    status: 'active',
+    last_verified_at: now,
+    error_message: null,
+    external_workspace_id: workspace._id,
+    external_workspace_name: workspace.name,
+    webhook_token: token,
+    webhook_secret_encrypted: await encryptApiKey(secret, encryptionKey),
+    external_webhook_id: null,
+    updated_at: now,
+  };
+  const saved = byWorkspace
+    ? await supabase.from('email_tool_connections').update(row).eq('id', byWorkspace.id).select().single()
+    : await supabase.from('email_tool_connections').insert(row).select().single();
+  if (saved.error || !saved.data) {
+    throw new Error(`Failed to save connection: ${saved.error?.message || 'unknown error'}`);
+  }
+  const connection = saved.data;
+
+  let webhookError: string | null = null;
+  try {
+    const webhookId = await registerPlusVibeWebhook(apiKey, workspace._id, token, secret, name);
+    await supabase
+      .from('email_tool_connections')
+      .update({ external_webhook_id: webhookId })
+      .eq('id', connection.id);
+  } catch (err) {
+    webhookError = err instanceof Error ? err.message : String(err);
+    console.warn('[plusvibe] webhook registration failed:', webhookError);
+    await supabase
+      .from('email_tool_connections')
+      .update({ error_message: `Replies won't sync: webhook registration failed (${webhookError}). Reconnect to retry.` })
+      .eq('id', connection.id);
+  }
+
+  let campaigns: Array<{ id: string; name: string; status: string }> = [];
+  try {
+    campaigns = (await new PlusVibeClient(apiKey, workspace._id).listCampaigns({ max: 200 }))
+      .filter((c) => c.status !== 'ARCHIVED' && !c.parent_camp_id)
+      .map((c) => ({ id: c.id, name: c.camp_name || 'Unnamed Campaign', status: c.status }));
+  } catch (err) {
+    console.warn('[plusvibe] could not list campaigns:', err instanceof Error ? err.message : err);
+  }
+
+  return jsonResponse({
+    success: true,
+    connection: {
+      id: connection.id,
+      toolType: 'plusvibe',
+      name: connection.name,
+      status: connection.status,
+      lastVerifiedAt: connection.last_verified_at,
+      defaultCampaignId: connection.default_campaign_id,
+      workspaceName: workspace.name,
+    },
+    webhookRegistered: !webhookError,
+    webhookError,
+    campaigns,
+  });
+}
+
 serve(async (req) => {
   // Handle CORS preflight
   if (req.method === 'OPTIONS') {
@@ -286,14 +508,14 @@ serve(async (req) => {
     // =========================================================================
     if (method === 'POST') {
       const body = await req.json();
-      const { organizationId, toolType, name, apiKey, defaultCampaignId } = body;
+      const { organizationId, toolType, name, apiKey, defaultCampaignId, workspaceId } = body;
 
       if (!organizationId || !toolType || !name || !apiKey) {
         throw new Error('Missing required fields: organizationId, toolType, name, apiKey');
       }
 
-      if (!['smartlead', 'instantly', 'successai', 'notion'].includes(toolType)) {
-        throw new Error('Invalid toolType. Must be "smartlead", "instantly", "successai", or "notion"');
+      if (!['smartlead', 'instantly', 'successai', 'notion', 'plusvibe'].includes(toolType)) {
+        throw new Error('Invalid toolType. Must be "smartlead", "instantly", "successai", "plusvibe", or "notion"');
       }
 
       // Verify user has access to organization
@@ -306,6 +528,18 @@ serve(async (req) => {
 
       if (membershipError || !membership) {
         throw new Error('You do not have access to this organization');
+      }
+
+      if (toolType === 'plusvibe') {
+        return await connectPlusVibe({
+          supabase,
+          encryptionKey,
+          organizationId,
+          name,
+          apiKey,
+          workspaceId: typeof workspaceId === 'string' ? workspaceId : undefined,
+          defaultCampaignId,
+        });
       }
 
       // Test the connection first
@@ -445,7 +679,15 @@ serve(async (req) => {
 
         // Email tool connections return campaigns
         let campaigns;
-        if (connection.tool_type === 'smartlead') {
+        if (connection.tool_type === 'plusvibe') {
+          if (!connection.external_workspace_id) {
+            throw new Error('This PlusVibe connection has no workspace. Delete it and connect again.');
+          }
+          const list = await new PlusVibeClient(apiKey, connection.external_workspace_id).listCampaigns();
+          campaigns = list
+            .filter((c) => c.status !== 'ARCHIVED' && !c.parent_camp_id)
+            .map((c) => ({ id: c.id, name: c.camp_name || 'Unnamed Campaign', status: c.status }));
+        } else if (connection.tool_type === 'smartlead') {
           const result = await testSmartleadConnection(apiKey);
           campaigns = result.campaigns || [];
         } else if (connection.tool_type === 'instantly') {
@@ -473,7 +715,7 @@ serve(async (req) => {
       // List all connections for organization
       const { data: connections, error: listError } = await supabase
         .from('email_tool_connections')
-        .select('id, tool_type, name, status, last_verified_at, default_campaign_id, created_at')
+        .select('id, tool_type, name, status, last_verified_at, default_campaign_id, created_at, error_message, external_workspace_id, external_workspace_name, external_webhook_id, webhook_last_received_at, last_alert')
         .eq('organization_id', organizationId)
         .order('created_at', { ascending: false });
 
@@ -481,8 +723,14 @@ serve(async (req) => {
         throw new Error(`Failed to fetch connections: ${listError.message}`);
       }
 
+      // Never expose webhook ids/tokens; just whether the webhook is live.
+      const safeConnections = (connections || []).map(({ external_webhook_id, ...c }) => ({
+        ...c,
+        webhook_registered: !!external_webhook_id,
+      }));
+
       return new Response(
-        JSON.stringify({ success: true, connections }),
+        JSON.stringify({ success: true, connections: safeConnections }),
         {
           headers: { ...corsHeaders, 'Content-Type': 'application/json' },
         }
@@ -510,6 +758,22 @@ serve(async (req) => {
 
       if (membershipError || !membership) {
         throw new Error('You do not have access to this organization');
+      }
+
+      // PlusVibe: take our webhook out of their workspace before forgetting the key.
+      const { data: existing } = await supabase
+        .from('email_tool_connections')
+        .select('tool_type, api_key_encrypted, external_workspace_id, external_webhook_id')
+        .eq('id', connectionId)
+        .eq('organization_id', organizationId)
+        .maybeSingle();
+      if (existing?.tool_type === 'plusvibe' && existing.external_webhook_id) {
+        try {
+          const key = await decryptApiKey(existing.api_key_encrypted, encryptionKey);
+          await removePlusVibeWebhook(key, existing.external_workspace_id, existing.external_webhook_id);
+        } catch (err) {
+          console.warn('[plusvibe] could not decrypt key to remove webhook:', err instanceof Error ? err.message : err);
+        }
       }
 
       // Nullify references in lead_handoffs first (in case FK lacks ON DELETE SET NULL)

@@ -16,7 +16,7 @@ interface StudioSectionProps {
 /** One numbered, collapsible part of the blueprint: summary visible when closed. */
 export function StudioSection({ step, title, question, summary, open, onOpenChange, children, dashed }: StudioSectionProps) {
   return (
-    <Collapsible open={open} onOpenChange={onOpenChange} className={cn("rounded-xl border bg-card", open && "border-foreground/15 shadow-sm")}>
+    <Collapsible open={open} onOpenChange={onOpenChange} className={cn("rounded-2xl border border-border/70 bg-card shadow-[0_1px_2px_rgb(0_0_0/0.04),0_2px_8px_-4px_rgb(0_0_0/0.06)] transition-colors dark:shadow-none", open && "border-foreground/15")}>
       <CollapsibleTrigger className="flex w-full items-center gap-3 px-4 py-3 text-left">
         <span
           className={cn(

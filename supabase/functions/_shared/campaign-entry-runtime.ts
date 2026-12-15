@@ -1,4 +1,4 @@
-import { entryQualificationDecision, entryTriggerProblem, scopedEntryScore, type CampaignEntryTrigger } from './campaign-entry-rules.ts';
+import { entryFitText, entryQualificationDecision, entryTriggerProblem, scopedEntryScore, type CampaignEntryTrigger, type EntryFitVerdict } from './campaign-entry-rules.ts';
 import { entryAccountClient, type EntryAccount } from './campaign-entry-sources.ts';
 import { parseUnipileError } from './unipile-client.ts';
 
@@ -59,6 +59,47 @@ async function qualifiedScore(supabase: any, event: QueuedCampaignEntry, account
   } });
   if (error) return null;
   return await read();
+}
+
+interface FitCheck { verdict: EntryFitVerdict; score: number | null; reason: string }
+
+async function fitCheck(organizationId: string, contactId: string, text: string, fresh: boolean): Promise<FitCheck> {
+  const res = await fetch(`${Deno.env.get('SUPABASE_URL')}/functions/v1/lead-fit-check`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')}` },
+    body: JSON.stringify({ mode: 'check', organizationId, contactIds: [contactId], text, fresh }),
+    signal: AbortSignal.timeout(90_000),
+  });
+  const body = await res.json().catch(() => ({}));
+  const result = body?.results?.[contactId];
+  if (!res.ok || !result?.verdict) throw new Error(body?.error || `AI fit check returned ${res.status}`);
+  return {
+    verdict: result.verdict === 'match' || result.verdict === 'no_match' ? result.verdict : 'unknown',
+    score: typeof result.score === 'number' && Number.isFinite(result.score) ? result.score : null,
+    reason: typeof result.reason === 'string' ? result.reason : '',
+  };
+}
+
+/**
+ * Plain-language ICP check from the data the person already has. When that
+ * can't decide, analyze their company once (homepage, LinkedIn) and check again;
+ * still unclear goes to review.
+ */
+// deno-lint-ignore no-explicit-any
+async function qualifiedFit(supabase: any, event: QueuedCampaignEntry, account: EntryAccount | null, text: string): Promise<FitCheck> {
+  const first = await fitCheck(event.organization_id, event.contact_id, text, false);
+  if (first.verdict !== 'unknown') return first;
+  const { data: contact, error } = await supabase.from('crm_contacts').select('company_website,primary_linkedin_url,linkedin_url').eq('id', event.contact_id).eq('organization_id', event.organization_id).single();
+  if (error) throw new Error(error.message);
+  const linkedinUrl = contact.primary_linkedin_url || contact.linkedin_url || undefined;
+  if (!contact.company_website && !linkedinUrl) return first;
+  const productId = event.trigger_snapshot.qualification?.productId || undefined;
+  const { error: analysisError } = await supabase.functions.invoke('analyze-company', { body: {
+    contactId: event.contact_id, companyWebsite: contact.company_website || undefined, linkedinUrl,
+    unipileAccountId: account?.unipile_account_id, productId, skipIfAnalyzedWithinDays: 30,
+  } });
+  if (analysisError) return first;
+  return await fitCheck(event.organization_id, event.contact_id, text, true);
 }
 
 interface ProviderInvitation { id: string; inviter?: { inviter_id?: string }; specifics?: { shared_secret?: string; provider?: string } }
@@ -149,19 +190,32 @@ export async function processCampaignEntryEvent(supabase: any, event: QueuedCamp
     if (!guard?.allowed) return await finish(supabase, event, 'ignored', guard?.reason || 'Campaign admission refused');
     const account = await accountForEvent(supabase, event);
     const trigger = event.trigger_snapshot;
+    const fitText = entryFitText(trigger);
+    const gated = !event.reviewed_by && trigger.qualification?.enabled !== false;
+    let fit: FitCheck | null = null;
+    if (gated && fitText) {
+      try {
+        fit = await qualifiedFit(supabase, event, account, fitText);
+      } catch (error) {
+        return await finish(supabase, event, 'review', `The AI ICP check could not run (${error instanceof Error ? error.message : 'unknown error'}). Review this person or approve to continue.`);
+      }
+    }
     const score = event.reviewed_by
       ? (typeof event.icp_score === 'number' && Number.isFinite(event.icp_score) ? event.icp_score : null)
-      : trigger.qualification?.enabled !== false ? await qualifiedScore(supabase, event, account) : null;
+      : fit ? fit.score
+      : gated ? await qualifiedScore(supabase, event, account) : null;
     const { error: scoreError } = await supabase.from('campaign_trigger_events').update({ icp_score: score }).eq('id', event.id);
     if (scoreError) throw new Error(scoreError.message);
-    const decision = entryQualificationDecision(trigger, score, !!event.reviewed_by);
-    if (decision === 'review') return await finish(supabase, event, 'review', 'ICP fit is unverified. Review this person before starting the campaign.');
+    const decision = entryQualificationDecision(trigger, score, !!event.reviewed_by, fit?.verdict ?? null);
+    const why = fit?.reason ? ` ${fit.reason}` : '';
+    if (decision === 'review') return await finish(supabase, event, 'review', fit ? `Not enough information to tell if they fit your ICP.${why}` : 'ICP fit is unverified. Review this person before starting the campaign.');
     if (decision === 'mismatch') {
+      const mismatch = fit ? `Not a fit for your ICP.${why}` : `ICP score ${score} is below ${trigger.qualification.minScore}`;
       if (event.event_type === 'connection_request' && trigger.onMismatch === 'decline') {
         if (!account || await decideInvitation(supabase, event, account, 'decline') !== 'completed') return await finish(supabase, event, 'review', 'Invitation decline could not be confirmed. Check the LinkedIn invitation.');
-        return await finish(supabase, event, 'declined', `ICP score ${score} is below ${trigger.qualification.minScore}`);
+        return await finish(supabase, event, 'declined', mismatch);
       }
-      return await finish(supabase, event, 'ignored', `ICP score ${score} is below ${trigger.qualification.minScore}`);
+      return await finish(supabase, event, 'ignored', mismatch);
     }
     if (trigger.onMatch === 'review' && !event.reviewed_by) return await finish(supabase, event, 'review', 'Qualified. This trigger requires approval before enrollment.');
     if (event.event_type === 'connection_request') {

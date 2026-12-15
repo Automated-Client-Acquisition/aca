@@ -66,6 +66,10 @@ export const HOUSE_ORG_ID = env("ACA_HOUSE_ORG_ID") ?? env("SITE_LEAD_ORG_ID") ?
 /** Where operator notices go: health alerts, in-app feedback, forwarded contact@ mail. */
 export const OPS_ALERT_EMAIL = env("OPS_ALERT_EMAIL") ?? OPS_EMAIL;
 
+/** Direct founder inbox for the "Cedric reads every message" widget. */
+export const FOUNDER_FEEDBACK_EMAIL =
+  env("FOUNDER_FEEDBACK_EMAIL") ?? SUPPORT_EMAIL;
+
 /** Host serving unsubscribe and tracking links when an org has no verified tracking domain. */
 export const TRACKING_HOST = env("UNSUBSCRIBE_FALLBACK_HOST") ?? "t.automatedclientacquisition.com";
 
@@ -98,11 +102,6 @@ export function requireEnv(name: string): string {
   const value = env(name);
   if (!value) throw new Error(`${name} is not set. Add it under Supabase → Edge Functions → Secrets.`);
   return value;
-}
-
-/** The lead pool query worker (Fly app aca-lead-pool-query on ACA Cloud). */
-export function poolQueryWorkerUrl(): string {
-  return trimSlash(requireEnv("POOL_QUERY_WORKER_URL"));
 }
 
 /** "BRAND <local@EMAIL_FROM_DOMAIN>", e.g. fromAddress("team") → "ACA <team@notifications.…>". */

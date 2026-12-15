@@ -195,7 +195,7 @@ function resolveVariables(
   // persisting its atomic merge-tag spans. Resolve the token once, outside its
   // editor-only HTML attributes, so an HTML signature cannot break markup or
   // be inserted twice in this preview.
-  let template = text.replace(
+  const template = text.replace(
     /<span\b(?=[^>]*\bdata-(?:variable|spintax)-token\s*=)([^>]*)>[\s\S]*?<\/span>/gi,
     (_match, attributes: string) => {
       const token = attributes.match(
@@ -625,8 +625,8 @@ export function EnrollmentDetailSheet({
 
   return (
     <Sheet open={open} onOpenChange={handleOpenChange}>
-      <SheetContent className="sm:max-w-lg w-full">
-        <SheetHeader className="pb-4">
+      <SheetContent className="flex h-dvh w-full flex-col gap-0 sm:max-w-lg">
+        <SheetHeader className="shrink-0 break-words pb-4 pr-5">
           <SheetTitle className="text-base">
             {enrollment.lead_name || "Unknown Lead"}
           </SheetTitle>
@@ -635,7 +635,7 @@ export function EnrollmentDetailSheet({
           </SheetDescription>
         </SheetHeader>
 
-        <div className="flex items-center gap-2 pb-4">
+        <div className="flex shrink-0 flex-wrap items-center gap-2 pb-4">
           <Badge
             variant="outline"
             className={cn(
@@ -663,7 +663,7 @@ export function EnrollmentDetailSheet({
 
         <Separator />
 
-        <ScrollArea className="h-[calc(100vh-200px)] mt-4 pr-3">
+        <ScrollArea className="mt-4 min-h-0 flex-1 pr-3">
           {/* Previous Cycle Summary */}
           {isReEnrolled && previousCycleStats && (
             <div className="mb-4">

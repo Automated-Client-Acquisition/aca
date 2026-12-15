@@ -2,6 +2,10 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient, SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.81.1";
 import { decryptApiKey, parseUnipileError, normalizeDsnUrl } from '../_shared/unipile-client.ts';
 import { buildLeadDmMessage } from '../_shared/lead-magnet-link.ts';
+import { UnipileV2Client } from '../_shared/unipile/v2-client.ts';
+import { isUnipileApiError } from '../_shared/unipile/errors.ts';
+import { v2ApiKeyForAccount } from '../_shared/unipile/v2-accounts.ts';
+import { acceptRelationRequest, getProfile, listReceivedRelationRequests } from '../_shared/unipile/linkedin-v2.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -51,6 +55,21 @@ serve(async (req) => {
   let connectionsAccepted = 0;
   let dmsQueued = 0;
   const errors: string[] = [];
+  // Unipile v2 accounts (ACA's platform key) go through the v2 routes, rate-limited per account and
+  // per route: one invitation listing per account per run, a capped number of profile checks, and
+  // nothing more for an account once it answers 429.
+  const V2_PROFILE_CHECKS_PER_RUN = 20;
+  const v2Clients = new Map<string, UnipileV2Client>();
+  const v2ProfileChecks = new Map<string, number>();
+  const v2RateLimited = new Set<string>();
+  const v2ClientFor = async (account: { id: string } & Record<string, unknown>): Promise<UnipileV2Client> => {
+    let client = v2Clients.get(account.id);
+    if (!client) {
+      client = new UnipileV2Client({ apiKey: await v2ApiKeyForAccount(account as never, Deno.env.get('ENCRYPTION_KEY')!) });
+      v2Clients.set(account.id, client);
+    }
+    return client;
+  };
 
   try {
     console.log(`[Check Pending Connections] Starting job ${jobId}`);
@@ -125,8 +144,9 @@ serve(async (req) => {
         // Get account credentials (use the first lead's campaign account)
         const account = accountLeads[0].campaign.account;
         const encryptionKey = Deno.env.get('ENCRYPTION_KEY')!;
-        const unipileApiKey = await decryptApiKey(account.access_token_encrypted, encryptionKey);
-        const unipileDsn = normalizeDsnUrl(account.dsn_url);
+        const v2Client = account.api_version === 'v2' ? await v2ClientFor(account) : null;
+        const unipileApiKey = v2Client ? '' : await decryptApiKey(account.access_token_encrypted, encryptionKey);
+        const unipileDsn = v2Client ? '' : normalizeDsnUrl(account.dsn_url);
 
         // Build lookup sets for matching invitations to leads.
         // LinkedIn uses two ID formats: URN (ACoAA...) from comment API and numeric from invitation API.
@@ -146,6 +166,19 @@ serve(async (req) => {
 
         let invitations: ReceivedInvitation[] = [];
         try {
+          if (v2Client) {
+            // v2 ids are ACo… member ids, the same ones the v2 comment reader stored as commenter_id.
+            invitations = (await listReceivedRelationRequests(v2Client, unipileAccountId)).map((r) => ({
+              id: r.id,
+              inviter: {
+                inviter_name: r.user.display_name ?? '',
+                inviter_id: r.user.id ?? '',
+                inviter_public_identifier: r.user.public_identifier ?? '',
+                inviter_description: null,
+              },
+            }));
+            console.log(`[Check Pending Connections] Found ${invitations.length} received invitations (v2)`);
+          } else {
           const invUrl = `${unipileDsn}/api/v1/users/invite/received?account_id=${encodeURIComponent(unipileAccountId)}&limit=100`;
           const invResp = await fetch(invUrl, {
             headers: { 'X-API-KEY': unipileApiKey, 'Accept': 'application/json' },
@@ -158,7 +191,9 @@ serve(async (req) => {
 
           invitations = invitationsResponse.items || [];
           console.log(`[Check Pending Connections] Found ${invitations.length} received invitations`);
+          }
         } catch (invErr) {
+          if (v2Client && isUnipileApiError(invErr) && invErr.code === 'RATE_LIMITED') v2RateLimited.add(account.id);
           console.error(`[Check Pending Connections] Failed to fetch invitations:`, invErr);
           errors.push(`Account ${unipileAccountId}: Failed to fetch invitations — ${invErr instanceof Error ? invErr.message : String(invErr)}`);
           continue;
@@ -179,6 +214,14 @@ serve(async (req) => {
 
           // Accept the invitation
           try {
+            if (v2Client) {
+              if (v2RateLimited.has(account.id)) break;
+              const accepted = await acceptRelationRequest(v2Client, unipileAccountId, invitation.id);
+              if (!accepted.success) {
+                if (accepted.error?.includes('temporary provider limit')) v2RateLimited.add(account.id);
+                throw new Error(accepted.error || 'v2 accept failed');
+              }
+            } else {
             const sharedSecret = invitation.specifics?.shared_secret;
             if (!sharedSecret) {
               console.warn(`[Check Pending Connections] No shared_secret for invitation ${invitation.id}, skipping`);
@@ -203,6 +246,7 @@ serve(async (req) => {
             if (!acceptResp.ok) {
               const errBody = await acceptResp.text();
               throw new Error(`HTTP ${acceptResp.status}: ${errBody}`);
+            }
             }
 
             connectionsAccepted++;
@@ -301,7 +345,23 @@ serve(async (req) => {
           try {
             const campaign = lead.campaign;
             const account = campaign?.account;
-            if (account && account.status === 'active') {
+            if (account && account.status === 'active' && account.api_version === 'v2') {
+              const checks = v2ProfileChecks.get(account.id) ?? 0;
+              if (!v2RateLimited.has(account.id) && checks < V2_PROFILE_CHECKS_PER_RUN) {
+                v2ProfileChecks.set(account.id, checks + 1);
+                try {
+                  const profile = await getProfile(await v2ClientFor(account), account.unipile_account_id, lead.commenter_id, true);
+                  const distance = profile?.specifics?.network_distance;
+                  if (distance === 'DISTANCE_1' || distance === 'FIRST_DEGREE') {
+                    isConnected = true;
+                    console.log(`[Check Pending Connections] Unipile v2 confirmed first degree for ${lead.commenter_name}`);
+                  }
+                } catch (v2Err) {
+                  if (isUnipileApiError(v2Err) && v2Err.code === 'RATE_LIMITED') v2RateLimited.add(account.id);
+                  throw v2Err;
+                }
+              }
+            } else if (account && account.status === 'active') {
               const encKey = Deno.env.get('ENCRYPTION_KEY')!;
               const apiKey = await decryptApiKey(account.access_token_encrypted, encKey);
               const dsnUrl = normalizeDsnUrl(account.dsn_url);
@@ -422,6 +482,7 @@ async function queueDmAndUpdateLead(
       matchedKeyword: (lead.matched_keyword as string) || '',
       leadId: lead.id as string,
       leadMagnetUrl: (campaign.lead_magnet_url as string) || null,
+      landingPageUrl: (campaign.landing_page_url as string) || null,
       supabaseUrl: Deno.env.get('SUPABASE_URL')!,
     });
 

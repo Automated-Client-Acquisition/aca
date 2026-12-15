@@ -2,7 +2,6 @@ import { useEffect, useRef } from "react";
 import {
   AlertCircle,
   FileText,
-  Users,
   Send,
   GitBranch,
   Settings2,
@@ -24,8 +23,7 @@ interface WizardNavigationProps {
 
 const ICONS = {
   name: FileText,
-  leads: Users,
-  triggers: Zap,
+  entry: Zap,
   senders: Send,
   sequence: GitBranch,
   settings: Settings2,

@@ -15,39 +15,13 @@ import {
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import {
-  ArrowRightLeft,
-  Bot,
-  Brain,
-  Calendar,
-  Clock,
-  CornerDownLeft,
-  Eye,
-  FileText,
-  Flag,
-  GitBranch,
-  Heart,
-  Instagram,
-  Linkedin,
-  ListPlus,
-  Mail,
-  MailCheck,
-  MailPlus,
-  MessageCircle,
-  MessageSquare,
-  MessageSquareReply,
-  PhoneCall,
-  Play,
-  Search,
-  Send,
-  Sparkles,
-  Target,
-  ThumbsUp,
-  UserCheck,
-  UserPlus,
-  Zap,
   ArrowUpRight,
+  CalendarDays,
+  GitBranch,
+  ListOrdered,
   Pencil,
-  type LucideIcon,
+  Split,
+  Workflow,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -67,211 +41,20 @@ import {
   type SequenceEdge,
   type SequenceNodeType,
 } from "@/lib/sequence-utils";
-
-const NODE_ICONS: Record<string, LucideIcon> = {
-  ArrowRightLeft,
-  Bot,
-  Brain,
-  Calendar,
-  Clock,
-  CornerDownLeft,
-  Eye,
-  FileText,
-  Flag,
-  GitBranch,
-  Heart,
-  Instagram,
-  Linkedin,
-  ListPlus,
-  Mail,
-  MailCheck,
-  MailPlus,
-  MessageCircle,
-  MessageSquare,
-  MessageSquareReply,
-  PhoneCall,
-  Play,
-  Search,
-  Send,
-  Sparkles,
-  Target,
-  ThumbsUp,
-  UserCheck,
-  UserPlus,
-  Zap,
-};
-
-const BRANCH_LABELS: Record<string, string> = {
-  accepted: "Connected",
-  notAccepted: "Not connected",
-  replied: "Replied",
-  noReply: "No reply",
-  available: "Available",
-  notAvailable: "Unavailable",
-  hasWhatsapp: "On WhatsApp",
-  noWhatsapp: "No WhatsApp",
-  opened: "Opened",
-  notOpened: "Not opened",
-  clicked: "Clicked",
-  notClicked: "Not clicked",
-  enriched: "Email found",
-  notEnriched: "No email",
-  analyzed: "Analyzed",
-  notAnalyzed: "Not analyzed",
-  clean: "Valid email",
-  risky: "Risky email",
-  failed: "Invalid email",
-  pass: "Meets threshold",
-  fail: "Below threshold",
-  open: "Open profile",
-  notOpen: "Regular profile",
-  closed: "Regular profile",
-  linkedin: "LinkedIn",
-  email: "Email",
-  instagram: "Instagram",
-  whatsapp: "WhatsApp",
-  telegram: "Telegram",
-  none: "No channel",
-  default: "Continue",
-};
-
-function branchLabel(handle?: string | null) {
-  if (!handle) return "Continue";
-  return (
-    BRANCH_LABELS[handle] ||
-    handle.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/_/g, " ")
-  );
-}
-
-function nodeLabel(node: SequenceNode) {
-  const config = NODE_TYPE_CONFIGS[node.type as SequenceNodeType];
-  return (
-    node.data?.customLabel || node.data?.label || config?.label || "Custom step"
-  );
-}
-
-function stepContent(node: SequenceNode): {
-  summary: string;
-  content?: string;
-  subject?: string;
-  isPrompt?: boolean;
-  variantCount?: number;
-  missingConfiguration?: boolean;
-} {
-  const data = (node.data ?? {}) as {
-    days?: number;
-    hours?: number;
-    minutes?: number;
-    minScore?: number;
-    threshold?: number;
-    messageMode?: string;
-    emailMode?: string;
-    sequenceMode?: string;
-    prompt?: string;
-    emailPrompt?: string;
-    message?: string;
-    body?: string;
-    emailBody?: string;
-    commentTemplates?: string[];
-    bodyTemplate?: string;
-    subject?: string;
-    emailSubject?: string;
-    targetChannel?: string;
-    sequenceName?: string;
-    existingSequenceName?: string;
-    listName?: string;
-    targetNodeId?: string;
-    emailCount?: number;
-    scoreType?: string;
-    promptVariations?: string[];
-    messageVariations?: (string | { subject?: string; message?: string })[];
-    bodyVariations?: string[];
-    subjectVariations?: string[];
-  };
-  const config = NODE_TYPE_CONFIGS[node.type as SequenceNodeType];
-  if (!node.data && config?.category !== "terminal")
-    return {
-      summary: "Step configuration is missing. Open the editor to review it.",
-      missingConfiguration: true,
-    };
-  if (node.type === "delay") {
-    const parts = [
-      data.days && `${data.days} day${data.days === 1 ? "" : "s"}`,
-      data.hours && `${data.hours} hour${data.hours === 1 ? "" : "s"}`,
-      data.minutes && `${data.minutes} minute${data.minutes === 1 ? "" : "s"}`,
-    ].filter(Boolean);
-    return {
-      summary: parts.length
-        ? `Wait ${parts.join(", ")}`
-        : "Continue without a delay",
-    };
-  }
-  const isPrompt =
-    node.type === "generateEmails" ||
-    data.messageMode === "prompt" ||
-    data.emailMode === "prompt" ||
-    data.sequenceMode === "prompt";
-  const baseContent = isPrompt
-    ? data.prompt || data.emailPrompt
-    : data.message ||
-      data.body ||
-      data.emailBody ||
-      data.commentTemplates?.[0] ||
-      data.bodyTemplate;
-  const variants = (
-    isPrompt
-      ? data.promptVariations || []
-      : [...(data.messageVariations || []), ...(data.bodyVariations || [])]
-  ).filter((variant) =>
-    typeof variant === "string" ? !!variant.trim() : !!variant?.message?.trim(),
-  );
-  const firstVariant = variants[0];
-  const content = baseContent?.trim()
-    ? baseContent
-    : typeof firstVariant === "string"
-      ? firstVariant
-      : firstVariant?.message;
-  const subject =
-    data.subject ||
-    data.emailSubject ||
-    data.subjectVariations?.find((variation) => !!variation?.trim()) ||
-    (typeof firstVariant === "object" ? firstVariant?.subject : undefined);
-  const variantCount = (baseContent?.trim() ? 1 : 0) + variants.length;
-  if (content)
-    return {
-      summary: isPrompt
-        ? "Personalized with AI"
-        : String(content)
-            .replace(/<[^>]*>/g, " ")
-            .replace(/\s+/g, " ")
-            .trim(),
-      content: String(content),
-      subject,
-      isPrompt,
-      variantCount,
-    };
-  if (node.type === "conditionIcpScore")
-    return {
-      summary: `Minimum ${data.scoreType === "dm" ? "decision-maker" : "ICP"} score: ${data.minScore ?? data.threshold ?? 0}`,
-    };
-  if (node.type === "switchChannel")
-    return {
-      summary: `Continue on ${data.targetChannel || "the selected channel"}`,
-    };
-  if (data.sequenceName) return { summary: data.sequenceName };
-  if (data.existingSequenceName)
-    return { summary: `Enroll in ${data.existingSequenceName}` };
-  if (data.listName) return { summary: `Add to ${data.listName}` };
-  if (node.type === "goTo")
-    return {
-      summary: data.targetNodeId
-        ? "Jump to the configured target step"
-        : "No jump target configured",
-    };
-  return {
-    summary: config?.description || "Open the editor to configure this step",
-  };
-}
+import {
+  branchLabel,
+  channelName,
+  channelTone,
+  computeArrivalMinutes,
+  dayNumber,
+  effectivePreviewEdges,
+  nodeChannelLabel,
+  nodeIcon,
+  nodeLabel,
+  stepContent,
+  stepTone,
+} from "@/components/campaigns/sequence-preview-model";
+import { CampaignSequenceTimeline } from "@/components/campaigns/CampaignSequenceTimeline";
 
 type PreviewNode = Node<
   {
@@ -288,14 +71,13 @@ const PreviewStep = memo(function PreviewStep({
   selected,
 }: NodeProps<PreviewNode>) {
   const node = data.sequenceNode;
-  const config = NODE_TYPE_CONFIGS[node.type as SequenceNodeType];
-  const Icon = NODE_ICONS[config?.icon] || GitBranch;
-  const isCondition = getNodeSourceHandles(node).length > 1;
+  const Icon = nodeIcon(node);
+  const tone = stepTone(node);
   const content = stepContent(node);
   return (
     <div
       className={cn(
-        "w-[260px] rounded-xl border bg-card p-4 text-card-foreground shadow-sm transition-colors",
+        "w-[260px] overflow-hidden rounded-xl border bg-card p-4 text-card-foreground shadow-sm transition-colors",
         selected
           ? "border-violet-500 ring-2 ring-violet-500/15"
           : "border-border",
@@ -316,11 +98,7 @@ const PreviewStep = memo(function PreviewStep({
         <span
           className={cn(
             "flex h-8 w-8 shrink-0 items-center justify-center rounded-lg",
-            isCondition
-              ? "bg-violet-500/10 text-violet-600 dark:text-violet-400"
-              : node.type === "delay"
-                ? "bg-amber-500/10 text-amber-600 dark:text-amber-400"
-                : "bg-blue-500/10 text-blue-600 dark:text-blue-400",
+            tone.tile,
           )}
         >
           <Icon className="h-4 w-4" />
@@ -329,10 +107,8 @@ const PreviewStep = memo(function PreviewStep({
           <p className="text-xs font-semibold leading-5 break-words">
             {nodeLabel(node)}
           </p>
-          <p className="mt-0.5 text-[10px] capitalize text-muted-foreground">
-            {config?.channel === "any"
-              ? config.category
-              : config?.channel || "Step"}
+          <p className="mt-0.5 text-[10px] text-muted-foreground">
+            {nodeChannelLabel(node)}
           </p>
         </div>
       </div>
@@ -379,35 +155,6 @@ function PreviewViewportReady({
   return null;
 }
 
-function effectivePreviewEdges(
-  nodes: SequenceNode[],
-  edges: SequenceEdge[],
-): SequenceEdge[] {
-  const jumps = new Set(
-    nodes.filter((node) => node.type === "goTo").map((node) => node.id),
-  );
-  // Go To execution follows targetNodeId, even when its stored visual edge is
-  // missing or stale. Keep ordinary edges and draw only the effective jump.
-  const effective = edges.filter((edge) => !jumps.has(edge.source));
-  for (const node of nodes.filter((step) => step.type === "goTo")) {
-    const targetId = (node.data as { targetNodeId?: string } | null)
-      ?.targetNodeId;
-    if (!targetId || !nodes.some((target) => target.id === targetId)) continue;
-    const savedEdge = edges.find(
-      (edge) => edge.source === node.id && edge.target === targetId,
-    );
-    effective.push(
-      savedEdge || {
-        id: `preview-jump-${node.id}-${targetId}`,
-        source: node.id,
-        target: targetId,
-        sourceHandle: "default",
-        label: "Jump to step",
-      },
-    );
-  }
-  return effective;
-}
 
 interface CampaignSequencePreviewProps {
   nodes: SequenceNode[];
@@ -424,6 +171,7 @@ export function CampaignSequencePreview({
   const edges = rawEdges || EMPTY_EDGES;
   const flowRef = useRef<ReactFlowInstance<PreviewNode, Edge> | null>(null);
   const [graphReady, setGraphReady] = useState(false);
+  const [view, setView] = useState<"timeline" | "flow">("timeline");
   const [measurements, setMeasurements] = useState<Record<string, { width: number; height: number }>>({});
   const [selectedId, setSelectedId] = useState<string | null>(
     () =>
@@ -565,17 +313,88 @@ export function CampaignSequencePreview({
       NODE_TYPE_CONFIGS[node.type as SequenceNodeType]?.category === "action",
   ).length;
 
+  const reachable = useMemo(() => {
+    const seen = new Set<string>();
+    const visit = (id: string) => {
+      if (seen.has(id)) return;
+      seen.add(id);
+      routingEdges
+        .filter((edge) => edge.source === id)
+        .forEach((edge) => visit(edge.target));
+    };
+    const start = nodes.find((node) => node.type === "start");
+    if (start) visit(start.id);
+    return seen;
+  }, [nodes, routingEdges]);
+  const conditionCount = nodes.filter(
+    (node) => getNodeSourceHandles(node).length > 1,
+  ).length;
+  const lastDay = useMemo(() => {
+    const arrival = computeArrivalMinutes(nodes, routingEdges);
+    let last = 0;
+    for (const node of nodes) {
+      if (NODE_TYPE_CONFIGS[node.type as SequenceNodeType]?.category !== "action")
+        continue;
+      const minutes = arrival.get(node.id);
+      if (minutes !== undefined) last = Math.max(last, minutes);
+    }
+    return dayNumber(last);
+  }, [nodes, routingEdges]);
+  const channels = useMemo(() => {
+    const used = new Set<string>();
+    for (const node of nodes) {
+      const config = NODE_TYPE_CONFIGS[node.type as SequenceNodeType];
+      if (config?.category === "action" && config.channel !== "any")
+        used.add(config.channel);
+    }
+    return [...used];
+  }, [nodes]);
+  const switchView = (next: "timeline" | "flow") => {
+    // The graph remounts on every visit, so its readiness starts over.
+    if (next !== view) setGraphReady(false);
+    setView(next);
+  };
+  const openInFlow = (id: string) => {
+    setSelectedId(id);
+    switchView("flow");
+  };
+  const stats = [
+    {
+      label: "Steps",
+      value: String(actionCount),
+      icon: ListOrdered,
+      tile: "bg-blue-500/10 text-blue-600 dark:text-blue-400",
+    },
+    {
+      label: "Last touch",
+      value: actionCount ? `Day ${lastDay}` : "None",
+      icon: CalendarDays,
+      tile: "bg-amber-500/10 text-amber-600 dark:text-amber-400",
+    },
+    {
+      label: "Branches",
+      value: String(conditionCount),
+      icon: Split,
+      tile: "bg-violet-500/10 text-violet-600 dark:text-violet-400",
+    },
+  ];
+
   return (
-    <section className="overflow-hidden rounded-xl border bg-card">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b px-5 py-4">
-        <div>
-          <h2 className="text-sm font-semibold">Campaign sequence</h2>
-          <p className="mt-1 text-xs text-muted-foreground">
-            {actionCount} action{actionCount === 1 ? "" : "s"} · Select a step
-            to inspect its content and routing.
-          </p>
+    <section className="overflow-hidden rounded-xl border bg-card shadow-sm">
+      <div className="h-1 bg-gradient-to-r from-blue-500/70 via-violet-500/70 to-amber-500/70" />
+      <div className="flex flex-wrap items-start justify-between gap-3 px-4 pt-5 sm:px-6">
+        <div className="flex min-w-0 items-start gap-3">
+          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-violet-500/10 text-violet-600 dark:text-violet-400">
+            <Workflow className="h-5 w-5" />
+          </span>
+          <div className="min-w-0">
+            <h2 className="text-base font-semibold">Campaign sequence</h2>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              What each contact receives, in order, and when.
+            </p>
+          </div>
         </div>
-        {onEdit && (
+        {onEdit && nodes.length > 0 && (
           <Button variant="cta" size="sm" onClick={onEdit}>
             <Pencil className="mr-2 h-3.5 w-3.5" />
             Edit sequence
@@ -583,7 +402,89 @@ export function CampaignSequencePreview({
         )}
       </div>
       {nodes.length > 0 && (
-        <div className="flex flex-wrap items-center gap-3 border-b px-5 py-3">
+        <div className="mt-5 grid grid-cols-3 gap-2 px-4 sm:gap-3 sm:px-6">
+          {stats.map((stat) => (
+            <div
+              key={stat.label}
+              className="flex min-w-0 items-center gap-2.5 rounded-xl border bg-background/60 p-2.5 sm:p-3"
+            >
+              <span
+                className={cn(
+                  "hidden h-9 w-9 shrink-0 items-center justify-center rounded-lg sm:flex",
+                  stat.tile,
+                )}
+              >
+                <stat.icon className="h-4 w-4" />
+              </span>
+              <div className="min-w-0">
+                <p className="truncate text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                  {stat.label}
+                </p>
+                <p className="truncate text-sm font-semibold tabular-nums sm:text-base">
+                  {stat.value}
+                </p>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      {nodes.length > 0 && (
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-b px-4 pb-4 sm:px-6">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            {channels.length > 0 && (
+              <span className="mr-1 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                Channels
+              </span>
+            )}
+            {channels.map((channel) => {
+              const tone = channelTone(channel);
+              return (
+                <span
+                  key={channel}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium",
+                    tone.chip,
+                  )}
+                >
+                  <span className={cn("h-1.5 w-1.5 rounded-full", tone.dot)} />
+                  {channelName(channel)}
+                </span>
+              );
+            })}
+          </div>
+          <div
+            role="tablist"
+            aria-label="Sequence view"
+            className="inline-flex rounded-lg border bg-muted/50 p-0.5"
+          >
+            {(
+              [
+                { id: "timeline", label: "Timeline", icon: ListOrdered },
+                { id: "flow", label: "Flow map", icon: GitBranch },
+              ] as const
+            ).map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                role="tab"
+                aria-selected={view === option.id}
+                onClick={() => switchView(option.id)}
+                className={cn(
+                  "inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-colors",
+                  view === option.id
+                    ? "bg-card text-foreground shadow-sm"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <option.icon className="h-3.5 w-3.5" />
+                {option.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      {nodes.length > 0 && view === "flow" && (
+        <div className="flex flex-wrap items-center gap-3 border-b px-4 py-3 sm:px-6">
           <label
             htmlFor="campaign-preview-step"
             className="text-xs font-medium text-muted-foreground"
@@ -611,25 +512,40 @@ export function CampaignSequencePreview({
           </Select>
           <span className="text-[11px] text-muted-foreground">
             {graphReady
-              ? `${nodes.length} steps · Jump directly to any step`
-              : "Preparing sequence…"}
+              ? `${nodes.length} steps. Jump straight to any step.`
+              : "Preparing sequence..."}
           </span>
         </div>
       )}
       {nodes.length === 0 ? (
-        <div className="flex flex-col items-center gap-3 px-6 py-16 text-center">
-          <GitBranch className="h-8 w-8 text-muted-foreground/50" />
-          <div>
-            <p className="font-medium">Build your first step</p>
-            <p className="mt-1 text-sm text-muted-foreground">
-              Add an action and define how contacts move through the campaign.
-            </p>
+        <div className="p-4 sm:p-6">
+          <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed px-6 py-14 text-center">
+            <span className="flex h-12 w-12 items-center justify-center rounded-full bg-violet-500/10 text-violet-600 dark:text-violet-400">
+              <GitBranch className="h-5 w-5" />
+            </span>
+            <div>
+              <p className="font-medium">Build your first step</p>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Add an action and choose how contacts move through the campaign.
+              </p>
+            </div>
+            {onEdit && (
+              <Button variant="cta" onClick={onEdit}>
+                <Pencil className="mr-2 h-3.5 w-3.5" />
+                Build sequence
+              </Button>
+            )}
           </div>
-          {onEdit && (
-            <Button variant="cta" onClick={onEdit}>
-              Build sequence
-            </Button>
-          )}
+        </div>
+      ) : view === "timeline" ? (
+        <div className="bg-muted/20">
+          <CampaignSequenceTimeline
+            nodes={nodes}
+            orderedSteps={orderedSteps}
+            routingEdges={routingEdges}
+            reachable={reachable}
+            onOpenInFlow={openInFlow}
+          />
         </div>
       ) : (
         <div className="grid lg:grid-cols-[minmax(0,1fr)_300px]">
@@ -774,7 +690,7 @@ export function CampaignSequencePreview({
                         </button>
                       ) : (
                         <p className="mt-1 text-xs text-amber-600 dark:text-amber-400">
-                          No route · contact exits here
+                          No next step, contact leaves here
                         </p>
                       )}
                     </div>

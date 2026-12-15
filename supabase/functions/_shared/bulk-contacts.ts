@@ -17,6 +17,8 @@
  * different @supabase/supabase-js URLs).
  */
 
+import { dispatchQueuedJobs } from './import-queue.ts';
+
 interface SupabaseLike {
   // deno-lint-ignore no-explicit-any
   from(table: string): any;
@@ -198,4 +200,144 @@ export async function insertContactsBulk(
   };
   if (opts.listId) result.added_to_list = results.filter((r) => r.added_to_list).length;
   return result;
+}
+
+/** Above this many rows, bulk-create-contacts and POST /v1/contacts queue a job instead. */
+export const SYNC_IMPORT_MAX = 1000;
+/** Most rows one queued import may hold (one request body). */
+export const ASYNC_IMPORT_MAX = 50_000;
+
+export interface QueuedImport {
+  job_id: string;
+  status: 'pending' | 'running';
+  total_submitted: number;
+}
+
+/**
+ * Queue a large import (more than SYNC_IMPORT_MAX rows) as a background job.
+ *
+ * Validates every row first (same 400s as a sync call), stores the rows as JSONL
+ * in the csv-imports bucket, creates a csv_import_jobs row (source 'api') and
+ * kicks process-csv-import, which starts it now or leaves it queued behind the
+ * org's running import / the global cap. The job runs every 100-row chunk
+ * through insertContactsBulk, so results match a sync call row for row.
+ */
+export async function enqueueContactsImport(
+  supabase: SupabaseLike & {
+    // deno-lint-ignore no-explicit-any
+    storage: any;
+  },
+  orgId: string,
+  contacts: BulkContactInput[],
+  opts: BulkContactOptions & { createdBy?: string | null } = {},
+): Promise<QueuedImport> {
+  if (!Array.isArray(contacts) || contacts.length === 0) {
+    throw new Error('contacts array is required and must be non-empty');
+  }
+  if (contacts.length > ASYNC_IMPORT_MAX) {
+    throw new Error(`Maximum ${ASYNC_IMPORT_MAX} contacts per request (received ${contacts.length})`);
+  }
+  const lines = contacts.map((c, i) => {
+    const display_name = deriveDisplayName(c);
+    if (!display_name) {
+      throw new Error(
+        `Contact at index ${i} needs a display_name (or first/last name, company, or email to derive one)`,
+      );
+    }
+    return JSON.stringify({ ...c, display_name });
+  });
+
+  if (opts.listId) {
+    const { data: list } = await supabase.from('lead_lists')
+      .select('id').eq('id', opts.listId).eq('organization_id', orgId).maybeSingle();
+    if (!list) throw new Error('List not found');
+  }
+
+  const jobId = crypto.randomUUID();
+  const filePath = `${orgId}/${jobId}.jsonl`;
+  // text/plain: the csv-imports bucket only allows text/csv, application/csv, text/plain.
+  const { error: upErr } = await supabase.storage.from('csv-imports').upload(
+    filePath,
+    new Blob([lines.join('\n') + '\n'], { type: 'text/plain' }),
+    { upsert: false },
+  );
+  if (upErr) throw new Error(`Failed to store import file: ${upErr.message}`);
+
+  const { error: jobErr } = await supabase.from('csv_import_jobs').insert({
+    id: jobId,
+    organization_id: orgId,
+    target_list_id: opts.listId ?? null,
+    filename: `api-import-${contacts.length}.jsonl`,
+    file_path: filePath,
+    total_rows: contacts.length,
+    field_mappings: [],
+    status: 'pending',
+    source: 'api',
+    options: {
+      dedupe_on_email: opts.dedupeOnEmail !== false,
+      log_activity: opts.logActivity !== false,
+      source: opts.defaultSource || 'api',
+    },
+    created_by: opts.createdBy ?? null,
+  });
+  if (jobErr) {
+    await supabase.storage.from('csv-imports').remove([filePath]);
+    throw new Error(`Failed to queue import: ${jobErr.message}`);
+  }
+
+  // Start it now if the org has nothing running and the global cap allows,
+  // otherwise it stays queued; the worker or the per-minute cron starts it later.
+  const started = await dispatchQueuedJobs(
+    supabase, Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!,
+  );
+  const status: QueuedImport['status'] = started.includes(jobId) ? 'running' : 'pending';
+  return { job_id: jobId, status, total_submitted: contacts.length };
+}
+
+/** Status of a queued API import, scoped to the org. Null when not found. */
+export async function getImportJob(
+  supabase: SupabaseLike & {
+    // deno-lint-ignore no-explicit-any
+    storage: any;
+  },
+  orgId: string,
+  jobId: string,
+): Promise<Record<string, unknown> | null> {
+  const { data: job } = await supabase.from('csv_import_jobs')
+    .select('id, source, status, total_rows, current_row, progress, imported_count, skipped_count, failed_count, skip_reasons, error_message, results_paths, target_list_id, created_at, started_at, completed_at')
+    .eq('id', jobId).eq('organization_id', orgId).maybeSingle();
+  if (!job) return null;
+
+  let ahead: number | null = null;
+  if (job.status === 'pending') {
+    const { count } = await supabase.from('csv_import_jobs')
+      .select('id', { count: 'exact', head: true })
+      .eq('status', 'pending').lt('created_at', job.created_at);
+    ahead = count ?? null;
+  }
+
+  let results_urls: string[] = [];
+  if (job.status === 'completed' && (job.results_paths ?? []).length) {
+    const { data } = await supabase.storage.from('csv-imports').createSignedUrls(job.results_paths, 3600);
+    results_urls = (data ?? []).map((d: { signedUrl: string }) => d.signedUrl).filter(Boolean);
+  }
+
+  return {
+    job_id: job.id,
+    status: job.status === 'pending' ? 'queued' : job.status,
+    queued_ahead: ahead,
+    total_submitted: job.total_rows,
+    processed: job.current_row,
+    progress: job.progress,
+    created: job.source === 'api' ? job.imported_count : undefined,
+    skipped: job.skipped_count,
+    failed: job.failed_count,
+    added_to_list: job.target_list_id ? (job.skip_reasons?.added_to_list ?? 0) : undefined,
+    error: job.error_message,
+    // One JSONL file per 1,000 rows: { index, contact_id, status, added_to_list }.
+    results_urls,
+    created_at: job.created_at,
+    started_at: job.started_at,
+    completed_at: job.completed_at,
+  };
 }

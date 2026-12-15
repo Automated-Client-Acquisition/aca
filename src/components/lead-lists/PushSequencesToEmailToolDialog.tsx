@@ -58,6 +58,14 @@ interface PushProgress {
   failed: number;
 }
 
+const EMAIL_TOOL_LABELS: Record<string, string> = {
+  smartlead: 'SmartLead',
+  instantly: 'Instantly',
+  successai: 'Success.ai',
+  plusvibe: 'PlusVibe',
+  internal: 'Internal Email Engine',
+};
+
 export function PushSequencesToEmailToolDialog({
   contactIds,
   open,
@@ -66,7 +74,7 @@ export function PushSequencesToEmailToolDialog({
 }: PushSequencesToEmailToolDialogProps) {
   // Selection state
   const [pushMode, setPushMode] = useState<PushMode>('leads_only');
-  const [selectedToolType, setSelectedToolType] = useState<'smartlead' | 'instantly' | 'successai' | null>(null);
+  const [selectedToolType, setSelectedToolType] = useState<'smartlead' | 'instantly' | 'successai' | 'plusvibe' | null>(null);
   const [selectedConnectionId, setSelectedConnectionId] = useState<string | undefined>();
   const [selectedCampaignId, setSelectedCampaignId] = useState<string | undefined>();
 
@@ -239,7 +247,7 @@ export function PushSequencesToEmailToolDialog({
               <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-green-500/20 to-emerald-500/20 flex items-center justify-center">
                 <Loader2 className="h-4 w-4 text-green-600 animate-spin" />
               </div>
-              Pushing to {selectedToolType === 'smartlead' ? 'SmartLead' : selectedToolType === 'instantly' ? 'Instantly' : 'Success.ai'}...
+              Pushing to {(selectedToolType ? EMAIL_TOOL_LABELS[selectedToolType] : '')}...
             </DialogTitle>
             <DialogDescription>
               {pushMode === 'leads_only'
@@ -292,7 +300,7 @@ export function PushSequencesToEmailToolDialog({
               Push Complete
             </DialogTitle>
             <DialogDescription>
-              Leads have been pushed to {selectedToolType === 'smartlead' ? 'SmartLead' : selectedToolType === 'instantly' ? 'Instantly' : 'Success.ai'}.
+              Leads have been pushed to {(selectedToolType ? EMAIL_TOOL_LABELS[selectedToolType] : '')}.
             </DialogDescription>
           </DialogHeader>
 
@@ -311,8 +319,8 @@ export function PushSequencesToEmailToolDialog({
             {progress.pushed > 0 && (
               <p className="text-sm text-muted-foreground">
                 {pushMode === 'leads_only'
-                  ? `The leads are now in your ${selectedToolType === 'smartlead' ? 'SmartLead' : selectedToolType === 'instantly' ? 'Instantly' : 'Success.ai'} campaign. Use your email tool's built-in sequences to send emails.`
-                  : `The leads are now in your ${selectedToolType === 'smartlead' ? 'SmartLead' : selectedToolType === 'instantly' ? 'Instantly' : 'Success.ai'} campaign with personalized email content in custom fields.`}
+                  ? `The leads are now in your ${(selectedToolType ? EMAIL_TOOL_LABELS[selectedToolType] : '')} campaign. Use your email tool's built-in sequences to send emails.`
+                  : `The leads are now in your ${(selectedToolType ? EMAIL_TOOL_LABELS[selectedToolType] : '')} campaign with personalized email content in custom fields.`}
               </p>
             )}
 
@@ -390,7 +398,7 @@ export function PushSequencesToEmailToolDialog({
             Push to Email Tool
           </DialogTitle>
           <DialogDescription>
-            Send leads to SmartLead, Instantly, or Success.ai.
+            Send leads to SmartLead, Instantly, Success.ai or PlusVibe.
           </DialogDescription>
         </DialogHeader>
 
@@ -511,7 +519,7 @@ export function PushSequencesToEmailToolDialog({
               {/* Tool Selection */}
               <div className="space-y-3">
                 <Label>Email Tool</Label>
-                <div className="grid grid-cols-3 gap-3">
+                <div className="grid grid-cols-2 gap-3">
                   <button
                     type="button"
                     onClick={() => setSelectedToolType('smartlead')}
@@ -554,6 +562,20 @@ export function PushSequencesToEmailToolDialog({
                     <div className="font-medium">Success.ai</div>
                     <div className="text-xs text-muted-foreground">AI-powered outreach</div>
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedToolType('plusvibe')}
+                    className={cn(
+                      "p-4 rounded-lg border text-left transition-all",
+                      selectedToolType === 'plusvibe'
+                        ? "border-green-500 bg-green-500/10 ring-1 ring-green-500"
+                        : "border-border hover:border-muted-foreground/30"
+                    )}
+                  >
+                    <EmailToolLogo toolType="plusvibe" size="md" className="mb-2" />
+                    <div className="font-medium">PlusVibe</div>
+                    <div className="text-xs text-muted-foreground">Cold email + reply sync</div>
+                  </button>
                 </div>
               </div>
 
@@ -571,7 +593,7 @@ export function PushSequencesToEmailToolDialog({
                       <div className="flex items-start gap-2 text-amber-600 dark:text-amber-400">
                         <AlertTriangle className="h-4 w-4 mt-0.5 flex-shrink-0" />
                         <div className="text-sm">
-                          <p className="font-medium">No {selectedToolType === 'smartlead' ? 'SmartLead' : selectedToolType === 'instantly' ? 'Instantly' : 'Success.ai'} connections</p>
+                          <p className="font-medium">No {(selectedToolType ? EMAIL_TOOL_LABELS[selectedToolType] : '')} connections</p>
                           <p className="text-amber-600 dark:text-amber-400">Add a connection in Settings first.</p>
                         </div>
                       </div>
@@ -621,7 +643,7 @@ export function PushSequencesToEmailToolDialog({
                     </div>
                   ) : campaigns && campaigns.length === 0 ? (
                     <div className="text-sm text-muted-foreground bg-muted/50 p-3 rounded-lg">
-                      No campaigns found. Create a campaign in {selectedToolType === 'smartlead' ? 'SmartLead' : selectedToolType === 'instantly' ? 'Instantly' : 'Success.ai'} first.
+                      No campaigns found. Create a campaign in {(selectedToolType ? EMAIL_TOOL_LABELS[selectedToolType] : '')} first.
                     </div>
                   ) : (
                     <Select value={selectedCampaignId} onValueChange={setSelectedCampaignId}>
@@ -655,7 +677,7 @@ export function PushSequencesToEmailToolDialog({
                     <div>
                       <p className="font-medium">Leads Only Mode</p>
                       <p className="text-blue-600 dark:text-blue-400 text-xs mt-1">
-                        Contacts will be added to your {selectedToolType === 'smartlead' ? 'SmartLead' : selectedToolType === 'instantly' ? 'Instantly' : 'Success.ai'} campaign with basic info
+                        Contacts will be added to your {(selectedToolType ? EMAIL_TOOL_LABELS[selectedToolType] : '')} campaign with basic info
                         (name, email, company, etc.) as custom fields. Use your email tool's built-in
                         sequences to send emails.
                       </p>
@@ -673,7 +695,7 @@ export function PushSequencesToEmailToolDialog({
                       <p className="text-blue-600 dark:text-blue-400 text-xs mt-1">
                         The emails will be stored as custom {selectedToolType === 'successai' ? 'variables' : 'fields'}: <code className="bg-blue-500/20 px-1 rounded">email_1_subject</code>, <code className="bg-blue-500/20 px-1 rounded">email_1_body</code>, etc.
                         <br />
-                        Use these in your {selectedToolType === 'smartlead' ? 'SmartLead' : selectedToolType === 'instantly' ? 'Instantly' : 'Success.ai'} templates with {`{{email_1_subject}}`} syntax.
+                        Use these in your {(selectedToolType ? EMAIL_TOOL_LABELS[selectedToolType] : '')} templates with {`{{email_1_subject}}`} syntax.
                       </p>
                     </div>
                   </div>

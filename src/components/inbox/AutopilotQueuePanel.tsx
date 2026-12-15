@@ -10,6 +10,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import {
+  getCorrectedEscalationIntent,
   useAutopilotQueue,
   useAutopilotQueueCount,
 } from "@/hooks/crm/useAutopilotQueue";
@@ -92,7 +93,7 @@ export function AutopilotQueuePanel({ className, onSelectConversation }: Autopil
                           {contactName || "AI Draft"}
                         </span>
                       </div>
-                      <IntentBadge intent={item.trigger_intent} />
+                      <IntentBadge intent={getCorrectedEscalationIntent(item, item.conversation) ?? item.trigger_intent} />
                     </div>
 
                     <p className="text-xs text-muted-foreground line-clamp-2 mb-1.5 ml-5.5">

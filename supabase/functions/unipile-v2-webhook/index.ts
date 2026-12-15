@@ -17,6 +17,7 @@ import { createClient, SupabaseClient } from 'https://esm.sh/@supabase/supabase-
 import { decryptApiKey } from '../_shared/unipile-client.ts';
 import { unipileWebhookHeaders } from '../_shared/unipile-webhook-auth.ts';
 import { UnipileV2Client } from '../_shared/unipile/index.ts';
+import { type ChatUserProvider, type ChatUserSummary, fetchChatUser } from '../_shared/unipile/chat-user-v2.ts';
 import {
   resolveOrgV2Key,
   saveV2Account,
@@ -73,8 +74,20 @@ async function handleEvent(supabase: SupabaseClient, supabaseUrl: string, event:
   switch (type) {
     case 'message.new': {
       const msg = event.payload ?? {};
-      if (msg.is_sender === true) return; // v2 fires message.new for our own sends too
+      // v2 fires message.new for our own sends too: file them (replies typed in LinkedIn itself)
+      // into the conversation they belong to, instead of the inbound path.
+      if (msg.is_sender === true) {
+        await recordOwnMessage(supabase, accountId, msg);
+        return;
+      }
       const sender = (msg.sender ?? {}) as Record<string, unknown>;
+      // v2 DMs arrive without the sender's picture (and, on Instagram, without handle or name):
+      // look them up once per person, until their contact has an avatar.
+      const provider = providerName(event.account_provider);
+      const senderUser = (provider === 'INSTAGRAM' || provider === 'LINKEDIN') && typeof msg.chat_id === 'string' &&
+          !str(sender.public_picture_url)
+        ? await chatSender(supabase, accountId, provider, msg.chat_id, (msg.sender_id ?? sender.id) as string | undefined)
+        : null;
       await forwardToV1Handler(supabaseUrl, {
         event: 'message_received',
         id: event.id,
@@ -92,8 +105,10 @@ async function handleEvent(supabase: SupabaseClient, supabaseUrl: string, event:
           attendee_provider_id: providerName(event.account_provider) === 'INSTAGRAM' && msg.chat_id
             ? msg.chat_id
             : msg.sender_id ?? sender.id,
-          attendee_name: sender.display_name,
-          attendee_profile_url: sender.profile_url,
+          attendee_name: sender.display_name ?? senderUser?.name ?? senderUser?.handle,
+          attendee_username: senderUser?.handle ?? undefined,
+          attendee_picture_url: sender.public_picture_url ?? senderUser?.avatarUrl ?? undefined,
+          attendee_profile_url: sender.profile_url ?? senderUser?.profileUrl ?? undefined,
           attendee_specifics: { provider: providerName(event.account_provider) },
         },
       });
@@ -175,6 +190,132 @@ async function saveFromState(supabase: SupabaseClient, state: string, account: V
   );
   // The state stays: the redirect callback may still arrive and must find it.
   console.log(`[Unipile v2 Webhook] Saved ${account.id} (${saved.provider}) as ${saved.id} for org ${stateRow.organization_id}`);
+}
+
+/**
+ * A message the account owner sent (from LinkedIn/Instagram directly, from ACA, or by a campaign).
+ * Added to the existing inbox conversation for that chat so the thread shows both sides. Messages
+ * ACA sent itself are already stored with the provider message id, so they are skipped; we wait a
+ * few seconds first because ACA stores that id only after the send call returns. Chats with no
+ * conversation yet are left alone: the next inbound reply creates it.
+ */
+async function recordOwnMessage(
+  supabase: SupabaseClient,
+  unipileAccountId: string,
+  msg: Record<string, unknown>,
+): Promise<void> {
+  const chatId = str(msg.chat_id);
+  const messageId = str(msg.id);
+  const text = str(msg.text);
+  if (!chatId || !messageId || !text) return;
+
+  const { data: account } = await supabase
+    .from('unipile_accounts')
+    .select('id, organization_id')
+    .eq('unipile_account_id', unipileAccountId)
+    .eq('api_version', 'v2')
+    .limit(1)
+    .maybeSingle();
+  if (!account) return;
+
+  const { data: conversation } = await supabase
+    .from('crm_conversations')
+    .select('id, contact_id')
+    .eq('organization_id', account.organization_id)
+    .eq('external_conversation_id', chatId)
+    .order('updated_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (!conversation) return;
+
+  await new Promise((resolve) => setTimeout(resolve, 8000));
+
+  const { data: sameId } = await supabase
+    .from('crm_messages')
+    .select('id')
+    .eq('organization_id', account.organization_id)
+    .eq('external_message_id', messageId)
+    .limit(1);
+  if (sameId && sameId.length > 0) return;
+
+  // Sends that did not keep the provider id (campaign steps): match on the text instead.
+  const { data: sameText } = await supabase
+    .from('crm_messages')
+    .select('id')
+    .eq('conversation_id', conversation.id)
+    .eq('direction', 'outbound')
+    .eq('content', text)
+    .gte('created_at', new Date(Date.now() - 30 * 60 * 1000).toISOString())
+    .limit(1);
+  if (sameText && sameText.length > 0) return;
+
+  const sentAt = str(msg.timestamp) ?? new Date().toISOString();
+  const { error } = await supabase.from('crm_messages').insert({
+    organization_id: account.organization_id,
+    conversation_id: conversation.id,
+    contact_id: conversation.contact_id,
+    direction: 'outbound',
+    sender_type: 'user',
+    content: text,
+    content_type: 'text',
+    external_message_id: messageId,
+    external_thread_id: chatId,
+    status: 'delivered',
+    delivered_at: sentAt,
+    metadata: { source: 'unipile_v2_webhook_own_send' },
+  });
+  if (error) {
+    // 23505: another writer stored the same provider message id in the meantime.
+    if (error.code !== '23505') console.error(`[Unipile v2 Webhook] Own message ${messageId} not saved:`, error.message);
+    return;
+  }
+  console.log(`[Unipile v2 Webhook] Filed own message ${messageId} in conversation ${conversation.id}`);
+}
+
+/**
+ * Best effort: a failed lookup must never stop the message from reaching the inbox. Skipped once
+ * the sender's contact has an avatar, so a LinkedIn conversation costs one profile view, not one
+ * per message.
+ */
+async function chatSender(
+  supabase: SupabaseClient,
+  unipileAccountId: string,
+  provider: ChatUserProvider,
+  chatId: string,
+  userId: string | undefined,
+): Promise<ChatUserSummary | null> {
+  try {
+    const { data: row } = await supabase
+      .from('unipile_accounts')
+      .select('id, organization_id, access_token_encrypted')
+      .eq('unipile_account_id', unipileAccountId)
+      .eq('api_version', 'v2')
+      .limit(1)
+      .maybeSingle();
+    if (!row) return null;
+
+    const channel = provider === 'LINKEDIN' ? 'linkedin' : 'instagram';
+    const senderIds = [chatId, userId].filter((v): v is string => !!v);
+    const { data: known } = await supabase
+      .from('crm_contact_identities')
+      .select('crm_contacts!inner(avatar_url)')
+      .eq('organization_id', row.organization_id)
+      .eq('channel', channel)
+      .in('platform_user_id', senderIds)
+      .not('crm_contacts.avatar_url', 'is', null)
+      .limit(1);
+    if (known && known.length > 0) return null;
+
+    const apiKey = await v2ApiKeyForAccount(row, Deno.env.get('ENCRYPTION_KEY')!);
+    return await fetchChatUser(new UnipileV2Client({ apiKey }), unipileAccountId, chatId, provider, userId);
+  } catch (error) {
+    console.warn(`[Unipile v2 Webhook] ${provider} sender lookup failed for chat ${chatId}:`, error instanceof Error ? error.message : error);
+    return null;
+  }
+}
+
+function str(v: unknown): string | null {
+  return typeof v === 'string' && v.length > 0 ? v : null;
 }
 
 async function forwardToV1Handler(supabaseUrl: string, payload: Record<string, unknown>): Promise<void> {

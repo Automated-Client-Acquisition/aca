@@ -10,7 +10,6 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   Select,
   SelectContent,
@@ -47,6 +46,7 @@ import { LEAD_INTENT_LABELS, type LeadIntent } from "@/types/classification";
 interface AgentTestChatProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  onCloseAutoFocus?: (event: Event) => void;
   profile: AgentProfile | null;
 }
 
@@ -101,7 +101,7 @@ const SAMPLE_REPLIES = [
 
 const DEFAULT_OPENING = "Hi {{first_name}}, you asked us about this a while back. Is it still something you're looking into?";
 
-export function AgentTestChat({ open, onOpenChange, profile }: AgentTestChatProps) {
+export function AgentTestChat({ open, onOpenChange, onCloseAutoFocus, profile }: AgentTestChatProps) {
   const [messages, setMessages] = useState<TestMessage[]>([]);
   const [input, setInput] = useState("");
   const [channel, setChannel] = useState("sms");
@@ -201,10 +201,10 @@ export function AgentTestChat({ open, onOpenChange, profile }: AgentTestChatProp
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent className="sm:max-w-xl flex flex-col p-0 gap-0">
+      <SheetContent className="flex h-dvh w-full flex-col gap-0 p-0 sm:max-w-xl" onCloseAutoFocus={onCloseAutoFocus}>
         {/* Header */}
-        <SheetHeader className="px-5 py-3.5 border-b shrink-0 space-y-2">
-          <div className="flex items-center justify-between gap-3">
+        <SheetHeader className="shrink-0 space-y-2 border-b px-4 py-3.5 pr-11 text-left sm:px-5 sm:pr-12">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-3 min-w-0">
               <div className="w-8 h-8 rounded-lg bg-amber-500/15 flex items-center justify-center shrink-0">
                 <Bot className="h-4 w-4 text-amber-600 dark:text-amber-400" />
@@ -254,9 +254,9 @@ export function AgentTestChat({ open, onOpenChange, profile }: AgentTestChatProp
               </span>
             </button>
           </CollapsibleTrigger>
-          <CollapsibleContent>
+          <CollapsibleContent className="max-h-[40dvh] overflow-y-auto">
             <div className="px-5 py-3 border-b bg-muted/20 space-y-3">
-              <div className="grid grid-cols-4 gap-2">
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                 <div>
                   <Label className="text-[10px] text-muted-foreground">Channel</Label>
                   <Select value={channel} onValueChange={setChannel}>
@@ -298,8 +298,7 @@ export function AgentTestChat({ open, onOpenChange, profile }: AgentTestChatProp
         </Collapsible>
 
         {/* Conversation */}
-        {/* eslint-disable-next-line @typescript-eslint/no-explicit-any */}
-        <ScrollArea className="flex-1 min-h-0" ref={scrollRef as any}>
+        <div className="min-h-0 flex-1 overflow-y-auto" ref={scrollRef}>
           <div className="px-5 py-4 space-y-3">
             {messages.length === 0 && (
               <div className="flex flex-col items-center justify-center text-center py-16 px-4">
@@ -400,7 +399,7 @@ export function AgentTestChat({ open, onOpenChange, profile }: AgentTestChatProp
               </div>
             )}
           </div>
-        </ScrollArea>
+        </div>
 
         {/* Input */}
         <div className="px-4 py-3 border-t shrink-0 bg-muted/20 space-y-2">
@@ -428,7 +427,7 @@ export function AgentTestChat({ open, onOpenChange, profile }: AgentTestChatProp
               placeholder="Reply as the lead…"
               rows={1}
               className={cn(
-                "flex-1 resize-none rounded-lg border border-border/60 bg-background px-3 py-2 text-sm",
+                "min-w-0 flex-1 resize-none rounded-lg border border-border/60 bg-background px-3 py-2 text-sm",
                 "placeholder:text-muted-foreground/50",
                 "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/50",
                 "min-h-[38px] max-h-[100px]",

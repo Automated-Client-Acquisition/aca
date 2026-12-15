@@ -5,56 +5,16 @@ import { Button } from "@/components/ui/button";
 import { useEmailFleetDemand } from "@/hooks/useEmailFleetDemand";
 import {
   summarizeFleet,
-  summarizePool,
   type FleetDemandLine,
   type FleetDemandSummary,
 } from "@/lib/fleet-demand";
 import { cn } from "@/lib/utils";
-import type { MailboxSelectionConfig } from "@/types/email";
 
 const fmt = (n: number) => n.toLocaleString();
 /** Longer competitor lists collapse behind "Show all". */
 const VISIBLE_LINES = 6;
 
 type Variant = "inline" | "banner";
-
-/**
- * Fleet capacity vs demand for one auto-mode sequence: its own pool (by tag
- * rule), its own live daily limit, and the active sequences sharing those
- * mailboxes.
- */
-export function SequenceFleetNotice({
-  sequenceId,
-  selection,
-  ownLimit,
-  variant,
-  className,
-}: {
-  sequenceId?: string | null;
-  selection: MailboxSelectionConfig;
-  /** Live daily limit. null = no limit. */
-  ownLimit: number | null;
-  variant: Variant;
-  className?: string;
-}) {
-  const tags = (selection.tags ?? []).filter(Boolean);
-  const { data } = useEmailFleetDemand({
-    tags,
-    tagMatch: selection.tag_match,
-    sequenceId,
-    enabled: selection.mode === "auto",
-  });
-  if (selection.mode !== "auto" || !data) return null;
-
-  return (
-    <FleetDemandView
-      summary={summarizePool(data, ownLimit)}
-      scope={tags.length > 0 ? "tagged" : "fleet"}
-      variant={variant}
-      className={className}
-    />
-  );
-}
 
 /** Org-wide: the whole fleet against every active auto sequence. */
 export function OrgFleetNotice({ className }: { className?: string }) {
@@ -155,15 +115,7 @@ export function FleetDemandView({
             <span className="font-medium text-foreground tabular-nums">
               {fmt(summary.overBy)}/day
             </span>
-            . These sequences share the same mailboxes. Once every mailbox
-            reaches its daily limit, the remaining leads stay queued, show as
-            skipped (no mailbox available), and retry automatically.
-            {scope === "org"
-              ? " "
-              : " This is a capacity limit, not a problem with this sequence. "}
-            To send more, add mailboxes or lower{" "}
-            {scope === "org" ? "some sequences'" : "other sequences'"} daily
-            limits.
+            . Queued sends retry as mailbox capacity becomes available.
           </p>
         </div>
 

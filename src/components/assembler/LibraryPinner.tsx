@@ -522,7 +522,7 @@ export function LibraryPinner({ blueprint, value, onChange }: LibraryPinnerProps
                       variant="outline"
                       asChild
                     >
-                      <a href="/assets">Go to Assets</a>
+                      <a href="/strategy/brand-kit">Open the Brand Kit</a>
                     </Button>
                   </div>
                 ) : (

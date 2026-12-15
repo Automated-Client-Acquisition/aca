@@ -30,3 +30,19 @@ test('ATS delta identity ignores job ordering but distinguishes fresh jobs', () 
   assert.notEqual(first, atsDeltaId('board', ['job-1', 'job-3'], '2026-09-07'));
   assert.notEqual(first, atsDeltaId('board', ['job-1', 'job-2'], '2026-09-08'));
 });
+
+test('GTM roles (sales, marketing, growth, outbound) are growth; the rest stay hiring', async () => {
+  const { isGtmRole } = await import('./ats.js');
+  const gtm = (title: string, department?: string) => isGtmRole({ title, department });
+  for (const title of [
+    'Account Executive, Mid-Market', 'SDR - EMEA', 'Head of Growth', 'Growth Hacker',
+    'Outbound Specialist', 'Lead Generation Manager', 'Cold Email Specialist',
+    'Appointment Setter', 'VP Marketing', 'RevOps Manager', 'Business Development Representative',
+    'Partnerships Lead', 'Solutions Engineer', 'Demand Generation Manager', 'Go-To-Market Lead',
+  ]) assert.equal(gtm(title), true, title);
+  assert.equal(gtm('Program Manager', 'Sales'), true, 'department fallback');
+  for (const title of [
+    'Software Engineer', 'Applied AI Architect', 'Revenue Accountant', 'Sales Tax Analyst',
+    'Commercial Counsel', 'Executive Business Partner', 'Data Engineer, Growth',
+  ]) assert.equal(gtm(title), false, title);
+});

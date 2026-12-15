@@ -1,5 +1,4 @@
 import { useState, useMemo } from 'react';
-import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -8,7 +7,6 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Card, CardContent } from '@/components/ui/card';
 import { Switch } from '@/components/ui/switch';
-import { useUnipileAccounts } from '@/hooks/useUnipileAccounts';
 import { AlertCircle, Loader2, Link2, ThumbsUp, MessageSquare, Users, RefreshCw } from 'lucide-react';
 
 interface Props {
@@ -16,7 +14,7 @@ interface Props {
   onStartImport: (config: {
     type: 'post_reactors' | 'post_commenters';
     sourceUrl: string;
-    accountId: string;
+    accountId: null;
     maxLeads: number;
     includeReactors: boolean;
     includeCommenters: boolean;
@@ -45,16 +43,12 @@ const REACTION_TYPES = [
 
 export function PostReactorsImport({ targetListId, onStartImport, isStarting }: Props) {
   const [url, setUrl] = useState('');
-  const [accountId, setAccountId] = useState('');
   const [maxLeads, setMaxLeads] = useState(500);
   const [includeReactors, setIncludeReactors] = useState(true);
   const [includeCommenters, setIncludeCommenters] = useState(true);
   const [selectedReactions, setSelectedReactions] = useState<string[]>([]);
   const [keepSynced, setKeepSynced] = useState(false);
   const [watchDays, setWatchDays] = useState('60');
-
-  const { data: accountsData } = useUnipileAccounts();
-  const linkedinAccounts = accountsData?.linkedinAccounts || [];
 
   // Validate URL - LinkedIn post URLs
   const urlValidation = useMemo(() => {
@@ -90,7 +84,7 @@ export function PostReactorsImport({ targetListId, onStartImport, isStarting }: 
   };
 
   const handleSubmit = () => {
-    if (!urlValidation.valid || !accountId) return;
+    if (!urlValidation.valid) return;
     if (!includeReactors && !includeCommenters) return;
 
     // Determine type based on what's selected
@@ -101,7 +95,7 @@ export function PostReactorsImport({ targetListId, onStartImport, isStarting }: 
     onStartImport({
       type,
       sourceUrl: url,
-      accountId,
+      accountId: null,
       maxLeads,
       includeReactors,
       includeCommenters,
@@ -113,7 +107,6 @@ export function PostReactorsImport({ targetListId, onStartImport, isStarting }: 
 
   const canSubmit =
     urlValidation.valid &&
-    accountId &&
     (includeReactors || includeCommenters) &&
     !isStarting;
 
@@ -210,36 +203,9 @@ export function PostReactorsImport({ targetListId, onStartImport, isStarting }: 
         </div>
       )}
 
-      {/* Account Selection */}
-      <div className="space-y-2">
-        <Label htmlFor="account">LinkedIn Account</Label>
-        <Select value={accountId} onValueChange={setAccountId}>
-          <SelectTrigger id="account">
-            <SelectValue placeholder="Select account to use" />
-          </SelectTrigger>
-          <SelectContent>
-            {linkedinAccounts.length === 0 ? (
-              <SelectItem value="none" disabled>
-                No LinkedIn accounts connected
-              </SelectItem>
-            ) : (
-              linkedinAccounts.map((account) => (
-                <SelectItem key={account.id} value={account.id}>
-                  <div className="flex items-center gap-2">
-                    <Avatar className="h-5 w-5">
-                      <AvatarImage src={account.avatar_url || undefined} referrerPolicy="no-referrer" />
-                      <AvatarFallback className="text-[9px] bg-primary/10">
-                        {(account.display_name || account.username)?.charAt(0) || '?'}
-                      </AvatarFallback>
-                    </Avatar>
-                    {account.display_name || account.username || 'LinkedIn Account'}
-                  </div>
-                </SelectItem>
-              ))
-            )}
-          </SelectContent>
-        </Select>
-      </div>
+      <p className="text-xs text-muted-foreground">
+        Scraped with Apify, so no LinkedIn account is used. Runs on your Apify key if one is connected in Settings → Integrations.
+      </p>
 
       {/* Max Leads */}
       <div className="space-y-2">
@@ -308,15 +274,6 @@ export function PostReactorsImport({ targetListId, onStartImport, isStarting }: 
           <AlertCircle className="h-4 w-4" />
           <AlertDescription>
             Please select at least one option: Reactors or Commenters
-          </AlertDescription>
-        </Alert>
-      )}
-
-      {linkedinAccounts.length === 0 && (
-        <Alert variant="destructive">
-          <AlertCircle className="h-4 w-4" />
-          <AlertDescription>
-            You need to connect a LinkedIn account first. Go to Settings to connect your account.
           </AlertDescription>
         </Alert>
       )}

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { APP_HOME } from "@/components/hub/hubs";
 import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -85,7 +86,7 @@ export function AdminOrganizationsTable({
     if (!error) {
       // Clear all React Query caches to ensure fresh data for the new organization
       await queryClient.invalidateQueries();
-      navigate("/jobs");
+      navigate(APP_HOME);
     }
   };
 

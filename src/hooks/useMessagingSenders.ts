@@ -31,6 +31,10 @@ export interface MessagingSender {
   wa_messaging_limit: string | null;
   status: "active" | "pending" | "disabled" | "error";
   status_detail: string | null;
+  /** US carrier registration (A2P 10DLC / toll-free verification); null = not checked */
+  registration_status: "not_required" | "registered" | "in_review" | "needs_registration" | "failed" | null;
+  registration_detail: string | null;
+  metadata: Record<string, unknown> | null;
 }
 
 export interface PhoneBackfillJob {
@@ -80,7 +84,7 @@ export function useMessagingSenders() {
     queryFn: async (): Promise<MessagingSender[]> => {
       const { data, error } = await db
         .from("messaging_senders")
-        .select("id, api_key_id, channel, address, address_type, country, two_way, daily_new_contact_cap, wa_display_name, wa_quality_rating, wa_messaging_limit, status, status_detail")
+        .select("id, api_key_id, channel, address, address_type, country, two_way, daily_new_contact_cap, wa_display_name, wa_quality_rating, wa_messaging_limit, status, status_detail, registration_status, registration_detail, metadata")
         .eq("organization_id", currentOrganization!.id)
         .order("channel", { ascending: true })
         .order("address", { ascending: true });

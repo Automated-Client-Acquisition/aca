@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { formatDistanceToNow } from "date-fns";
 import { AppLayout } from "@/components/AppLayout";
 import { UserProfileMenu } from "@/components/UserProfileMenu";
+import { EmptyState } from "@/components/EmptyState";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent } from "@/components/ui/card";
@@ -316,6 +317,7 @@ export default function CompaniesPage() {
 
   const statsCounts = stats.data?.counts;
   const statsTotal = stats.data?.total ?? 0;
+  const firstCompany = query.isSuccess && !search.trim() && stage === "all" && !query.data.total;
 
   return (
     <AppLayout header={<div className="ml-auto"><UserProfileMenu /></div>}>
@@ -324,13 +326,13 @@ export default function CompaniesPage() {
         <div className="flex items-center gap-3">
           <Building2 className="h-6 w-6 text-primary" />
           <h1 className="text-2xl font-bold">Companies</h1>
-          <span className="text-sm text-muted-foreground tabular-nums">
+          {!firstCompany && <span className="text-sm text-muted-foreground tabular-nums">
             {statsTotal.toLocaleString()}
-          </span>
+          </span>}
         </div>
 
         {/* Pipeline pills — count per lifecycle stage, click to filter */}
-        <div className="flex items-stretch gap-2 overflow-x-auto pb-1">
+        {!firstCompany && <div className="flex items-stretch gap-2 overflow-x-auto pb-1">
           <PipelinePill
             label="All"
             count={statsTotal}
@@ -347,10 +349,10 @@ export default function CompaniesPage() {
               onClick={() => { setStage(o.value); setPage(0); }}
             />
           ))}
-        </div>
+        </div>}
 
         {/* Sticky toolbar — search + sort */}
-        <Card className="sticky top-0 z-10">
+        {!firstCompany && <Card className="sticky top-0 z-10">
           <CardContent className="py-3">
             <div className="flex items-center gap-3 flex-wrap">
               <div className="relative flex-1 min-w-[20rem] max-w-md">
@@ -401,7 +403,7 @@ export default function CompaniesPage() {
               )}
             </div>
           </CardContent>
-        </Card>
+        </Card>}
 
         {/* Table */}
         <Card>
@@ -418,20 +420,17 @@ export default function CompaniesPage() {
                   </div>
                 ))}
               </div>
+            ) : query.isError && !query.data ? (
+              <EmptyState concept="signals" size="compact" title="Couldn't load companies"
+                actions={<Button variant="outline" size="sm" onClick={() => query.refetch()}>Try again</Button>} />
+            ) : firstCompany ? (
+              <EmptyState concept="signals" title="Discover your first companies"
+                description="Browse hiring, funding, and leadership signals to find companies to follow."
+                actions={<Button asChild variant="outline"><Link to="/signals/public-records">Browse signals</Link></Button>} />
             ) : rows.length === 0 ? (
-              <div className="py-16 text-center space-y-2">
-                <Users className="h-10 w-10 text-muted-foreground/30 mx-auto" />
-                <p className="text-sm text-muted-foreground">
-                  {search ? `No companies match "${search}".` :
-                   stage !== "all" ? `No companies in stage "${stageLabel(stage)}".` :
-                   "No companies yet — they'll appear as Signals discover them."}
-                </p>
-                {(search || stage !== "all") && (
-                  <Button variant="ghost" size="sm" onClick={() => { setSearch(""); setStage("all"); }}>
-                    Clear filters
-                  </Button>
-                )}
-              </div>
+              <EmptyState concept="signals" size="compact" title="No companies match"
+                description="Try a different search or clear the current filters."
+                actions={<Button variant="outline" size="sm" onClick={() => { setSearch(""); setStage("all"); setPage(0); }}>Clear filters</Button>} />
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">

@@ -51,6 +51,8 @@ export interface PackRunConfig {
   filters: Record<string, unknown>;
   /** ISO timestamp; modules that emit deltas should ignore items older than this. */
   sinceIso?: string;
+  /** True on a watcher's first refresh (sinceIso is then a 7-day default, not a real last run). */
+  firstRun?: boolean;
   /** Hard cap on records the module yields per run. */
   limit?: number;
   /** AbortSignal honored for graceful cancellation. */
@@ -73,6 +75,11 @@ export interface AsyncRunHandle {
   signal_type: string;
   /** Free-text source identifier carried into lb_discovered_companies.source. */
   source: string;
+  /**
+   * Optional key a module uses to find its own recent runs in
+   * pack_refresh_jobs.apify_runs (e.g. to throttle paid re-scrapes).
+   */
+  throttle_key?: string;
 }
 
 export interface PackModule {

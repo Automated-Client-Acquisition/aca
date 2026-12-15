@@ -1,10 +1,5 @@
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { EmptyState } from "@/components/EmptyState";
+import { SectionHeader, SurfaceCard } from "@/components/surfaces";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
@@ -24,7 +19,6 @@ import { ReplySentimentCard } from "@/components/email/ReplySentimentCard";
 import { ABTestResults } from "@/components/email/ABTestResults";
 import { getStepABPerformanceVariants } from "@/lib/email-ab-performance";
 import { cn } from "@/lib/utils";
-import { BarChart3 } from "lucide-react";
 import type { EmailSequenceSettings, EmailSequenceStep } from "@/types/email";
 
 interface SequenceAnalyticsTabProps {
@@ -133,31 +127,26 @@ function StepFunnelTable({
 }) {
   if (stepStats.length === 0) {
     return (
-      <Card>
-        <CardContent className="flex flex-col items-center justify-center py-12">
-          <BarChart3 className="h-12 w-12 text-muted-foreground mb-4" />
-          <h3 className="text-lg font-semibold mb-2">No step data yet</h3>
-          <p className="text-muted-foreground text-center max-w-md">
-            Analytics will appear here once emails have been sent from this
-            sequence.
-          </p>
-        </CardContent>
-      </Card>
+      <SurfaceCard>
+        <EmptyState
+          concept="analytics"
+          size="compact"
+          title="Results start with the first send"
+          description="Sent, opened, clicked and replied show up here for each step once emails go out."
+        />
+      </SurfaceCard>
     );
   }
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2">
-          <BarChart3 className="w-5 h-5" />
-          Per-Step Performance
-        </CardTitle>
-        <CardDescription>
-          Engagement funnel across each email step
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="p-0">
+    <SurfaceCard className="overflow-hidden">
+      <SectionHeader
+        concept="analytics"
+        title="Performance by step"
+        description="Sent, opened, clicked and replied for each email."
+        className="px-5 pb-4 pt-5"
+      />
+      <div className="border-t">
         <Table>
           <TableHeader>
             <TableRow>
@@ -208,8 +197,8 @@ function StepFunnelTable({
             ))}
           </TableBody>
         </Table>
-      </CardContent>
-    </Card>
+      </div>
+    </SurfaceCard>
   );
 }
 

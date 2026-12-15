@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { useParams, useNavigate, useSearchParams } from "react-router-dom";
 import { AppLayout } from "@/components/AppLayout";
+import { EmptyState } from "@/components/EmptyState";
+import { SurfaceCard } from "@/components/surfaces";
 import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
   ArrowLeft,
-  AlertTriangle,
   Target,
   X,
-  CheckCircle2,
   RefreshCw,
 } from "lucide-react";
 import {
@@ -30,8 +30,11 @@ import { useFeatureAccess } from "@/hooks/useFeatureAccess";
 import { useAuth } from "@/contexts/AuthContext";
 import { normalizeEntryRules } from "@/lib/campaign-entry";
 import { LinkedInCampaignsShowcase } from "@/components/showcase/LinkedInCampaignsShowcase";
+import { campaignTemplate } from "@/components/automations/automation-templates";
 
 function resolveSection(value: string | null, isEditing: boolean): WizardStep {
+  // Audience and Triggers were merged into one Entry section; keep old links working.
+  if (value === "leads" || value === "triggers") return "entry";
   return WIZARD_STEPS.includes(value as WizardStep)
     ? (value as WizardStep)
     : isEditing
@@ -70,7 +73,24 @@ function CampaignEditorWorkspace({ id }: { id?: string }) {
     refetch,
     isFetching,
   } = useCampaign(id);
-  const builder = useCampaignBuilder(undefined, {
+  // A play picked in New automation (/campaigns/new?template=…) is the starting
+  // state, not an edit: the editor saves a new campaign when you leave it with
+  // changes, so loading the template afterwards made every look at one a draft.
+  const [templateStart] = useState(() => {
+    if (isEditing) return undefined;
+    const template = campaignTemplate(searchParams.get("template"));
+    return template
+      ? {
+          name: template.name,
+          campaignType: template.campaignType,
+          primaryChannel: template.primaryChannel,
+          sequenceNodes: template.sequenceNodes,
+          sequenceEdges: template.sequenceEdges,
+          ...(template.entryTriggers ? { entryTriggers: template.entryTriggers } : {}),
+        }
+      : undefined;
+  });
+  const builder = useCampaignBuilder(templateStart, {
     campaignId: id,
     initialStep: resolveSection(sectionParam, isEditing),
   });
@@ -198,20 +218,18 @@ function CampaignEditorWorkspace({ id }: { id?: string }) {
   if (isEditing && (error || missing)) {
     return (
       <AppLayout hideActivationChecklist>
-        <div className="mx-auto max-w-lg px-6 py-16 text-center">
-          <AlertTriangle className="mx-auto mb-4 h-8 w-8 text-muted-foreground" />
-          <h1 className="text-xl font-semibold">
-            {missing ? "Campaign not found" : "Couldn’t load this campaign"}
-          </h1>
-          <p className="mt-2 text-sm text-muted-foreground">
-            {missing
+        <div className="p-4 sm:p-8">
+        <SurfaceCard className="mx-auto max-w-2xl">
+          <EmptyState
+            concept="automations"
+            title={missing ? "Campaign not found" : "Couldn’t load this campaign"}
+            description={missing
               ? "This campaign may have been removed or belong to a different workspace."
               : "Your campaign hasn’t been changed. Try loading it again."}
-          </p>
-          <div className="mt-6 flex justify-center gap-3">
-            <Button variant="outline" onClick={() => navigate("/campaigns")}>
+            actions={<>
+            <Button variant="outline" onClick={() => navigate("/automations")}>
               <ArrowLeft className="mr-2 h-4 w-4" />
-              Campaigns
+              Automations
             </Button>
             {!missing && (
               <Button
@@ -225,7 +243,9 @@ function CampaignEditorWorkspace({ id }: { id?: string }) {
                 Retry
               </Button>
             )}
-          </div>
+            </>}
+          />
+        </SurfaceCard>
         </div>
       </AppLayout>
     );
@@ -234,21 +254,23 @@ function CampaignEditorWorkspace({ id }: { id?: string }) {
   if (existingCampaign?.status === "completed") {
     return (
       <AppLayout hideActivationChecklist>
-        <div className="mx-auto max-w-lg px-6 py-16 text-center">
-          <CheckCircle2 className="mx-auto mb-4 h-8 w-8 text-muted-foreground" />
-          <h1 className="text-xl font-semibold">This campaign is complete</h1>
-          <p className="mt-2 text-sm text-muted-foreground">
-            Review its sequence and results, or duplicate it to start a new
-            campaign.
-          </p>
-          <Button
-            variant="outline"
-            className="mt-6"
-            onClick={() => navigate(`/campaigns/${id}`)}
-          >
-            <ArrowLeft className="mr-2 h-4 w-4" />
-            View campaign
-          </Button>
+        <div className="p-4 sm:p-8">
+        <SurfaceCard className="mx-auto max-w-2xl">
+          <EmptyState
+            concept="automations"
+            title="This campaign is complete"
+            description="Review its sequence and results, or duplicate it to start a new campaign."
+            actions={
+              <Button
+                variant="outline"
+                onClick={() => navigate(`/campaigns/${id}`)}
+              >
+                <ArrowLeft className="mr-2 h-4 w-4" />
+                View campaign
+              </Button>
+            }
+          />
+        </SurfaceCard>
         </div>
       </AppLayout>
     );

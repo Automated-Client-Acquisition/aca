@@ -9,7 +9,7 @@ import {
 } from './google-news.js';
 
 test('the recovered Google News registry remains complete and categorized', () => {
-  assert.equal(GOOGLE_NEWS_QUERIES.length, 83);
+  assert.equal(GOOGLE_NEWS_QUERIES.length, 73);
   const counts = GOOGLE_NEWS_QUERIES.reduce<Record<string, number>>((all, item) => {
     all[item.type] = (all[item.type] ?? 0) + 1;
     return all;
@@ -19,7 +19,6 @@ test('the recovered Google News registry remains complete and categorized', () =
     acquisition: 16,
     hiring: 12,
     leadership_change: 15,
-    growth: 10,
   });
 });
 

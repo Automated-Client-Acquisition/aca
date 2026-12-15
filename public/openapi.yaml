@@ -179,8 +179,6 @@ tags:
     description: Threads and their messages, across every channel.
   - name: Messages
     description: Reply into existing conversations.
-  - name: Pool
-    description: Search the shared lead pool and build lists from it.
   - name: Network
     description: |
       ACA Network: bring your own mailboxes into the shared warmup network, from a
@@ -193,6 +191,13 @@ tags:
       YouTube, Google Business, Threads, Pinterest and X (through your own Zernio key),
       LinkedIn and GHL; let the scheduling agent draft a plan; read reach and engagement
       once a post is out. The same operations are MCP tools (`schedule_post`, …).
+  - name: PlusVibe
+    description: |
+      PlusVibe, connected under Settings → Integrations: campaigns built from ACA email
+      sequences, lead pushes, and sending accounts with warmup. Each endpoint takes a POST
+      body with an `action`. `connectionId` is optional when one PlusVibe workspace is
+      connected. Replies to PlusVibe campaigns land in the ACA inbox and fire
+      `message_received` with `data.metadata.source = "plusvibe_webhook"`.
   - name: Webhooks
     description: Subscribe to ACA events, and act on them from your own automation.
 
@@ -486,6 +491,136 @@ paths:
                   requested: { type: integer }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
+
+  /v1/tables:
+    get:
+      operationId: listDataTables
+      summary: List workspace data tables
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+        - name: cursor
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: The data object contains the table page in data, plus has_more and next_cursor.
+
+  /v1/tables/{tableId}/rows:
+    get:
+      operationId: listTableRows
+      summary: Query rows in a workspace table
+      parameters:
+        - name: tableId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+        - name: cursor
+          in: query
+          description: The next_cursor from the previous page.
+          schema: { type: string }
+        - name: fields
+          in: query
+          description: Up to 50 comma-separated column keys. Omit to return full row data.
+          schema: { type: string }
+        - name: filters
+          in: query
+          description: A JSON object with up to 10 column keys and exact, typed scalar values. All supplied fields must match.
+          schema: { type: string }
+          example: '{"stage":"qualified","employee_count":25}'
+      responses:
+        '200':
+          description: The data object contains the row page in data, plus has_more and next_cursor. Each row has an ID, cell data, and timestamps.
+        '400':
+          description: Invalid cursor, fields or filters.
+        '404':
+          description: Table unavailable in the authenticated workspace.
+
+  /v1/tables/{tableId}/columns:
+    parameters:
+      - name: tableId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      operationId: listTableColumns
+      summary: Read all columns in a data table in display order
+      responses:
+        '200':
+          description: The data array contains column IDs, keys, types, layout, and complete configuration.
+        '404':
+          description: Table unavailable in the authenticated workspace.
+    post:
+      operationId: createTableColumn
+      summary: Add a column to a data table
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/TableColumnEdit'
+                - type: object
+                  required: [name, type]
+                  properties:
+                    key: { type: string, pattern: '^[a-z0-9_]{1,80}$' }
+                    type:
+                      enum: [text, number, url, email, phone, boolean, enrichment, waterfall, ai, agent, signal, formula]
+            example:
+              name: Company Size
+              type: ai
+              config:
+                use_case: classify
+                prompt: 'Classify {{Employees}}.'
+                categories: [Small, Large]
+      responses:
+        '201':
+          description: The created column.
+        '409':
+          description: The column key already exists in this table.
+
+  /v1/tables/{tableId}/columns/{columnId}:
+    parameters:
+      - name: tableId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+      - name: columnId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      operationId: getTableColumn
+      summary: Read one data table column
+      responses:
+        '200':
+          description: The requested column.
+        '404':
+          description: Table or column unavailable in the authenticated workspace.
+    patch:
+      operationId: updateTableColumn
+      summary: Edit a column while preserving its type, key, and unspecified fields
+      description: Config is a JSON merge patch. Nested objects merge, arrays replace, and null removes a named setting.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TableColumnEdit'
+            example:
+              config:
+                prompt: 'Classify {{Employees}} using the configured categories.'
+      responses:
+        '200':
+          description: The updated column.
+        '404':
+          description: Table or column unavailable in the authenticated workspace.
+        '409':
+          description: The column changed during the edit. Read it again before retrying.
 
   /v1/lists:
     get:
@@ -1187,189 +1322,6 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "500": { $ref: "#/components/responses/ServerError" }
 
-  /v1/pool/search:
-    post:
-      operationId: searchLeadPool
-      tags: [Pool]
-      summary: Preview pool matches
-      description: |
-        Runs a filter against the shared lead pool and returns the **exact** match
-        count plus a small sample. Always run this before a build: the count it
-        returns is the same number the build gates on, so it tells you in advance
-        whether a build will be accepted and how many contacts it would create.
-
-        The filter is rejected outright if it is not selective enough to run
-        quickly. The pool is over 100M rows, so an unbounded filter is not a slow
-        query — it is one that must not start. A filter qualifies when it carries
-        at least one of: `v_category_in` (preferred — verified from the company's
-        own website), `industry_exact`, `industry_pattern`, `p_bucket`,
-        `sic_code_in`, a `keyword` of 2+ characters, or `state` together with
-        `employees_min`.
-
-        **Geography is US-state-level.** Use `state` (2-letter code) and `city`.
-        There is no `country` filter — the pool has no country column, so passing
-        one is rejected with a 400 rather than accepted and ignored.
-
-        A few filters the pool cannot honour (`founded_year_min`,
-        `founded_year_max`, `funding_stage_in`, `technology`) are dropped rather
-        than rejected. When that happens the response carries a `warnings` array
-        naming them, so a count is never mistaken for a narrower one than it is.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [filter]
-              properties:
-                filter:
-                  type: object
-                  additionalProperties: true
-                  description: Pool filter. Must be selective enough to bound the scan.
-                limit:
-                  type: integer
-                  default: 25
-                  description: How many sample rows to return alongside the count.
-            example:
-              filter: { keyword: plumbing, state: TX, employees_min: 10, v_has_fresh_email: true }
-              limit: 25
-      responses:
-        "200":
-          description: Exact count plus a preview sample.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  success: { type: boolean, example: true }
-                  total:
-                    type: integer
-                    description: Exact number of matches, not an estimate.
-                    example: 4820
-                  data: { type: array, items: { type: object, additionalProperties: true } }
-                  preview_limit: { type: integer, example: 25 }
-                  warnings:
-                    type: array
-                    items: { type: string }
-                    description: |
-                      Present only when part of the filter was dropped. Names the
-                      filters the pool could not apply — `total` and `data` are
-                      NOT restricted by them.
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "429": { $ref: "#/components/responses/RateLimited" }
-        "500": { $ref: "#/components/responses/ServerError" }
-
-  /v1/pool/lists:
-    post:
-      operationId: buildListFromPool
-      tags: [Pool]
-      summary: Build a lead list from the pool
-      description: |
-        Enqueues a build and returns a job handle immediately — no HTTP request
-        ever spans this work, so there is nothing to time out. Poll
-        `GET /v1/pool/jobs/{id}` for progress.
-
-        `max_contacts` is required and is the point of the endpoint. The build is
-        refused if the filter's exact count exceeds it, so you cannot enqueue a
-        four-million-contact build by leaving a parameter out — you have to state
-        the number and mean it. The hard ceiling is 250,000 regardless.
-
-        Give either `list_id` to append to an existing list, or `list_name` to
-        create one. The destination is resolved before the size gate runs, so a
-        rejected build never leaves an empty list behind.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [filter, max_contacts]
-              properties:
-                filter:
-                  type: object
-                  additionalProperties: true
-                  description: Same shape as `/v1/pool/search`, byte for byte.
-                max_contacts:
-                  type: integer
-                  minimum: 1
-                  maximum: 250000
-                  description: Ceiling on this build. Refused if the exact count is higher.
-                list_id:
-                  type: string
-                  format: uuid
-                  description: Append to this existing list.
-                list_name:
-                  type: string
-                  description: Create a new list with this name instead.
-                description: { type: string }
-            example:
-              filter: { keyword: plumbing, state: TX, employees_min: 10, v_has_fresh_email: true }
-              max_contacts: 5000
-              list_name: Texas plumbing companies
-      responses:
-        "202":
-          description: Build accepted. The work happens on the next worker tick.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  success: { type: boolean, example: true }
-                  data: { $ref: "#/components/schemas/PoolBuildJob" }
-                  list_id: { type: string, format: uuid }
-                  matched: { type: integer, example: 4820 }
-        "400":
-          description: |
-            Missing `max_contacts`, a filter matching more than `max_contacts`, or
-            a filter too broad to run.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-              example:
-                success: false
-                error: This filter matches 812,004 contacts, above your max_contacts of 5,000. Narrow the filter, or raise max_contacts if you genuinely intend to create that many.
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "404":
-          description: The destination list was not found, or the filter matched nothing.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-        "429": { $ref: "#/components/responses/RateLimited" }
-        "500": { $ref: "#/components/responses/ServerError" }
-
-  /v1/pool/jobs/{id}:
-    parameters:
-      - name: id
-        in: path
-        required: true
-        schema: { type: string, format: uuid }
-    get:
-      operationId: getPoolBuildJob
-      tags: [Pool]
-      summary: Poll a pool build
-      description: |
-        Progress for one build. `processed` climbs toward `total`; the build is
-        finished when `status` is `completed` or `failed`.
-      responses:
-        "200":
-          description: The job.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  success: { type: boolean, example: true }
-                  data: { $ref: "#/components/schemas/PoolBuildJob" }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "404":
-          description: Job not found.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-        "429": { $ref: "#/components/responses/RateLimited" }
-        "500": { $ref: "#/components/responses/ServerError" }
-
   /v1/network/mailboxes:
     get:
       operationId: listNetworkMailboxes
@@ -1623,8 +1575,8 @@ paths:
       description: |
         `provider` says how a post goes out: `zernio` (your own Zernio key), `linkedin_native`,
         `ghl` (GHL Social Planner) or `x`. A GHL copy of an account also connected through
-        Zernio is left out so nothing posts twice; `replaced_by` maps such ids to their
-        Zernio account (sending one still works, it posts through Zernio).
+        Zernio or natively (LinkedIn) is left out so nothing posts twice; `replaced_by` maps such
+        ids to the account that replaced it (sending one still works, it posts through that account).
       responses:
         "200":
           description: Accounts.
@@ -2146,6 +2098,103 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "429": { $ref: "#/components/responses/RateLimited" }
         "500": { $ref: "#/components/responses/ServerError" }
+
+  /v1/plusvibe/campaigns:
+    post:
+      operationId: plusVibeCampaigns
+      tags: [PlusVibe]
+      summary: PlusVibe connections and campaigns
+      description: |
+        `action` is one of:
+        - `connections`: the organization's PlusVibe connections.
+        - `list`: campaigns with stats and the ACA sequence each was built from.
+        - `preview_sequence` (`sequenceId`): an ACA sequence translated to PlusVibe steps, with warnings. Creates nothing.
+        - `create_from_sequence` (`sequenceId`, `name?`, `emailAccountIds?`, `launch?`): a campaign, paused unless `launch` is true.
+        - `launch`, `pause`, `archive`, `sync_sequence` (`campaignId`), `rename` (`campaignId`, `name`).
+        - `stats` (`campaignId`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action: { type: string, enum: [connections, list, preview_sequence, create_from_sequence, launch, pause, archive, rename, sync_sequence, stats] }
+                connectionId: { type: string, format: uuid, description: Needed only with several PlusVibe connections. }
+                campaignId: { type: string }
+                sequenceId: { type: string, format: uuid }
+                name: { type: string }
+                emailAccountIds: { type: array, items: { type: string } }
+                launch: { type: boolean }
+      responses:
+        "200": { description: "`{ success: true, ... }`: `connections`, `campaigns`, or the action's result." }
+        "400": { description: Bad input, or several connections and no `connectionId`. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { description: No PlusVibe connection. }
+        "502": { description: PlusVibe failed or is unreachable. }
+
+  /v1/plusvibe/leads:
+    post:
+      operationId: plusVibeAddLeads
+      tags: [PlusVibe]
+      summary: Add contacts to a PlusVibe campaign
+      description: |
+        Contacts by id, or every member of a lead list, up to 1000. Contact fields and
+        custom fields (as `custom_<key>`) go across as PlusVibe variables. Contacts with no
+        email, or bounced, unsubscribed or do-not-contact, are skipped (`notSendable`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [campaignId]
+              properties:
+                campaignId: { type: string, description: The PlusVibe campaign id. }
+                contactIds: { type: array, items: { type: string, format: uuid } }
+                listId: { type: string, format: uuid }
+                connectionId: { type: string, format: uuid }
+                skipIfInWorkspace: { type: boolean, default: false }
+      responses:
+        "200": { description: "`pushed`, `alreadyInCampaign`, `duplicates`, `invalid`, `skipped`, `notSendable`, `remainingInPlan`." }
+        "400": { description: Bad input, or nothing sendable. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { description: No PlusVibe connection. }
+
+  /v1/plusvibe/mailboxes:
+    post:
+      operationId: plusVibeMailboxes
+      tags: [PlusVibe]
+      summary: PlusVibe sending accounts
+      description: |
+        `action` is one of:
+        - `list` (`days?`, 1-90, default 14): accounts with status, warmup inbox/spam rates, sending stats, and the matching ACA mailbox.
+        - `candidates`: ACA mailboxes and whether each can be pushed.
+        - `push` (`mailboxIds`, `enableWarmup`, `warmupDailyLimit?`, `dailyLimit?`): sends the mailboxes' SMTP/IMAP logins to PlusVibe, which adds them in the background.
+        - `warmup` (`accountIds`, `enable`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action: { type: string, enum: [list, candidates, push, warmup] }
+                connectionId: { type: string, format: uuid }
+                days: { type: integer, minimum: 1, maximum: 90 }
+                mailboxIds: { type: array, items: { type: string, format: uuid } }
+                enableWarmup: { type: boolean }
+                warmupDailyLimit: { type: integer }
+                dailyLimit: { type: integer }
+                accountIds: { type: array, items: { type: string } }
+                enable: { type: boolean }
+      responses:
+        "200": { description: "`{ success: true, ... }`" }
+        "400": { description: Bad input. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { description: No PlusVibe connection. }
 
   /v1/hooks/n8n:
     post:
@@ -2760,10 +2809,10 @@ webhooks:
       description: |
         A contact was added to a lead list.
 
-        Emitted per contact, so a bulk add or a pool build fires one delivery per
-        row. It costs nothing when nobody is subscribed - the trigger returns
-        before building a payload - but subscribe to it on an organisation that
-        builds large lists and you will receive proportionally large bursts.
+        Emitted per contact, so a bulk add fires one delivery per row. It costs
+        nothing when nobody is subscribed - the trigger returns before building a
+        payload - but subscribe to it on an organisation that builds large lists
+        and you will receive proportionally large bursts.
       requestBody:
         content:
           application/json:
@@ -2870,6 +2919,14 @@ components:
       schema: { type: string }
 
   schemas:
+    TableColumnEdit:
+      type: object
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        config: { type: object }
+        hidden: { type: boolean }
+        position: { type: integer, minimum: 0 }
+        width: { type: [integer, 'null'], minimum: 80, maximum: 640 }
     Contact:
       type: object
       description: A CRM contact as returned by read endpoints.
@@ -3343,23 +3400,6 @@ components:
               rescued_at: { type: string, format: date-time, nullable: true }
               sent_at: { type: string, format: date-time, nullable: true }
               error: { type: string, nullable: true }
-
-    PoolBuildJob:
-      type: object
-      properties:
-        id: { type: string, format: uuid }
-        status:
-          type: string
-          enum: [pending, running, completed, failed]
-        total: { type: integer, description: Contacts this build will create. }
-        processed: { type: integer, description: Contacts created so far. }
-        errors: { type: integer }
-        error_message: { type: string, nullable: true }
-        current_offset: { type: integer }
-        target_list_id: { type: string, format: uuid }
-        created_at: { type: string, format: date-time }
-        started_at: { type: string, format: date-time, nullable: true }
-        completed_at: { type: string, format: date-time, nullable: true }
 
     WebhookEvent:
       type: string

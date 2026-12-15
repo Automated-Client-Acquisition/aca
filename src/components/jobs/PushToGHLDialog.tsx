@@ -1,12 +1,11 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from "react";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Calendar } from "@/components/ui/calendar";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { CalendarIcon, Send, Loader2, ChevronDown, Bookmark, Plus, Trash2, ListOrdered } from "lucide-react";
@@ -509,19 +508,19 @@ export function PushToGHLDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-6xl flex flex-col h-[90vh] overflow-hidden p-0">
-        <DialogHeader className="shrink-0 px-6 pt-6 pb-4 border-b">
+      <DialogContent className="flex h-[90dvh] max-w-6xl flex-col overflow-hidden p-0">
+        <DialogHeader className="shrink-0 border-b px-4 pb-4 pt-6 pr-12 sm:pl-6">
           <DialogTitle>Create Post</DialogTitle>
           <DialogDescription>
             Publish "{outputTitle}" to your connected social media accounts
           </DialogDescription>
         </DialogHeader>
 
-        <div className="flex-1 flex overflow-hidden">
+        <div className="min-h-0 flex-1 overflow-y-auto lg:flex lg:overflow-hidden">
           {/* Left Column - Editor */}
-          <div className="flex-1 border-r flex flex-col">
-            <ScrollArea className="flex-1">
-              <div className="p-6 space-y-6">
+          <div className="min-w-0 flex-1 border-b lg:flex lg:flex-col lg:border-b-0 lg:border-r">
+            <div className="lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
+              <div className="space-y-6 p-4 sm:p-6">
                 {/* Profile Selector */}
                 {loadingAccounts ? (
                   <div className="flex items-center justify-center py-8">
@@ -797,11 +796,11 @@ export function PushToGHLDialog({
                   </Alert>
                 )}
               </div>
-            </ScrollArea>
+            </div>
           </div>
 
           {/* Right Column - Preview */}
-          <div className="w-[480px] bg-muted/30">
+          <div className="min-w-0 bg-muted/30 lg:w-[min(42%,480px)] lg:shrink-0">
             <PostPreview
               baseContent={baseContent}
               platformOverrides={customizePerChannel ? platformOverrides : {}}
@@ -813,7 +812,7 @@ export function PushToGHLDialog({
         </div>
 
         {/* Footer */}
-        <div className="flex justify-end gap-2 shrink-0 px-6 py-4 border-t bg-background">
+        <div className="flex shrink-0 justify-end gap-2 border-t bg-background px-4 py-4 sm:px-6">
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
@@ -857,61 +856,62 @@ export function PushToGHLDialog({
         </div>
 
         {/* Schedule Picker Dialog */}
-        {showSchedulePicker && (
-          <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-            <div className="bg-background rounded-lg p-6 space-y-4 max-w-sm">
-              <h3 className="font-semibold">Schedule Post</h3>
-              <div className="space-y-3">
-                <Popover>
-                  <PopoverTrigger asChild>
-                    <Button
-                      variant="outline"
-                      className={cn(
-                        "w-full justify-start text-left font-normal",
-                        !scheduleDate && "text-muted-foreground"
-                      )}
-                    >
-                      <CalendarIcon className="mr-2 h-4 w-4" />
-                      {scheduleDate ? format(scheduleDate, "PPP") : "Pick a date"}
-                    </Button>
-                  </PopoverTrigger>
-                  <PopoverContent className="w-auto p-0" align="start">
-                    <Calendar
-                      mode="single"
-                      selected={scheduleDate}
-                      onSelect={setScheduleDate}
-                      disabled={(date) => date < startOfDay(new Date())}
-                    />
-                  </PopoverContent>
-                </Popover>
-                <Input
-                  type="time"
-                  value={scheduleTime}
-                  onChange={(e) => setScheduleTime(e.target.value)}
-                />
-                {isScheduleInPast && (
-                  <p className="text-xs text-destructive">
-                    Selected time is in the past. Please choose a future time.
-                  </p>
-                )}
-              </div>
-              <div className="flex justify-end gap-2">
-                <Button variant="outline" onClick={() => setShowSchedulePicker(false)}>
-                  Cancel
-                </Button>
-                <Button
-                  onClick={() => {
-                    handlePush(true);
-                    setShowSchedulePicker(false);
-                  }}
-                  disabled={!scheduleDate || !scheduleTime || isScheduleInPast}
-                >
-                  Schedule
-                </Button>
-              </div>
+        <Dialog open={showSchedulePicker} onOpenChange={setShowSchedulePicker}>
+          <DialogContent className="max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-sm overflow-y-auto rounded-lg">
+            <DialogHeader>
+              <DialogTitle>Schedule Post</DialogTitle>
+            </DialogHeader>
+            <div className="space-y-3">
+              <Popover>
+                <PopoverTrigger asChild>
+                  <Button
+                    variant="outline"
+                    className={cn(
+                      "w-full justify-start text-left font-normal",
+                      !scheduleDate && "text-muted-foreground"
+                    )}
+                  >
+                    <CalendarIcon className="mr-2 h-4 w-4" />
+                    {scheduleDate ? format(scheduleDate, "PPP") : "Pick a date"}
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent className="max-h-[var(--radix-popover-content-available-height)] w-auto overflow-y-auto p-0" align="start">
+                  <Calendar
+                    mode="single"
+                    selected={scheduleDate}
+                    onSelect={setScheduleDate}
+                    disabled={(date) => date < startOfDay(new Date())}
+                  />
+                </PopoverContent>
+              </Popover>
+              <Input
+                type="time"
+                value={scheduleTime}
+                onChange={(e) => setScheduleTime(e.target.value)}
+              />
+              {isScheduleInPast && (
+                <p className="text-xs text-destructive">
+                  Selected time is in the past. Please choose a future time.
+                </p>
+              )}
             </div>
-          </div>
-        )}
+            <DialogFooter className="gap-2 sm:space-x-0">
+              <Button variant="outline" onClick={() => setShowSchedulePicker(false)}>
+                Cancel
+              </Button>
+              <Button
+                variant="cta"
+                onClick={() => {
+                  handlePush(true);
+                  setShowSchedulePicker(false);
+                }}
+                disabled={!scheduleDate || !scheduleTime || isScheduleInPast}
+              >
+                Schedule
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
 
         {/* Saved Content Picker - Text */}
         <SavedContentPicker

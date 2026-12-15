@@ -34,9 +34,9 @@ const corsHeaders = {
 
 // app.automatedclientacquisition.com has no live Vercel deployment (see
 // lifecycle-digest-tick / reply-notification-tick, fixed the same way) - www is the real app.
-const FROM = Deno.env.get("ONBOARDING_DRIP_FROM") ||
-  // Apex is unverified in Resend (403); only the `notifications.` subdomain sends.
-  fromAddress("cedric", "Cedric @ ACA");
+const PRIMARY_FROM = Deno.env.get("ONBOARDING_DRIP_FROM") || "Cedric <cedric@automatedclientacquisition.com>";
+const FALLBACK_FROM = fromAddress("cedric", "Cedric");
+const REPLY_TO = Deno.env.get("LEAD_NOTIFY_EMAIL") || Deno.env.get("SUPPORT_EMAIL") || "";
 
 interface OrgRow {
   id: string;
@@ -52,7 +52,7 @@ interface MemberRow {
   full_name: string | null;
 }
 
-type Phase = "trial" | "winback" | "post_conversion";
+type Phase = "abandoned_signup" | "trial" | "winback" | "post_conversion";
 
 interface DripCtx {
   org: OrgRow;
@@ -192,27 +192,24 @@ function buildNotionUpdate(stageKey: string, ctx: DripCtx): NotionBlockDef[] | n
 // The {{STAGE_KEY}} placeholder is replaced by the handler after each stage's
 // html() returns so per-stage feedback links work without each stage having
 // to pass its own key into wrap().
-const wrap = (innerHtml: string) => `
-<!doctype html>
-<html><body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; font-size:15px; line-height:1.55; color:#1a1a1a; background:#fafaf7; margin:0; padding:24px 0;">
-  <div style="max-width:540px; margin:0 auto; background:#fff; padding:32px 28px; border-radius:14px; border:1px solid #efeae0;">
+// Personal plain-text-style email wrapper (no card box, no logo, no red pill buttons).
+const wrap = (innerHtml: string) => `<!doctype html>
+<html><body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; font-size:14px; line-height:1.6; color:#111; margin:0; padding:16px;">
+  <div style="max-width:580px;">
     ${innerHtml}
-  </div>
-  <div style="max-width:540px; margin:14px auto 0; text-align:center; font-size:11px; color:#888;">
-    ACA · ${PUBLIC_SITE_DISPLAY}<br>
-    <a href="${APP_URL}/settings?tab=notifications" style="color:#888;text-decoration:underline;">Steer my emails</a>
-    · <a href="${APP_URL}/settings?tab=notifications&feedback={{STAGE_KEY}}" style="color:#888;text-decoration:underline;">This was off - fix it</a>
-    · <a href="${APP_URL}/settings?tab=notifications&pause=1" style="color:#888;text-decoration:underline;">Pause all</a>
+    <p style="margin-top:24px; font-size:11px; color:#888;">
+      <a href="${APP_URL}/settings?tab=notifications&pause=1" style="color:#888;text-decoration:underline;">Unsubscribe</a>
+    </p>
   </div>
 </body></html>`;
 
 const btn = (label: string, href: string) =>
-  `<a href="${href}" style="display:inline-block;padding:11px 22px;background:#D4361A;color:#fff;text-decoration:none;border-radius:999px;font-weight:600;font-size:14px;">${label} →</a>`;
+  `<a href="${href}" style="color:#111;text-decoration:underline;font-weight:500;">${label}</a>`;
 
 const asset = (label: string, lines: string[]) =>
-  `<div style="margin:18px 0;padding:14px 18px;background:#FFF8F4;border:1px solid rgba(212,54,26,0.18);border-radius:10px;">
-    <div style="font-size:10.5px;font-family:ui-monospace,Menlo,monospace;letter-spacing:0.06em;text-transform:uppercase;color:#D4361A;font-weight:600;margin-bottom:8px;">${label}</div>
-    ${lines.map((l) => `<div style="margin:4px 0;color:#2A2818;">${l}</div>`).join("")}
+  `<div style="margin:14px 0;padding:10px 14px;border-left:2px solid #ccc;color:#222;">
+    <div style="font-size:12px;color:#666;margin-bottom:4px;">${label}</div>
+    ${lines.map((l) => `<div style="margin:3px 0;">${l}</div>`).join("")}
   </div>`;
 
 const escapeHtml = (s: string) =>
@@ -305,6 +302,74 @@ async function callLLMForEmail(prompt: string, maxTokens = 1800, temperature = 0
 const safeEscape = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 const STAGES: Stage[] = [
+  // ═════════════════════════════════════════════════════════════════════════
+  // ABANDONED SIGNUP (subscription_status === 'pending_checkout')
+  // Never claim their trial is ending or link into paywalled app routes.
+  // ═════════════════════════════════════════════════════════════════════════
+  {
+    key: "abandoned_checkin_2h",
+    phase: "abandoned_signup",
+    stream: "reveals",
+    minHours: 2,
+    maxHours: 20,
+    subject: (c) => c.icp?.name
+      ? `quick question on your buyer list`
+      : `saw you signed up for ACA`,
+    html: (c) => c.icp?.name
+      ? wrap(`
+        <p>Hey ${c.firstName || "there"},</p>
+        <p>Saw you ran your site through ACA earlier and we built the buyer profile for <strong>${escapeHtml(c.icp.name)}</strong> with 100 matching prospects.</p>
+        <p>Did the targeting look right, or did something get in the way before you opened the workspace?</p>
+        <p>You can jump back to your preview here: ${btn(`${APP_URL}/get-started`, `${APP_URL}/get-started`)}</p>
+        <p>Or just reply here and tell me who you're trying to reach — I'll tune it for you personally.</p>
+        <p>- Cedric</p>
+      `)
+      : wrap(`
+        <p>Hey ${c.firstName || "there"},</p>
+        <p>Saw you just created an account on ACA, looks like you didn't get to drop your website in yet.</p>
+        <p>If you reply with your URL (or a sentence on who you want to book meetings with), I'll build your first 100-person list and outreach drafts for you myself.</p>
+        <p>Or you can drop your site in here anytime: ${btn(`${APP_URL}/get-started`, `${APP_URL}/get-started`)}</p>
+        <p>- Cedric</p>
+      `),
+  },
+  {
+    key: "abandoned_followup_24h",
+    phase: "abandoned_signup",
+    stream: "reveals",
+    minHours: 24,
+    maxHours: 54,
+    subject: (c) => c.icp?.name
+      ? `re: ${c.icp.name.split(" ")[0]} buyer list`
+      : `re: your ACA setup`,
+    html: (c) => c.icp?.name
+      ? wrap(`
+        <p>Hey ${c.firstName || "there"},</p>
+        <p>Quick follow-up — your buyer table (${escapeHtml(c.icp.name)}) is still saved if you want to take another look: ${btn("open your preview", `${APP_URL}/get-started`)}.</p>
+        <p>If you'd rather have me walk through it live for 10 minutes and set up your first campaign together, just reply "yes" and I'll send a link.</p>
+        <p>- Cedric</p>
+      `)
+      : wrap(`
+        <p>Hey ${c.firstName || "there"},</p>
+        <p>Quick check-in — what were you hoping to set up when you signed up for ACA? Cold email, LinkedIn outreach, or both?</p>
+        <p>Hit reply and let me know, happy to point you straight to the fastest way to get it running.</p>
+        <p>- Cedric</p>
+      `),
+  },
+  {
+    key: "abandoned_last_72h",
+    phase: "abandoned_signup",
+    stream: "checkins",
+    minHours: 72,
+    maxHours: 144,
+    subject: () => `closing the loop`,
+    html: (c) => wrap(`
+      <p>Hey ${c.firstName || "there"},</p>
+      <p>Won't keep emailing you — if outbound isn't a priority this week, totally get it.</p>
+      <p>Your workspace is still saved at ${btn(`${APP_URL}/get-started`, `${APP_URL}/get-started`)} whenever you want to pick it back up. Reply anytime if you have questions.</p>
+      <p>- Cedric</p>
+    `),
+  },
+
   // ── 1. T+30min: ICP reveal ─────────────────────────────────────────────
   {
     key: "reveal_icp",
@@ -386,7 +451,7 @@ const STAGES: Stage[] = [
         ]) : `<p style="opacity:0.7;">(Sequence is in your workspace - open it to see all 5 touches.)</p>`}
         <p>This works <strong>only when there are real people on the receiving end</strong>. The fastest path: import 10 prospects, enroll them, watch what happens this week.</p>
         <p style="margin:24px 0;">${btn("Import my first 10 leads", `${APP_URL}/leads/lists`)}</p>
-        <p style="font-size:13px;opacity:0.7;">Or paste a LinkedIn Sales Nav URL · drop in a CSV · we even pull from a 123M pool if you want.</p>
+        <p style="font-size:13px;opacity:0.7;">Or paste a LinkedIn Sales Nav URL · drop in a CSV · search people by role and industry in <a href="${APP_URL}/tables/new/people">Tables</a>.</p>
         <p style="font-size:13px;opacity:0.65;margin-top:18px;">Tomorrow: your 30-day content plan.</p>
       `);
     },
@@ -411,7 +476,7 @@ const STAGES: Stage[] = [
           `<div style="margin:8px 0;"><strong>${escapeHtml(t.theme || "")}</strong>${t.hook_pattern ? `<br><span style="font-size:12.5px;opacity:0.7;">Hook: ${escapeHtml(t.hook_pattern)}</span>` : ""}</div>`
         )) : `<p style="opacity:0.7;">(Content plan is in your workspace.)</p>`}
         <p>Each day in the plan has the theme, the angle, and a hook formula. You write the actual words - we make sure you never have to stare at a blank screen again.</p>
-        <p style="margin:24px 0;">${btn("Open my content plan", `${APP_URL}/blueprints`)}</p>
+        <p style="margin:24px 0;">${btn("Open my content plan", `${APP_URL}/content`)}</p>
         <p style="font-size:13px;opacity:0.65;">Tomorrow: meet your AI booking agent.</p>
       `);
     },
@@ -509,7 +574,7 @@ const STAGES: Stage[] = [
           `<div style="font-size:13px;white-space:pre-wrap;opacity:0.88;">${escapeHtml(preview)}${(c.strategy?.content || "").length > 600 ? "…" : ""}</div>`,
         ]) : `<p style="opacity:0.7;">(Strategy doc is in your workspace.)</p>`}
         <p>Days 1-14 are about foundation. Days 15-30 are about first contact. Days 31-45 about conversion. Days 46-60 about compounding what works. Brutal-but-actionable, calibrated for your offer.</p>
-        <p style="margin:24px 0;">${btn("Open my 60-day plan", `${APP_URL}/library/strategies`)}</p>
+        <p style="margin:24px 0;">${btn("Open my 60-day plan", `${APP_URL}/studio/brand-kit?tab=strategies`)}</p>
         <p style="font-size:13px;opacity:0.65;">Tomorrow: meet your AI booking agent.</p>
       `);
     },
@@ -534,7 +599,7 @@ const STAGES: Stage[] = [
         <li><strong>${c.hasOpenRouter ? "✅" : "⬜"} OpenRouter key</strong>${!c.hasOpenRouter ? ` - <a href="${APP_URL}/settings?tab=integrations">connect a key</a> so the agent can actually draft replies` : ""}</li>
       </ul>
       <p>If two of those are still empty, the trial's not really being tested. Spend 15 minutes filling the gaps, then decide.</p>
-      <p style="margin:24px 0;">${btn("Open my workspace", `${APP_URL}/jobs`)}</p>
+      <p style="margin:24px 0;">${btn("Open my workspace", `${APP_URL}/calendar`)}</p>
     `),
   },
 
@@ -757,7 +822,8 @@ const STAGES: Stage[] = [
     stream: "checkins",
     minHours: 700,
     maxHours: 760,
-    skipIf: (c) => c.org.subscription_status !== "active",
+    // Talks about the $67 renewal - only for real Stripe payers, not comped orgs.
+    skipIf: (c) => c.org.subscription_status !== "active" || !c.org.stripe_subscription_id,
     subject: () => `Month 1 - the retrospective question every operator should ask`,
     html: (c) => wrap(`
       <p>Hi ${c.firstName || "there"},</p>
@@ -930,7 +996,7 @@ After the 5 ideas, end with a 1-sentence push: which one to ship THIS WEEK given
 
       // 2. Prospects: priority shifts based on whether they've imported yet
       if (!c.hasLeads) {
-        actions.push(`<li><strong>Load your first 10 prospects.</strong> Nothing happens until people are in the system. Paste a Sales Nav URL, drop a CSV, or pull from the 123M pool. <a href="${APP_URL}/leads/lists">Import now →</a></li>`);
+        actions.push(`<li><strong>Load your first 10 prospects.</strong> Nothing happens until people are in the system. Paste a Sales Nav URL, drop a CSV, or search people by role and industry in Tables. <a href="${APP_URL}/leads/lists">Import now →</a></li>`);
       } else {
         actions.push(`<li><strong>Add 10 fresh prospects.</strong> Different vertical or seniority than yesterday - keeps your testing signal strong. <a href="${APP_URL}/leads/lists">Open lead lists →</a></li>`);
       }
@@ -1194,12 +1260,18 @@ async function sendEmail(to: string, subject: string, html: string): Promise<boo
     console.warn("[drip] RESEND_API_KEY missing, skipping send to", to);
     return false;
   }
-  try {
-    const res = await fetch("https://api.resend.com/emails", {
+  const sendWith = (fromAddr: string) =>
+    fetch("https://api.resend.com/emails", {
       method: "POST",
       headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ from: FROM, to: [to], subject, html }),
+      body: JSON.stringify({ from: fromAddr, to: [to], subject, html, reply_to: REPLY_TO }),
     });
+  try {
+    let res = await sendWith(PRIMARY_FROM);
+    if (res.status === 403 && PRIMARY_FROM !== FALLBACK_FROM) {
+      console.warn("[drip] apex sender 403, falling back to", FALLBACK_FROM);
+      res = await sendWith(FALLBACK_FROM);
+    }
     if (!res.ok) {
       console.error("[drip] resend failed", res.status, await res.text());
       return false;
@@ -1243,16 +1315,25 @@ Deno.serve(async (req) => {
       const createdAt = new Date(org.created_at as string).getTime();
       const ageHours = (now - createdAt) / 3_600_000;
       const trialEndsAt = org.trial_ends_at ? new Date(org.trial_ends_at as string).getTime() : null;
-      const hasSub = !!org.stripe_subscription_id;
+      // Paid = a real Stripe subscription OR an org marked active without one
+      // (comped/admin upgrades, Skool members). Gating on Stripe alone sent
+      // "we archive tomorrow" winback mail to manually upgraded customers.
+      const hasSub = !!org.stripe_subscription_id || org.subscription_status === "active";
 
       // Determine which phase this org is currently in.
+      // CRITICAL: pending_checkout orgs have NOT started a trial yet — never
+      // put them in "trial" or send "your trial ends today" / paywalled links.
       let phase: Phase;
       if (hasSub) {
         phase = "post_conversion";
+      } else if (org.subscription_status === "pending_checkout") {
+        phase = "abandoned_signup";
       } else if (trialEndsAt && now > trialEndsAt) {
         phase = "winback";
-      } else {
+      } else if (org.subscription_status === "trialing") {
         phase = "trial";
+      } else {
+        continue;
       }
 
       // Idempotence + phase anchor lookup.
@@ -1279,7 +1360,7 @@ Deno.serve(async (req) => {
 
       // Pick the "hours" anchor that matches this phase.
       let phaseHours: number;
-      if (phase === "trial") {
+      if (phase === "trial" || phase === "abandoned_signup") {
         phaseHours = ageHours;
       } else if (phase === "winback") {
         phaseHours = trialEndsAt ? (now - trialEndsAt) / 3_600_000 : 0;
@@ -1380,19 +1461,13 @@ Deno.serve(async (req) => {
       const rawHtml = await Promise.resolve(stage.html(ctx));
       let renderedHtml = rawHtml.replaceAll("{{STAGE_KEY}}", encodeURIComponent(stage.key));
 
-      // Personalized Notion "setup plan" doc: created on first trial touch,
-      // updated (checklist + a running Updates log) on every stage after.
-      // Best-effort - a Notion hiccup must never block the email itself.
+      // Keep Notion onboarding doc synced in the background for active trials,
+      // without injecting a corporate banner block into the personal email.
       if (stage.phase === "trial") {
         try {
           const doc = await ensureOnboardingDoc(supabase, ctx.org.id, ctx.org.name || "Your workspace", ctx);
           if (doc) {
             await syncOnboardingDoc(supabase, doc, ctx, buildNotionUpdate(stage.key, ctx) || []);
-            const planLink = `<div style="margin:20px 0; padding:14px 18px; background:#F5F3EE; border-radius:10px; text-align:center;"><a href="${doc.notion_url}" style="color:#D4361A; font-weight:600; text-decoration:none; font-size:13px;">📋 Open your full setup plan →</a></div>`;
-            const footerAnchor = '<div style="max-width:540px; margin:14px auto 0; text-align:center; font-size:11px; color:#888;">';
-            if (renderedHtml.includes(footerAnchor)) {
-              renderedHtml = renderedHtml.replace(footerAnchor, `${planLink}${footerAnchor}`);
-            }
           }
         } catch (e) {
           console.warn("[onboarding-drip-tick] notion doc sync failed:", e);

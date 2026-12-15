@@ -14,11 +14,13 @@
  * returns AsyncRunHandle immediately. apify-poller resumes when Apify
  * marks the run SUCCEEDED, calls mapRecord() on each dataset item.
  *
- * Cost: ~$0.005-0.010 per result. A 200-reactor post ≈ $1-2.
+ * Cost: $0.002 per result (short profile mode). A 200-reactor post ≈ $0.40.
+ * Every run carries a maxTotalChargeUsd ceiling.
  */
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.81.1';
 import { decryptApiKey } from '../../../apify-leads-utils.ts';
+import { splitDisplayName } from '../../../linkedin-engagement/display-name.ts';
 import type { PackModule, AsyncRunHandle, DiscoveryRecord, PackRunConfig } from '../types.ts';
 
 const REACTIONS_ACTOR = 'harvestapi~linkedin-post-reactions';
@@ -68,6 +70,9 @@ interface HarvestapiPersonRow {
     headline?: string;
     linkedinUrl?: string;
   };
+  // Current harvestapi shape: engager under `actor`, post under `postId`
+  actor?: Record<string, unknown>;
+  postId?: string;
   // Both
   postUrl?: string;
   // Catch-all so we don't lose data we haven't enumerated
@@ -95,8 +100,10 @@ async function kickoffActor(
   actorId: string,
   apifyToken: string,
   input: Record<string, unknown>,
+  maxChargeUsd?: number,
 ): Promise<{ run_id: string; dataset_id: string } | null> {
-  const url = `https://api.apify.com/v2/acts/${actorId}/runs?token=${apifyToken}`;
+  const url = `https://api.apify.com/v2/acts/${actorId}/runs?token=${apifyToken}`
+    + (maxChargeUsd ? `&maxTotalChargeUsd=${maxChargeUsd.toFixed(2)}` : '');
   try {
     const resp = await fetch(url, {
       method: 'POST',
@@ -118,15 +125,68 @@ async function kickoffActor(
   }
 }
 
-function buildModule(opts: {
+interface BuildOpts {
   source: 'reactions' | 'comments';
   actorId: string;
   moduleKey: string;
   label: string;
-}): PackModule {
+  /** Pack this module is registered in (must match the registry entry). */
+  pack?: string;
+  /** signal_metadata.type and AsyncRunHandle.signal_type. */
+  signalType?: string;
+  /** Post URLs/URNs to scrape for this subscription config, or [] to skip. */
+  postsFrom?: (cfg: Record<string, unknown>) => string[];
+  /** signal_metadata.detail; defaults to "Reacted to / Commented on a LinkedIn post". */
+  detail?: (verb: string) => string;
+  /** Results per post: overrides cfg.limit. */
+  perPostLimit?: (cfg: Record<string, unknown>, runLimit: number | undefined, posts: number) => number;  /**
+   * Skip kickoff when a run for the same set of posts started less than this
+   * many hours ago (looked up in pack_refresh_jobs.apify_runs). Guards paid
+   * re-scrapes against refreshes bumped early, e.g. by Unipile webhooks.
+   */
+  minHoursBetweenRuns?: number;
+}
+
+/** Short stable key for a set of posts. */
+async function postsKey(posts: string[]): Promise<string> {
+  const bytes = new TextEncoder().encode([...posts].sort().join('|'));
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-1', bytes));
+  return Array.from(digest.slice(0, 8), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** True when this org already ran `moduleKey` on the same posts within `hours`. */
+async function ranRecently(organizationId: string, moduleKey: string, throttleKey: string, hours: number): Promise<boolean> {
+  const supabase = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
+  const { data, error } = await supabase
+    .from('pack_refresh_jobs')
+    .select('id')
+    .eq('organization_id', organizationId)
+    .gte('created_at', new Date(Date.now() - hours * 3_600_000).toISOString())
+    .contains('apify_runs', [{ module_key: moduleKey, throttle_key: throttleKey }])
+    .limit(1);
+  // Fail closed: if we can't tell, skip this refresh rather than pay twice.
+  if (error) {
+    console.warn(`[${moduleKey}] throttle lookup failed, skipping kickoff`, error.message);
+    return true;
+  }
+  return (data ?? []).length > 0;
+}
+
+/** Accepts a post URL, a urn:li:activity/share URN or a bare activity id. */
+function toPostUrl(value: string): string {
+  const v = value.trim();
+  if (v.startsWith('urn:li:')) return `https://www.linkedin.com/feed/update/${v}/`;
+  if (/^\d{15,}$/.test(v)) return `https://www.linkedin.com/feed/update/urn:li:activity:${v}/`;
+  return v;
+}
+
+const PRICE_PER_RESULT_USD = 0.002;
+
+function buildModule(opts: BuildOpts): PackModule {
+  const signalType = opts.signalType ?? 'linkedin_post_engagement';
   return {
     key: opts.moduleKey,
-    pack: 'linkedin_post_engagement',
+    pack: opts.pack ?? 'linkedin_post_engagement',
     tier: 'signal',
     label: opts.label,
 
@@ -136,35 +196,49 @@ function buildModule(opts: {
       // No-op. Async path is the only supported flow.
     },
 
-    async kickoff({ organizationId, filters }: PackRunConfig): Promise<AsyncRunHandle[]> {
+    async kickoff({ organizationId, filters, limit }: PackRunConfig): Promise<AsyncRunHandle[]> {
       const cfg = filters as PostEngagementConfig;
-      const posts = (cfg.post_urls ?? []).filter((u) => typeof u === 'string' && u.trim());
+      const posts = (opts.postsFrom ? opts.postsFrom(filters) : (cfg.post_urls ?? []))
+        .filter((u) => typeof u === 'string' && u.trim())
+        .map(toPostUrl);
       if (posts.length === 0) return [];
 
       // Skip this module if it's not enabled in the user's selected types.
-      const enabled = cfg.engagement_types ?? ['reactions', 'comments'];
-      if (!enabled.includes(opts.source)) return [];
+      if (!opts.postsFrom) {
+        const enabled = cfg.engagement_types ?? ['reactions', 'comments'];
+        if (!enabled.includes(opts.source)) return [];
+      }
 
-      const apifyToken = await getApifyToken(organizationId);
-      if (!apifyToken) {
-        console.warn('[post-engagement] no Apify key for org', organizationId);
+      const throttleKey = opts.minHoursBetweenRuns ? await postsKey(posts) : undefined;
+      if (throttleKey && await ranRecently(organizationId, opts.moduleKey, throttleKey, opts.minHoursBetweenRuns!)) {
+        console.log(`[${opts.moduleKey}] same posts scraped within ${opts.minHoursBetweenRuns}h, skipping`);
         return [];
       }
 
+      const apifyToken = await getApifyToken(organizationId);
+      if (!apifyToken) {
+        console.warn(`[${opts.moduleKey}] no Apify key for org`, organizationId);
+        return [];
+      }
+
+      // maxItems is per post on both actors.
+      const perPost = opts.perPostLimit ? opts.perPostLimit(filters, limit, posts.length) : (cfg.limit ?? 100);
       const baseInput: Record<string, unknown> = {
         posts,
-        maxItems: cfg.limit ?? 100,
-        // Short mode = name + headline + linkedinUrl, the cheapest profile depth.
-        // Sufficient for the discovery layer — full enrichment happens later
-        // via dm-scraper / harvestapi-linkedin-profile-scraper if needed.
-        profileScraperMode: 'Short ($4 per 1k)',
+        maxItems: perPost,
+        // Short mode = name + headline + linkedinUrl, the cheapest profile depth
+        // (the actor's enum is 'short' | 'main'). Full enrichment happens later
+        // in the list-building pipeline.
+        profileScraperMode: 'short',
       };
       if (opts.source === 'comments') {
         baseInput.postedLimit = cfg.comments_lookback ?? 'month';
         baseInput.scrapeReplies = false;
       }
 
-      const handle = await kickoffActor(opts.actorId, apifyToken, baseInput);
+      // Hard spend ceiling Apify enforces on this pay-per-event run.
+      const maxCharge = posts.length * perPost * PRICE_PER_RESULT_USD + 0.05;
+      const handle = await kickoffActor(opts.actorId, apifyToken, baseInput, maxCharge);
       if (!handle) return [];
 
       console.log(`[${opts.moduleKey}] kicked off run=${handle.run_id} dataset=${handle.dataset_id} for ${posts.length} post(s)`);
@@ -172,25 +246,34 @@ function buildModule(opts: {
         run_id: handle.run_id,
         dataset_id: handle.dataset_id,
         module_key: opts.moduleKey,
-        signal_type: 'linkedin_post_engagement',
+        signal_type: signalType,
         source: opts.moduleKey,
+        ...(throttleKey ? { throttle_key: throttleKey } : {}),
       }];
     },
 
     mapRecord(raw: Record<string, unknown>, ctx) {
       const r = raw as HarvestapiPersonRow;
 
-      // Reactions actor: top-level person fields. Comments actor: nests
-      // person under `author`.
-      const person = (r.author && typeof r.author === 'object')
-        ? (r.author as HarvestapiPersonRow)
-        : r;
+      // harvestapi reaction and comment items carry the engager under `actor`
+      // ({ id, name, linkedinUrl, position, pictureUrl, author }); older
+      // payloads used top-level fields or `author`. Accept all three.
+      const nested = (r.actor && typeof r.actor === 'object')
+        ? r.actor as Record<string, unknown>
+        : (r.author && typeof r.author === 'object') ? r.author as Record<string, unknown> : null;
+      const person = (nested ?? r) as HarvestapiPersonRow & { name?: string; author?: unknown };
+      // The post author replying under their own post is not a prospect.
+      if (nested && nested.author === true) return null;
 
-      const first = (person.firstName ?? '').trim();
-      const last = (person.lastName ?? '').trim();
-      const full = (person.fullName ?? `${first} ${last}`).trim();
-      const linkedinUrl = person.linkedinUrl
-        ?? (person.publicIdentifier ? `https://www.linkedin.com/in/${person.publicIdentifier}` : undefined);
+      const name = String(person.fullName ?? person.name ?? '').trim();
+      // Display names carry credentials and emoji ("Jane Doe, PhD 🚀").
+      const split = splitDisplayName(name);
+      const first = (person.firstName ?? split.firstName ?? '').trim();
+      const last = (person.lastName ?? split.lastName ?? '').trim();
+      const full = (name || `${first} ${last}`).trim();
+      const linkedinUrl = (person.linkedinUrl
+        ?? (person.publicIdentifier ? `https://www.linkedin.com/in/${person.publicIdentifier}` : undefined))
+        ?.split(/[?#]/)[0];
 
       // Person posts have a profile URL; org pages don't. Filter org-page
       // engagement out — we want individual prospects, not corporate accounts.
@@ -198,8 +281,10 @@ function buildModule(opts: {
       if (!full) return null;
       if (linkedinUrl.includes('/company/')) return null;
 
-      const title = (person.headline ?? person.position ?? '').trim();
-      const postUrl = (r.postUrl as string | undefined) ?? '';
+      const title = String(person.headline ?? person.position ?? '').trim();
+      const postId = typeof r.postId === 'string' ? r.postId : '';
+      const postUrl = (r.postUrl as string | undefined)
+        ?? (postId ? `https://www.linkedin.com/feed/update/urn:li:activity:${postId}/` : '');
       const engagementVerb = opts.source === 'reactions'
         ? `Reacted${r.reactionType ? ` (${(r.reactionType as string).toLowerCase()})` : ''}`
         : `Commented`;
@@ -225,12 +310,14 @@ function buildModule(opts: {
           linkedin_url: linkedinUrl,
         },
         signal_metadata: {
-          type: 'linkedin_post_engagement',
+          type: signalType,
           date: new Date().toISOString().slice(0, 10),
-          detail: postUrl
-            ? `${engagementVerb} a LinkedIn post`
-            : `${engagementVerb} on LinkedIn`,
-          evidence_url: postUrl,
+          detail: opts.detail
+            ? opts.detail(engagementVerb)
+            : postUrl
+              ? `${engagementVerb} a LinkedIn post`
+              : `${engagementVerb} on LinkedIn`,
+          evidence_url: postUrl || linkedinUrl,
         },
         source: ctx.moduleKey,
         source_url: postUrl || linkedinUrl,
@@ -254,55 +341,99 @@ export const linkedinPostCommentsModule = buildModule({
   label: 'LinkedIn Post Comments',
 });
 
+/**
+ * `post_reactors` source of the LinkedIn Inbound pack (`unipile_inbound`).
+ * Reading who reacted to a post is scraping, so it runs on Apify rather than
+ * through the user's Unipile account (Unipile is for connections and
+ * messaging). Followers, connections and invites stay on Unipile in
+ * unipile-inbound/. Reactions can't be fetched incrementally, so each refresh
+ * re-reads up to the refresh limit split across the posts (max 200 per post),
+ * at most once per 20h for the same posts.
+ */
+export const unipileInboundPostReactorsModule = buildModule({
+  source: 'reactions',
+  actorId: REACTIONS_ACTOR,
+  moduleKey: 'unipile_inbound_post_reactors',
+  label: 'LinkedIn Inbound: post reactors',
+  pack: 'unipile_inbound',
+  signalType: 'unipile_inbound',
+  postsFrom: (cfg) => {
+    const sources = (cfg.sources as string[] | undefined) ?? [];
+    if (!sources.includes('post_reactors')) return [];
+    return ((cfg.post_ids as string[] | undefined) ?? []).slice(0, 20);
+  },
+  perPostLimit: (_cfg, runLimit, posts) => Math.max(10, Math.min(200, Math.floor((runLimit ?? 200) / posts))),
+  // The pack is daily, but Unipile webhooks bump it on every new connection.
+  minHoursBetweenRuns: 20,
+  detail: () => 'Reacted to your LinkedIn post',
+});
+
 // ============================================================================
-// Mode B — Profile Monitor.
+// Mode B — Profile Monitor (primary mode of `linkedin_post_engagement`).
 //
-// Single-actor flow: harvestapi/linkedin-profile-posts with scrapeReactions=
-// true and scrapeComments=true. The actor pulls each profile's recent posts
-// AND the reactors/commenters per post in one async run. We get one dataset
-// item per (post, engager) tuple, which mapRecord turns into a DiscoveryRecord.
+// One harvestapi/linkedin-profile-posts run per refresh covers every watched
+// profile or company page: their recent posts plus the reactors and
+// commenters on each. Reading a competitor's engagement is scraping, so this
+// runs on Apify; the old Unipile module (unipile-profile-monitor/) is no
+// longer registered (Unipile is for connections and messaging, 2026-11-13).
 //
-// Use case: continuously monitor 1-N competitor / thought-leader LinkedIn
-// profiles. Every refresh tick scans posts published since `posts_lookback`,
-// surfacing whoever engaged.
+// The actor pushes each reaction and comment as its own dataset item (and
+// also nests them inside each post item). mapRecord maps the standalone items
+// and ignores post items, so nothing is counted twice.
+//
+// Re-check: each refresh scans the posts since the last refresh AND the ones
+// the previous refresh scanned, so comments and reactions that arrive after a
+// post's first scan are caught one run later (most engagement on LinkedIn is
+// late). The first refresh reaches back posts_lookback. Engagers already
+// handled are dropped before ICP scoring (dropKnownEngagements), so a re-seen
+// person is never scored or enrolled twice; only new engagement counts.
+//
+// Cost: $0.002 per post + $0.002 per reaction/comment, and a re-check pays
+// for a post's engagers again. 10 profiles × 5 new posts × 50 engagers × 2
+// types ≈ $10 per refresh at the defaults, up to about double with the
+// re-check, capped by maxTotalChargeUsd.
 // ============================================================================
 
-interface ProfilePostRow {
-  // Top-level post fields
-  postUrl?: string;
-  url?: string;
-  text?: string;
-  textSnippet?: string;
-  postedDate?: string;
-  postedAt?: string;
-  reactionsCount?: number;
-  commentsCount?: number;
-  // The post's author (the monitored profile)
-  author?: {
-    firstName?: string;
-    lastName?: string;
-    fullName?: string;
-    linkedinUrl?: string;
-  };
-  // Per-engager records — when scrapeReactions=true, each reactor is its own
-  // row at the dataset level (postNestedReactions=false). Same for comments.
-  // The engager's profile is at the top level.
-  firstName?: string;
-  lastName?: string;
-  fullName?: string;
-  headline?: string;
-  position?: string;
-  linkedinUrl?: string;
-  publicIdentifier?: string;
-  reactionType?: string;
-  commentText?: string;
-  // Indicates the row's role within the dataset
-  itemType?: 'post' | 'reaction' | 'comment';
-  [key: string]: unknown;
+const PROFILE_MONITOR_KEY = 'linkedin_post_profile_monitor';
+const MAX_MONITORED_PROFILES = 25;
+const LOOKBACK_MS: Record<'24h' | 'week' | 'month', number> = {
+  '24h': 86_400_000,
+  week: 7 * 86_400_000,
+  month: 31 * 86_400_000,
+};
+
+/** Profile/company URL, bare slug, or ACoAA… id → a URL the actor accepts. */
+function profileTargetUrl(input: string): string {
+  const v = (input ?? '').trim();
+  if (!v) return '';
+  if (/linkedin\.com\//i.test(v)) return (v.startsWith('http') ? v : `https://${v}`).split(/[?#]/)[0];
+  return `https://www.linkedin.com/in/${encodeURIComponent(v)}/`;
 }
 
+/**
+ * How far back this refresh scans posts. First refresh: posts_lookback.
+ * Later refreshes: twice the time since the last refresh (plus 2h margin), so
+ * the posts the previous refresh scanned are scanned once more for late
+ * engagement. A weekly refresh scans two weeks, a daily one two days.
+ * Never more than 31 days.
+ */
+function postWindow(lookback: '24h' | 'week' | 'month', sinceIso?: string, firstRun?: boolean): { ms: number; recheck: boolean } {
+  const sinceMs = sinceIso ? Date.now() - Date.parse(sinceIso) : NaN;
+  if (firstRun || !Number.isFinite(sinceMs) || sinceMs <= 0) return { ms: LOOKBACK_MS[lookback], recheck: false };
+  return { ms: Math.min(2 * sinceMs + 2 * 3_600_000, LOOKBACK_MS.month), recheck: true };
+}
+
+/** Smallest postedLimit preset that covers the window; postedLimitDate narrows it to the exact start. */
+function postedLimitFor(windowMs: number): '24h' | 'week' | 'month' {
+  if (windowMs <= LOOKBACK_MS['24h']) return '24h';
+  if (windowMs <= LOOKBACK_MS.week) return 'week';
+  return 'month';
+}
+
+const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
+
 export const linkedinPostProfileMonitorModule: PackModule = {
-  key: 'linkedin_post_profile_monitor',
+  key: PROFILE_MONITOR_KEY,
   pack: 'linkedin_post_engagement',
   tier: 'signal',
   label: 'LinkedIn Profile Monitor',
@@ -311,10 +442,19 @@ export const linkedinPostProfileMonitorModule: PackModule = {
     // Async-only.
   },
 
-  async kickoff({ organizationId, filters }: PackRunConfig): Promise<AsyncRunHandle[]> {
+  async kickoff({ organizationId, filters, sinceIso, firstRun }: PackRunConfig): Promise<AsyncRunHandle[]> {
     const cfg = filters as PostEngagementConfig;
-    const profiles = (cfg.monitor_profile_urls ?? []).filter((u) => typeof u === 'string' && u.trim());
+    const profiles = [...new Set((cfg.monitor_profile_urls ?? [])
+      .filter((u) => typeof u === 'string')
+      .map(profileTargetUrl)
+      .filter(Boolean))]
+      .slice(0, MAX_MONITORED_PROFILES);
     if (profiles.length === 0) return [];
+
+    const types = cfg.engagement_types ?? ['reactions', 'comments'];
+    const wantReactions = types.includes('reactions');
+    const wantComments = types.includes('comments');
+    if (!wantReactions && !wantComments) return [];
 
     const apifyToken = await getApifyToken(organizationId);
     if (!apifyToken) {
@@ -322,84 +462,71 @@ export const linkedinPostProfileMonitorModule: PackModule = {
       return [];
     }
 
+    const window = postWindow(cfg.posts_lookback ?? 'week', sinceIso, firstRun);
+    // The cap is new posts per refresh; a re-check also covers the previous
+    // refresh's posts, so it gets room for both.
+    const maxPosts = clamp(cfg.max_posts_per_profile ?? 5, 1, 20) * (window.recheck ? 2 : 1);
+    // 0 means "all" to the actor; always send a positive cap.
+    const perPost = clamp(cfg.max_engagement_per_post ?? 50, 5, 200);
+    const postedLimit = postedLimitFor(window.ms);
     const input: Record<string, unknown> = {
       targetUrls: profiles,
-      maxPosts: cfg.max_posts_per_profile ?? 5,
-      postedLimit: cfg.posts_lookback ?? 'week',
-      // Pull engagement INLINE — saves a chained actor call.
-      scrapeReactions: true,
-      scrapeComments: true,
-      maxReactions: cfg.max_engagement_per_post ?? 50,
-      maxComments: cfg.max_engagement_per_post ?? 50,
-      // Emit each engager as its own dataset item (vs nesting inside posts).
-      // Easier for mapRecord to flatten without per-item array iteration.
-      postNestedReactions: false,
-      postNestedComments: false,
-      // Skip actual reposts/quote posts — they distort engagement signal.
-      includeQuotePosts: false,
+      maxPosts,
+      postedLimit,
+      postedLimitDate: new Date(Date.now() - window.ms).toISOString(),
+      // Reposts and quote posts carry someone else's engagement.
       includeReposts: false,
-      profileScraperMode: 'Short ($4 per 1k)',
-      reactionsProfileScraperMode: 'Short ($4 per 1k)',
-      commentsProfileScraperMode: 'Short ($4 per 1k)',
+      includeQuotePosts: false,
+      scrapeReactions: wantReactions,
+      scrapeComments: wantComments,
+      ...(wantReactions ? { maxReactions: perPost } : {}),
+      ...(wantComments ? { maxComments: perPost } : {}),
     };
+    const typeCount = (wantReactions ? 1 : 0) + (wantComments ? 1 : 0);
+    const maxCharge = profiles.length * maxPosts * (1 + perPost * typeCount) * PRICE_PER_RESULT_USD + 0.05;
 
-    const url = `https://api.apify.com/v2/acts/${PROFILE_POSTS_ACTOR}/runs?token=${apifyToken}`;
-    try {
-      const resp = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(input),
-        signal: AbortSignal.timeout(15_000),
-      });
-      if (!resp.ok) {
-        console.error('[profile-monitor] kickoff failed', resp.status, await resp.text().catch(() => ''));
-        return [];
-      }
-      const json = await resp.json();
-      const data = (json?.data ?? json) as { id?: string; defaultDatasetId?: string };
-      if (!data.id || !data.defaultDatasetId) return [];
-      console.log(`[profile-monitor] kicked off run=${data.id} for ${profiles.length} profile(s)`);
-      return [{
-        run_id: data.id,
-        dataset_id: data.defaultDatasetId,
-        module_key: 'linkedin_post_profile_monitor',
-        signal_type: 'linkedin_post_engagement',
-        source: 'linkedin_post_profile_monitor',
-      }];
-    } catch (err) {
-      console.error('[profile-monitor] kickoff threw', err);
-      return [];
-    }
+    const handle = await kickoffActor(PROFILE_POSTS_ACTOR, apifyToken, input, maxCharge);
+    if (!handle) return [];
+    console.log(`[profile-monitor] kicked off run=${handle.run_id} for ${profiles.length} profile(s), postedLimit=${postedLimit}, since ${input.postedLimitDate}${window.recheck ? ' (re-check)' : ''}, cap $${maxCharge.toFixed(2)}`);
+    return [{
+      run_id: handle.run_id,
+      dataset_id: handle.dataset_id,
+      module_key: PROFILE_MONITOR_KEY,
+      signal_type: 'linkedin_post_engagement',
+      source: PROFILE_MONITOR_KEY,
+    }];
   },
 
   mapRecord(raw: Record<string, unknown>, ctx) {
-    const r = raw as ProfilePostRow;
+    // Post items are the monitored profile's own posts; their engagement also
+    // arrives as standalone items, which are what we map.
+    if (raw.type === 'post') return null;
+    const kind: 'reaction' | 'comment' | null = raw.type === 'reaction' || 'reactionType' in raw ? 'reaction'
+      : raw.type === 'comment' || 'commentary' in raw ? 'comment'
+      : null;
+    if (!kind) return null;
 
-    // Skip "post" items — those are the monitored profile's posts (the post
-    // author is the COMPETITOR, not a prospect). We only want reaction +
-    // comment items where the engager is a third party.
-    if (r.itemType === 'post') return null;
+    const actor = (raw.actor && typeof raw.actor === 'object') ? raw.actor as Record<string, unknown> : null;
+    if (!actor) return null;
+    // The monitored profile replying under its own post is not a prospect.
+    if (actor.author === true) return null;
 
-    // Engager's profile fields are at top level.
-    const first = (r.firstName ?? '').trim();
-    const last = (r.lastName ?? '').trim();
-    const full = (r.fullName ?? `${first} ${last}`).trim();
-    const linkedinUrl = r.linkedinUrl
-      ?? (r.publicIdentifier ? `https://www.linkedin.com/in/${r.publicIdentifier}` : undefined);
+    const linkedinUrl = String(actor.linkedinUrl ?? '').split(/[?#]/)[0];
+    if (!linkedinUrl || linkedinUrl.includes('/company/')) return null;
+    const full = String(actor.name ?? '').trim();
+    if (!full) return null;
+    const split = splitDisplayName(full);
 
-    if (!full || !linkedinUrl) return null;
-    // Filter out the post author itself (engaged-with-own-post — not a prospect).
-    if (r.author?.linkedinUrl && linkedinUrl === r.author.linkedinUrl) return null;
-    // Filter org pages (we want individuals, not corporate accounts).
-    if (linkedinUrl.includes('/company/')) return null;
-
-    const title = (r.headline ?? r.position ?? '').trim();
-    const postUrl = r.postUrl ?? r.url ?? '';
-    const postSnippet = (r.text ?? r.textSnippet ?? '').slice(0, 80);
-    const verb = r.itemType === 'reaction'
-      ? `Reacted${r.reactionType ? ` (${(r.reactionType as string).toLowerCase()})` : ''}`
-      : 'Commented on';
-    const authorName = r.author?.fullName ?? r.author?.firstName ?? 'a profile we monitor';
+    const postId = String(raw.postId ?? '');
+    const postUrl = postId ? `https://www.linkedin.com/feed/update/urn:li:activity:${postId}/` : '';
+    const commentText = String(raw.commentary ?? '').trim();
+    const reactionType = String(raw.reactionType ?? '').toLowerCase();
+    const detail = kind === 'reaction'
+      ? `Reacted${reactionType ? ` (${reactionType})` : ''} to a post by a profile you monitor`
+      : commentText
+        ? `Commented "${commentText.slice(0, 60)}${commentText.length > 60 ? '…' : ''}" on a post by a profile you monitor`
+        : 'Commented on a post by a profile you monitor';
+    const occurredAt = Date.parse(String(raw.createdAt ?? ''));
 
     return {
       company: {
@@ -411,14 +538,17 @@ export const linkedinPostProfileMonitorModule: PackModule = {
         source: 'linkedin' as const,
         raw_html_snippet: null,
       },
-      person: { first, last, title, linkedin_url: linkedinUrl },
+      person: {
+        first: split.firstName ?? full.split(/\s+/)[0] ?? '',
+        last: split.lastName ?? '',
+        title: String(actor.position ?? '').trim(),
+        linkedin_url: linkedinUrl,
+      },
       signal_metadata: {
         type: 'linkedin_post_engagement',
-        date: (r.postedDate ?? r.postedAt ?? new Date().toISOString()).slice(0, 10),
-        detail: postSnippet
-          ? `${verb} ${authorName}'s post: "${postSnippet}${postSnippet.length === 80 ? '…' : ''}"`
-          : `${verb} ${authorName}'s post`,
-        evidence_url: postUrl,
+        date: (Number.isFinite(occurredAt) ? new Date(occurredAt) : new Date()).toISOString().slice(0, 10),
+        detail,
+        evidence_url: postUrl || linkedinUrl,
       },
       source: ctx.moduleKey,
       source_url: postUrl || linkedinUrl,

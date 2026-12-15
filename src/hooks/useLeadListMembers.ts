@@ -396,6 +396,8 @@ export function useLeadListMembers(listId: string | undefined | null, filters?: 
   return {
     data: mergedData,
     isLoading: pageQuery.isLoading,
+    /** The rows shown are the previous page's or filter's, kept while the new ones load. */
+    isPlaceholderData: pageQuery.isPlaceholderData,
     isFetching: pageQuery.isFetching || countKeyQuery.isFetching,
     isError: pageQuery.isError || countKeyQuery.isError,
     error: pageQuery.error ?? countKeyQuery.error,

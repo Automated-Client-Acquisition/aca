@@ -186,7 +186,7 @@ export default function JobDetail() {
     return () => window.removeEventListener("keydown", onKey);
   }, [goPrevious, goNext]);
 
-  const goBack = () => (location.key !== "default" ? navigate(-1) : navigate("/jobs"));
+  const goBack = () => (location.key !== "default" ? navigate(-1) : navigate("/calendar/runs"));
 
   const handleRefresh = async () => {
     setIsRefreshing(true);

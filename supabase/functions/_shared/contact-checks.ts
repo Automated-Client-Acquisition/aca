@@ -68,9 +68,10 @@ export const CONTACT_CHECK_LABELS: Record<ContactCheck, string> = {
   enteredOnChannel: 'Came in on a channel',
 };
 
-export type RouteChannel = 'linkedin' | 'email' | 'instagram' | 'whatsapp' | 'telegram' | 'sms';
+/** whatsapp = Unipile (linked phone); whatsapp_business = Twilio WhatsApp Business Platform. */
+export type RouteChannel = 'linkedin' | 'email' | 'instagram' | 'whatsapp' | 'whatsapp_business' | 'telegram' | 'sms';
 
-export const ROUTE_CHANNELS: readonly RouteChannel[] = ['linkedin', 'email', 'instagram', 'whatsapp', 'telegram', 'sms'];
+export const ROUTE_CHANNELS: readonly RouteChannel[] = ['linkedin', 'email', 'instagram', 'whatsapp', 'whatsapp_business', 'telegram', 'sms'];
 
 /**
  * Channels whose sends go through a Unipile sender on the campaign. Email is left out: an email
@@ -231,6 +232,8 @@ export function reachableOn(reach: ContactReach, channel: RouteChannel): boolean
     case 'telegram':
       return !!reach.telegramId;
     case 'sms':
+    case 'whatsapp_business':
+      // Both go to an E.164 mobile number through Twilio
       return !!reach.smsPhone;
   }
 }

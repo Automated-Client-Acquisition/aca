@@ -227,26 +227,70 @@ export async function fetchSignalsFeed(query: SignalsFeedQuery = {}): Promise<Si
  * snapshot is ready; publishing each growing partial makes an existing table
  * look as though it is emptying and refilling during background refreshes.
  */
+async function withRetry<T>(load: () => Promise<T>): Promise<T> {
+  try {
+    return await load();
+  } catch {
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    return load();
+  }
+}
+
 export async function fetchSignalsPayload(
   onFirstPage?: (payload: SignalsPayload) => void,
 ): Promise<SignalsPayload> {
+  const PAGE_LIMIT = 200;
+  const BATCH_CONCURRENCY = 3;
   const [{ meta }, first] = await Promise.all([
-    fetchSignalsMeta(),
-    fetchSignalsFeed({ limit: 200, offset: 0, sort: "latest" }),
+    withRetry(() => fetchSignalsMeta()),
+    withRetry(() => fetchSignalsFeed({ limit: PAGE_LIMIT, offset: 0, sort: "latest" })),
   ]);
   const signals = [...first.signals];
-  // Paint immediately with the first page — don't block first render on the
-  // remaining ~23 sequential pages.
   onFirstPage?.({ meta, signals: [...signals] });
-  let offset = signals.length;
-  while (signals.length < first.total && first.signals.length === 200) {
-    const page = await fetchSignalsFeed({ limit: 200, offset, sort: "latest" });
-    if (!page.signals.length) break;
-    signals.push(...page.signals);
-    offset += page.signals.length;
-    if (page.signals.length < 200) break;
+
+  const fetchPageSafe = async (offset: number): Promise<SignalsFeedPage | null> => {
+    try {
+      return await fetchSignalsFeed({ limit: PAGE_LIMIT, offset, sort: "latest" });
+    } catch {
+      try {
+        return await fetchSignalsFeed({ limit: PAGE_LIMIT, offset, sort: "latest" });
+      } catch {
+        return null;
+      }
+    }
+  };
+
+  if (first.signals.length === PAGE_LIMIT && signals.length < first.total) {
+    const remainingOffsets: number[] = [];
+    for (let offset = PAGE_LIMIT; offset < first.total; offset += PAGE_LIMIT) {
+      remainingOffsets.push(offset);
+    }
+    for (let i = 0; i < remainingOffsets.length; i += BATCH_CONCURRENCY) {
+      const batch = remainingOffsets.slice(i, i + BATCH_CONCURRENCY);
+      const pages = await Promise.all(batch.map((offset) => fetchPageSafe(offset)));
+      let anySucceeded = false;
+      for (const page of pages) {
+        if (page && page.signals.length) {
+          signals.push(...page.signals);
+          anySucceeded = true;
+        }
+      }
+      if (!anySucceeded) break;
+    }
   }
   return { meta, signals };
+}
+
+export async function fetchSignalsByType(type: SignalType): Promise<PublicSignal[]> {
+  const signals: PublicSignal[] = [];
+  let offset = 0;
+  for (;;) {
+    const page = await withRetry(() => fetchSignalsFeed({ limit: 200, offset, type, sort: "latest" }));
+    signals.push(...page.signals);
+    offset += page.signals.length;
+    if (page.signals.length < 200 || signals.length >= page.total) break;
+  }
+  return signals;
 }
 
 /**
@@ -328,10 +372,13 @@ export function findCompanyBySlug(signals: PublicSignal[], slug: string): Public
 
 /** Best-effort company logo from a domain; null when we have nothing to go on. */
 export function logoUrlFor(signal: Pick<PublicSignal, "logo_url" | "domain">): string | null {
-  if (signal.logo_url) return signal.logo_url;
-  if (signal.domain) return `https://logo.clearbit.com/${signal.domain}`;
+  if (signal.logo_url && !/logo\.clearbit\.com/i.test(signal.logo_url)) return signal.logo_url;
+  const domain = (signal.domain || "").trim().replace(/^https?:\/\//i, "").replace(/^www\./i, "").split("/")[0];
+  if (domain) return `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=128`;
   return null;
 }
+
+export const MIN_LOGO_PX = 32;
 
 export function monogram(company: string): string {
   const words = company.trim().split(/\s+/).filter(Boolean);

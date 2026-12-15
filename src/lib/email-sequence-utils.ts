@@ -182,7 +182,7 @@ export function getDefaultSettings(): EmailSequenceSettings {
     stop_on_auto_reply: true,
     stop_company_on_reply: false,
     open_tracking: false,
-    click_tracking: true,
+    click_tracking: false,
     custom_tracking_domain: null,
     tracking_domain_id: null,
     daily_limit: 30,
@@ -356,11 +356,15 @@ export function validateSettings(
     });
   }
 
-  if (!settings.tracking_domain_id) {
+  // A tracking domain is only needed to host open pixels / click redirects.
+  if (
+    (settings.open_tracking || settings.click_tracking) &&
+    !settings.tracking_domain_id
+  ) {
     errors.push({
       field: "tracking_domain_id",
       message:
-        "A tracking domain is required. Add one in Settings → Tracking & imports.",
+        "Open or click tracking needs a tracking domain. Add one in Settings → Tracking & imports, or turn tracking off.",
     });
   }
 

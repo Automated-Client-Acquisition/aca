@@ -1,6 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.81.1";
-import { renderAllSlides } from "../_shared/carousel-slide-renderer.ts";
+import { renderSlide } from "../_shared/carousel-slide-renderer.ts";
 import type { SlideContent, CarouselStyle, RenderOptions } from "../_shared/carousel-slide-renderer.ts";
 import { assertOrgAccess } from "../_shared/org-access.ts";
 import { unauthorized } from "../_shared/cli-auth.ts";
@@ -39,6 +39,10 @@ serve(async (req) => {
       aspect_ratio = 'square',
       author_name,
       author_handle,
+      // 1-based slide numbers to render (the rest of the deck still sets numbering and
+      // which slide is the cover/CTA). A whole 7-9 slide deck in one call runs past the
+      // edge worker's CPU limit (546), so callers render it a few slides per call.
+      render_slides,
     } = body;
 
     if (!organization_id) {
@@ -97,9 +101,18 @@ serve(async (req) => {
       authorHandle: author_handle,
     };
 
-    // Render all slides
-    console.log(`[render-carousel-standalone] Rendering ${slideContent.length} slides (template: ${template}, aspect: ${aspect_ratio})`);
-    const rendered = await renderAllSlides(slideContent, style, renderOptions);
+    const wanted = Array.isArray(render_slides) && render_slides.length
+      ? new Set(render_slides.map((n: unknown) => Number(n)))
+      : null;
+    const toRender = wanted ? slideContent.filter((s) => wanted.has(s.slide_number)) : slideContent;
+    if (toRender.length === 0) throw new Error('render_slides matched no slide');
+
+    // Render sequentially (WASM memory); each slide knows the whole deck's length.
+    console.log(`[render-carousel-standalone] Rendering ${toRender.length}/${slideContent.length} slides (template: ${template}, aspect: ${aspect_ratio})`);
+    const rendered: Array<{ slide_number: number; png: Uint8Array }> = [];
+    for (const slide of toRender) {
+      rendered.push({ slide_number: slide.slide_number, png: await renderSlide(slide, style, slideContent.length, renderOptions) });
+    }
 
     // Upload all PNGs to Supabase storage
     const resultSlides: Array<{ slide_number: number; url: string }> = [];

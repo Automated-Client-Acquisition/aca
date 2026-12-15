@@ -44,7 +44,7 @@ export interface DraftReplyOutput {
 // ============================================================================
 
 const DEFAULT_DRAFTER_MODEL = DEFAULT_FAST_TEXT_MODEL;
-const DRAFTER_TIMEOUT_MS = 15_000;
+const DRAFTER_TIMEOUT_MS = 25_000;
 const TONE_ANALYZER_TIMEOUT_MS = 12_000;
 
 /**
@@ -75,6 +75,26 @@ export async function fetchDrafterCompletion(
     response: await fetchChatCompletions({ ...body, model: DEFAULT_DRAFTER_MODEL }, opts),
     model: DEFAULT_DRAFTER_MODEL,
   };
+}
+
+/** OpenRouter reasoning control; Ollama/Alibaba endpoints don't take the field. */
+function reasoningParams(model: string, mode: 'off' | 'low'): Record<string, unknown> {
+  if (isOllamaModel(model) || isAlibabaModel(model)) return {};
+  return { reasoning: mode === 'off' ? { enabled: false } : { effort: 'low' } };
+}
+
+/** Turn provider errors into something the inbox toast can show a user. */
+function friendlyLlmError(status: number, errorText: string): string {
+  if (status === 402) {
+    return 'Your OpenRouter account is out of credits. Add credits at openrouter.ai/settings/credits, then try again.';
+  }
+  if (status === 401) {
+    return 'Your OpenRouter API key was rejected. Re-add it in Settings → API Keys.';
+  }
+  if (status === 429) {
+    return 'The AI provider is rate limiting requests. Wait a moment and try again.';
+  }
+  return `OpenRouter error ${status}: ${errorText.slice(0, 300)}`;
 }
 
 // ============================================================================
@@ -185,14 +205,12 @@ After the conversation messages below, draft the next reply. Return ONLY the dra
 
   // max_tokens is the budget for EVERYTHING the model emits, and on a reasoning
   // model (grok, qwen3.x, o-series…) the thinking pass is billed against it
-  // first. A flat 600 is fine for a non-reasoning model but is often entirely
-  // consumed by the thinking pass on a reasoning model, so the draft comes back
-  // empty (finish_reason: 'length') — see generate-email-sequence/index.ts for
-  // the same failure mode. Cap the thinking pass via `reasoning.effort` on
-  // OpenRouter and retry once with a bigger budget if it still gets cut off.
-  const isOpenRouterModel = !isOllamaModel(effectiveModel) && !isAlibabaModel(effectiveModel);
-  const reasoningCap = isOpenRouterModel ? { reasoning: { effort: 'low' as const } } : {};
-
+  // first. Even at effort 'low', qwen3.7-flash spent all 600 tokens thinking
+  // and the larger retry ran past the timeout, so the inbox button always
+  // failed. A reply draft needs no thinking pass: switch it off (0.9s vs 7.6s
+  // on a one-liner). Models that refuse to run without reasoning get a retry
+  // with effort 'low' and a bigger budget.
+  let reasoningMode: 'off' | 'low' = 'off';
   let draft = '';
   let finishReason: string | undefined;
   let usage: { prompt_tokens?: number; completion_tokens?: number } | undefined;
@@ -208,7 +226,7 @@ After the conversation messages below, draft the next reply. Return ONLY the dra
         messages: chatMessages,
         temperature: 0.7,
         max_tokens: maxTokens,
-        ...reasoningCap,
+        ...reasoningParams(effectiveModel, reasoningMode),
       }, {
         openRouterApiKey,
         supabase,
@@ -219,7 +237,13 @@ After the conversation messages below, draft the next reply. Return ONLY the dra
 
       if (!response.ok) {
         const errorText = await response.text();
-        throw new Error(`OpenRouter error ${response.status}: ${errorText}`);
+        if (attempt === 0 && reasoningMode === 'off' && response.status === 400 && /reason/i.test(errorText)) {
+          console.warn(`[AI Reply Drafter] ${effectiveModel} rejected reasoning off; retrying with effort low`);
+          reasoningMode = 'low';
+          maxTokens = 2400;
+          continue;
+        }
+        throw new Error(friendlyLlmError(response.status, errorText));
       }
 
       const data = await response.json();
@@ -243,7 +267,10 @@ After the conversation messages below, draft the next reply. Return ONLY the dra
       clearTimeout(timeout);
     }
 
-    if (attempt === 0) maxTokens = Math.min(4000, maxTokens * 4);
+    if (attempt === 0) {
+      maxTokens = Math.min(4000, maxTokens * 4);
+      reasoningMode = 'low';
+    }
   }
 
   if (!draft) {
@@ -279,7 +306,7 @@ export async function loadOrCreateToneProfile(
   // Try to load existing profile
   const { data: existing } = await supabase
     .from('inbox_user_tone_profiles')
-    .select('tone_summary, updated_at')
+    .select('tone_summary, last_updated_at')
     .eq('user_id', userId)
     .eq('channel', channel)
     .eq('organization_id', organizationId)
@@ -287,7 +314,7 @@ export async function loadOrCreateToneProfile(
 
   if (existing?.tone_summary) {
     // Check freshness — refresh if older than 7 days
-    const age = Date.now() - new Date(existing.updated_at).getTime();
+    const age = Date.now() - new Date(existing.last_updated_at).getTime();
     const sevenDays = 7 * 24 * 60 * 60 * 1000;
 
     if (age < sevenDays) {
@@ -352,6 +379,7 @@ Return ONLY the style description. No JSON, no markdown.`;
       ],
       temperature: 0.3,
       max_tokens: 200,
+      ...reasoningParams(model || DEFAULT_DRAFTER_MODEL, 'off'),
     }, {
       openRouterApiKey,
       supabase,
@@ -414,7 +442,7 @@ async function upsertToneProfile(
         organization_id: organizationId,
         channel,
         tone_summary: toneSummary,
-        updated_at: nowISO,
+        last_updated_at: nowISO,
       },
       { onConflict: 'user_id,channel,organization_id' },
     );

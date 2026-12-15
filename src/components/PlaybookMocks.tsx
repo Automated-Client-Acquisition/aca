@@ -1,391 +1,517 @@
-import "@/styles/aca-home.css";
+import { Calendar, Check, Layers, Mail, Sparkles } from "lucide-react";
 
-/* =============================================================
-   STEP 1 · "Pick one painful problem"
-   Offer one-pager — looks like a structured doc with fields
-   ============================================================= */
+/* ============================================================================
+   ACA Playbook Interactive-Grade Product Figures (Carbon & Alabaster System)
+   ============================================================================ */
+
+function WindowHeader({
+  path,
+  badge,
+  tone = "emerald",
+}: {
+  path: string;
+  badge: string;
+  tone?: "emerald" | "coral" | "slate";
+}) {
+  return (
+    <div className="pbm2-chrome">
+      <div className="pbm2-chrome__left">
+        <span className="pbm2-dots" aria-hidden="true">
+          <i />
+          <i />
+          <i />
+        </span>
+        <span className="pbm2-brand">
+          aca<span>.</span>
+        </span>
+        <span className="pbm2-path">{path}</span>
+      </div>
+      <span className={`pbm2-status pbm2-status--${tone}`}>{badge}</span>
+    </div>
+  );
+}
+
+/* ============================================================================
+   MASTER PLAYBOOK · CHAPTER 04
+   Signal-Layered Saved Filter & 123M Contact Pool Studio
+   ============================================================================ */
+export function SavedFilterMock() {
+  const rows = [
+    {
+      initials: "LK",
+      name: "Lena Kapoor",
+      role: "VP RevOps · Hartwood",
+      trigger: "Started VP role 41d ago",
+      triggerKind: "exec",
+      email: "lena@hartwood.io",
+      score: "96",
+    },
+    {
+      initials: "DW",
+      name: "David Wu",
+      role: "Founder · Wendover",
+      trigger: "Hiring 3 SDRs · ATS 12h ago",
+      triggerKind: "hiring",
+      email: "david@wendover.co",
+      score: "94",
+    },
+    {
+      initials: "MS",
+      name: "Mara Singh",
+      role: "Head of GTM · Plenum",
+      trigger: "Engaged on outbound topic · 4h",
+      triggerKind: "social",
+      email: "mara@plenum.ai",
+      score: "92",
+    },
+    {
+      initials: "HM",
+      name: "Hugo Marin",
+      role: "CEO · Ardent Labs",
+      trigger: "Series A ($14M) · 2d ago",
+      triggerKind: "funding",
+      email: "hugo@ardentlabs.com",
+      score: "90",
+    },
+  ];
+
+  return (
+    <div className="pbm2-frame">
+      <WindowHeader
+        path="People / Saved Filters / In-Market ICP"
+        badge="487 matched · +38 today"
+        tone="emerald"
+      />
+
+      {/* Structured Query Bar */}
+      <div className="pbm2-query">
+        <div className="pbm2-query__group">
+          <span className="pbm2-query__label">Firmographic floor</span>
+          <div className="pbm2-query__chips">
+            <span className="pbm2-chip">Your target industry</span>
+            <span className="pbm2-chip">50–500 staff</span>
+            <span className="pbm2-chip">VP Growth · RevOps · Founder</span>
+          </div>
+        </div>
+
+        <div className="pbm2-query__group">
+          <span className="pbm2-query__label">
+            Active buying signals (match 1+ in last 30d)
+          </span>
+          <div className="pbm2-query__chips">
+            <span className="pbm2-chip pbm2-chip--signal">
+              New exec in role (&lt; 60d)
+            </span>
+            <span className="pbm2-chip pbm2-chip--signal">
+              Hiring GTM / roles you replace
+            </span>
+            <span className="pbm2-chip pbm2-chip--signal">
+              Topic post or funding event
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* Clean Prospect Results Table */}
+      <div className="pbm2-table-wrap">
+        <table className="pbm2-table">
+          <thead>
+            <tr>
+              <th>Decision-maker</th>
+              <th>Live trigger</th>
+              <th>Verified email</th>
+              <th className="is-right">Fit</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.email}>
+                <td>
+                  <div className="pbm2-person">
+                    <span className="pbm2-avatar">{r.initials}</span>
+                    <div className="pbm2-person__text">
+                      <span className="pbm2-person__name">{r.name}</span>
+                      <span className="pbm2-person__role">{r.role}</span>
+                    </div>
+                  </div>
+                </td>
+                <td>
+                  <span
+                    className={`pbm2-trigger pbm2-trigger--${r.triggerKind}`}
+                  >
+                    {r.trigger}
+                  </span>
+                </td>
+                <td>
+                  <span className="pbm2-email">
+                    <span className="pbm2-email__ok" aria-hidden="true">
+                      <Check size={11} />
+                    </span>
+                    {r.email}
+                  </span>
+                </td>
+                <td className="is-right">
+                  <span className="pbm2-score">{r.score}</span>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <div className="pbm2-foot">
+        <span className="pbm2-foot__meta">
+          <strong>Auto-replenish ON:</strong> sweeps 123M index every 6h and
+          routes verified matches to Researcher
+        </span>
+        <span className="pbm2-foot__pill">Saved filter active</span>
+      </div>
+    </div>
+  );
+}
+
+/* ============================================================================
+   MASTER PLAYBOOK · CHAPTER 07
+   Visual Campaign Builder · 6-Touch Lead-Magnet Cadence (10 Days)
+   ============================================================================ */
+export function CampaignBuilderMock() {
+  const steps = [
+    {
+      step: "01",
+      day: "Day 0",
+      channel: "LinkedIn",
+      action: "Connection request",
+      note: "Short note referencing signal; zero pitch",
+    },
+    {
+      step: "02",
+      day: "Day 1",
+      channel: "LinkedIn",
+      action: "Notion playbook DM",
+      note: "Offer custom 10k-word doc ('reply send it')",
+    },
+    {
+      step: "03",
+      day: "Day 3",
+      channel: "Email",
+      action: "Email fallback angle",
+      note: "Fires via M365 pool if DM goes unread",
+    },
+    {
+      step: "04",
+      day: "Day 5",
+      channel: "LinkedIn",
+      action: "Specific section bump",
+      note: "Highlights 1 benchmark from their teardown",
+    },
+    {
+      step: "05",
+      day: "Day 7",
+      channel: "Email",
+      action: "One-insight follow-up",
+      note: "Shares 3-bullet finding + doc offer",
+    },
+    {
+      step: "06",
+      day: "Day 10",
+      channel: "Email",
+      action: "Permission close",
+      note: "Clean sign-off; keeps Notion link ready",
+    },
+  ];
+
+  return (
+    <div className="pbm2-frame">
+      <WindowHeader
+        path="Campaigns / 6-Touch Notion Playbook Cadence"
+        badge="~70% booked-call lift"
+        tone="coral"
+      />
+
+      <div className="pbm2-cadence-grid">
+        {steps.map((s) => {
+          const isLi = s.channel === "LinkedIn";
+          return (
+            <div key={s.step} className="pbm2-node">
+              <div className="pbm2-node__top">
+                <span className="pbm2-node__day">
+                  {s.step} · {s.day}
+                </span>
+                <span
+                  className={`pbm2-chan ${isLi ? "pbm2-chan--li" : "pbm2-chan--mail"}`}
+                >
+                  {isLi ? (
+                    <span className="pbm2-chan__in">in</span>
+                  ) : (
+                    <Mail size={11} aria-hidden="true" />
+                  )}
+                  {s.channel}
+                </span>
+              </div>
+              <div className="pbm2-node__title">{s.action}</div>
+              <div className="pbm2-node__note">{s.note}</div>
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="pbm2-foot">
+        <span className="pbm2-foot__meta">
+          <Sparkles size={13} className="pbm2-foot__icon" aria-hidden="true" />
+          <strong>On reply (&ldquo;send it&rdquo;):</strong> halts sequence &amp;
+          generates custom 10,000-word Notion doc in 5 min
+        </span>
+        <span className="pbm2-foot__pill">Stop-on-reply · Safe caps</span>
+      </div>
+    </div>
+  );
+}
+
+/* ============================================================================
+   MASTER PLAYBOOK · CHAPTER 08
+   Unified AI Inbox · In-Thread Qualification & Calendar Booking
+   ============================================================================ */
+export function UniboxMock() {
+  const queue = [
+    {
+      name: "David Wu",
+      meta: "Founder · Wendover",
+      channel: "in",
+      badge: "Booked",
+      tone: "booked",
+      active: true,
+    },
+    {
+      name: "Lena Kapoor",
+      meta: "VP RevOps · Hartwood",
+      channel: "@",
+      badge: "Doc sent",
+      tone: "ai",
+      active: false,
+    },
+    {
+      name: "Mara Singh",
+      meta: "Head of GTM · Plenum",
+      channel: "@",
+      badge: "Escalated",
+      tone: "esc",
+      active: false,
+    },
+    {
+      name: "Hugo Marin",
+      meta: "CEO · Ardent Labs",
+      channel: "in",
+      badge: "AI routed",
+      tone: "ai",
+      active: false,
+    },
+  ];
+
+  return (
+    <div className="pbm2-frame">
+      <WindowHeader
+        path="Unified AI Inbox / Triage & Auto-Scheduler"
+        badge="80% handled in-thread"
+        tone="emerald"
+      />
+
+      <div className="pbm2-unibox">
+        {/* Left Queue */}
+        <div className="pbm2-unibox__queue">
+          {queue.map((q) => (
+            <div
+              key={q.name}
+              className={`pbm2-qrow${q.active ? " is-active" : ""}`}
+            >
+              <div className="pbm2-qrow__top">
+                <span className="pbm2-qrow__name">
+                  <i
+                    className={`pbm2-qrow__ch ${q.channel === "in" ? "is-li" : "is-mail"}`}
+                  >
+                    {q.channel}
+                  </i>
+                  {q.name}
+                </span>
+                <span className={`pbm2-qbadge pbm2-qbadge--${q.tone}`}>
+                  {q.badge}
+                </span>
+              </div>
+              <span className="pbm2-qrow__meta">{q.meta}</span>
+            </div>
+          ))}
+        </div>
+
+        {/* Right Active Thread */}
+        <div className="pbm2-thread">
+          <div className="pbm2-thread__head">
+            <div>
+              <span className="pbm2-thread__name">David Wu</span>
+              <span className="pbm2-thread__co">
+                {" "}
+                · Founder @ Wendover · LinkedIn DM
+              </span>
+            </div>
+            <span className="pbm2-thread__cycle">Cycle: 4.5 days</span>
+          </div>
+
+          <div className="pbm2-msg pbm2-msg--inbound">
+            <span className="pbm2-msg__author">David Wu · 11:14 AM</span>
+            <p>
+              Read through the custom Notion teardown you sent yesterday. The
+              M365 sender math is exact. Tuesday afternoon works to talk.
+            </p>
+          </div>
+
+          <div className="pbm2-msg pbm2-msg--agent">
+            <div className="pbm2-msg__agent-bar">
+              <span>ACA Replier + Scheduler</span>
+              <span>Auto-sent · 11:15 AM</span>
+            </div>
+            <p>
+              Locked in Tuesday at 2:00 PM EST. Sent the calendar invite with
+              your Wendover Notion playbook and pre-call brief attached.
+            </p>
+            <div className="pbm2-invite">
+              <Calendar size={14} aria-hidden="true" />
+              <span>
+                <strong>Tue 2:00 PM EST</strong> · Wendover GTM Review · Dossier
+                attached
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="pbm2-foot">
+        <span className="pbm2-foot__meta">
+          <Layers size={13} className="pbm2-foot__icon" aria-hidden="true" />
+          <strong>6 agents synced:</strong> Researcher · Writer · Sender ·
+          Playbook Generator · Replier · Scheduler
+        </span>
+        <span className="pbm2-foot__pill">47 resolved · 3 escalated</span>
+      </div>
+    </div>
+  );
+}
+
+/* ============================================================================
+   SECONDARY PLAYBOOK STEP MOCKS (Clean Editorial Parity, Zero Em Dashes)
+   ============================================================================ */
 export function OfferOnePagerMock() {
   return (
-    <div className="pbm-card pbm-offer">
-      <div className="pbm-card__bar">
-        <div className="pbm-card__bar-l">
-          <div className="pbm-card__icon">a<span style={{ opacity: 0.7 }}>.</span></div>
-          <div className="pbm-card__name">Offer one-pager · Draft</div>
+    <div className="pbm2-frame">
+      <WindowHeader
+        path="Brand Voice / Outcome Offer Anchor"
+        badge="Validated ICP offer"
+        tone="emerald"
+      />
+      <div className="pbm2-simple-list">
+        <div className="pbm2-kv">
+          <span className="pbm2-kv__k">Target buyer</span>
+          <span className="pbm2-kv__v">
+            VP of Talent at B2B staffing firms (50–500 employees)
+          </span>
         </div>
-        <span className="pbm-chip pbm-chip--live">Reviewed by ICP</span>
-      </div>
-      <div className="pbm-offer__body">
-        <div className="pbm-offer__field">
-          <span className="pbm-offer__lab">Buyer title</span>
-          <span className="pbm-offer__val">VP of Talent at staffing agencies (50–500 employees)</span>
+        <div className="pbm2-kv">
+          <span className="pbm2-kv__k">Pain in buyer&rsquo;s words</span>
+          <span className="pbm2-kv__v">
+            &ldquo;12 hours per open role spent on manual screening while 80%
+            miss the bar.&rdquo;
+          </span>
         </div>
-        <div className="pbm-offer__field">
-          <span className="pbm-offer__lab">Painful problem (their words)</span>
-          <span className="pbm-offer__val pbm-offer__val--quote">"We're spending 12 hours per role on candidate qualification, 80% don't pass the screen, and our recruiters are burning out."</span>
-        </div>
-        <div className="pbm-offer__field">
-          <span className="pbm-offer__lab">Outcome you'll deliver</span>
-          <span className="pbm-offer__val">AI-powered candidate qualification — 12h → 30 min per role, 70% pass-rate</span>
-        </div>
-        <div className="pbm-offer__field">
-          <span className="pbm-offer__lab">Price</span>
-          <span className="pbm-offer__val pbm-offer__val--price">$2,500/mo · fixed retainer · no setup fee</span>
+        <div className="pbm2-kv">
+          <span className="pbm2-kv__k">Quantified outcome</span>
+          <span className="pbm2-kv__v">
+            Cut candidate qualification from 12h to 30 min per role at 70%
+            pass-rate
+          </span>
         </div>
       </div>
     </div>
   );
 }
 
-/* =============================================================
-   STEP 2 · "Build a list of 500 right-fit buyers"
-   ICP filter builder — left filters, right "500 matching" + sample rows
-   ============================================================= */
 export function ICPBuilderMock() {
-  return (
-    <div className="pbm-card pbm-icp">
-      <div className="pbm-card__bar">
-        <div className="pbm-card__bar-l">
-          <div className="pbm-card__icon">a<span style={{ opacity: 0.7 }}>.</span></div>
-          <div className="pbm-card__name">List builder · ICP match</div>
-        </div>
-        <span className="pbm-chip pbm-chip--live">512 matching</span>
-      </div>
-      <div className="pbm-icp__layout">
-        <div className="pbm-icp__filters">
-          <div className="pbm-icp__filter-lab">Industry</div>
-          <span className="pbm-icp__pill">Staffing & Recruiting</span>
-          <div className="pbm-icp__filter-lab">Company size</div>
-          <span className="pbm-icp__pill">50–500 employees</span>
-          <div className="pbm-icp__filter-lab">Role</div>
-          <span className="pbm-icp__pill">VP Talent</span>
-          <span className="pbm-icp__pill">Director of Recruiting</span>
-          <div className="pbm-icp__filter-lab">Signals (last 30d)</div>
-          <span className="pbm-icp__pill pbm-icp__pill--signal">Posted SDR/recruiter role</span>
-          <span className="pbm-icp__pill pbm-icp__pill--signal">Hiring spike</span>
-        </div>
-        <div className="pbm-icp__results">
-          <div className="pbm-icp__count"><em>512</em> right-fit buyers</div>
-          <div className="pbm-icp__sample">
-            <div className="pbm-icp__row">
-              <span className="pbm-co"><span className="pbm-logo pbm-logo--a">B</span><span className="pbm-name">Burnett Search</span></span>
-              <span className="pbm-icp__sig">3 roles posted · 12d ago</span>
-            </div>
-            <div className="pbm-icp__row">
-              <span className="pbm-co"><span className="pbm-logo pbm-logo--b">G</span><span className="pbm-name">Greenway Talent</span></span>
-              <span className="pbm-icp__sig">Hiring spike · +14 in 30d</span>
-            </div>
-            <div className="pbm-icp__row">
-              <span className="pbm-co"><span className="pbm-logo pbm-logo--c">M</span><span className="pbm-name">Meridian Recruiters</span></span>
-              <span className="pbm-icp__sig">VP Talent posted role</span>
-            </div>
-            <div className="pbm-icp__row">
-              <span className="pbm-co"><span className="pbm-logo pbm-logo--d">P</span><span className="pbm-name">Patterson Group</span></span>
-              <span className="pbm-icp__sig">5 open recruiter reqs</span>
-            </div>
-          </div>
-          <button className="pbm-icp__cta">Export 512 · enrich + sequence</button>
-        </div>
-      </div>
-    </div>
-  );
+  return <SavedFilterMock />;
 }
 
-/* =============================================================
-   STEP 3 · "Send 50 personalized messages a day"
-   Composer — a single draft message with personalization marks + voice match
-   ============================================================= */
 export function ComposerMock() {
   return (
-    <div className="pbm-card pbm-composer">
-      <div className="pbm-card__bar">
-        <div className="pbm-card__bar-l">
-          <span className="pbm-comp__badge pbm-comp__badge--li">in</span>
-          <div className="pbm-card__name">DM to <b>Mara at Meridian Recruiters</b></div>
-        </div>
-        <span className="pbm-chip pbm-chip--live">Voice match · 92%</span>
-      </div>
-      <div className="pbm-comp__draft">
-        Mara — saw you posted <mark className="pbm-comp__mark">3 senior recruiter roles in the last 30 days</mark>.
-        We help staffing agencies cut candidate qualification from 12 hours to 30 minutes per role with an AI screening layer. <mark className="pbm-comp__mark">Burnett Search</mark> shipped it in 2 weeks, hit 70% pass-rate.
-        <br /><br />
-        Worth a 15-min call to compare notes?
-        <span className="pbm-comp__sig">— signed as you · approved by autopilot</span>
-      </div>
-      <div className="pbm-comp__foot">
-        <div className="pbm-comp__match">
-          <span>Personalized from</span>
-          <span className="pbm-comp__src">job posts (3)</span>
-          <span className="pbm-comp__src">recent customer</span>
-        </div>
-        <div className="pbm-comp__btns">
-          <button>Edit</button>
-          <button>Hold</button>
-          <button className="pbm-comp__btn-primary">Send →</button>
-        </div>
+    <div className="pbm2-frame">
+      <WindowHeader
+        path="Writer Agent / Signal-Personalized Draft"
+        badge="Voice match · 94%"
+        tone="coral"
+      />
+      <div className="pbm2-draft">
+        <p>
+          Hi Mara, noticed Meridian opened{" "}
+          <mark>3 senior recruiter reqs in the last 30 days</mark>. Put together
+          a custom 9,800-word Notion teardown on cutting candidate screening
+          from 12h to 30m per role. Want me to send the link over?
+        </p>
       </div>
     </div>
   );
 }
 
-/* =============================================================
-   STEP 4 · "Hold demo calls"
-   Calendar — week view with booked slots
-   ============================================================= */
 export function CalendarMock() {
-  return (
-    <div className="pbm-card pbm-cal">
-      <div className="pbm-card__bar">
-        <div className="pbm-card__bar-l">
-          <div className="pbm-card__icon">a<span style={{ opacity: 0.7 }}>.</span></div>
-          <div className="pbm-card__name">Calendar · this week</div>
-        </div>
-        <span className="pbm-chip pbm-chip--live">7 demo calls booked</span>
-      </div>
-      <div className="pbm-cal__grid">
-        <div className="pbm-cal__col">
-          <div className="pbm-cal__day">Mon</div>
-          <div className="pbm-cal__slot pbm-cal__slot--booked"><b>10:00</b> Burnett · demo</div>
-          <div className="pbm-cal__slot" />
-          <div className="pbm-cal__slot pbm-cal__slot--booked"><b>14:00</b> Greenway · demo</div>
-        </div>
-        <div className="pbm-cal__col">
-          <div className="pbm-cal__day">Tue</div>
-          <div className="pbm-cal__slot" />
-          <div className="pbm-cal__slot pbm-cal__slot--booked"><b>11:30</b> Meridian · demo</div>
-          <div className="pbm-cal__slot" />
-        </div>
-        <div className="pbm-cal__col">
-          <div className="pbm-cal__day">Wed</div>
-          <div className="pbm-cal__slot pbm-cal__slot--booked"><b>09:30</b> Patterson · demo</div>
-          <div className="pbm-cal__slot" />
-          <div className="pbm-cal__slot pbm-cal__slot--booked"><b>15:00</b> Atlas · close</div>
-        </div>
-        <div className="pbm-cal__col">
-          <div className="pbm-cal__day">Thu</div>
-          <div className="pbm-cal__slot" />
-          <div className="pbm-cal__slot pbm-cal__slot--booked"><b>13:00</b> Halton · demo</div>
-          <div className="pbm-cal__slot pbm-cal__slot--booked"><b>16:00</b> Strand · demo</div>
-        </div>
-        <div className="pbm-cal__col">
-          <div className="pbm-cal__day">Fri</div>
-          <div className="pbm-cal__slot" />
-          <div className="pbm-cal__slot" />
-          <div className="pbm-cal__slot pbm-cal__slot--queue">3 pending</div>
-        </div>
-      </div>
-      <div className="pbm-card__foot">
-        <span><b>7</b> demos this week · <b>3</b> pending replies</span>
-        <span>via ACA Replier</span>
-      </div>
-    </div>
-  );
+  return <UniboxMock />;
 }
 
-/* =============================================================
-   STEP 5 · "Land first 4 clients"
-   MRR ticker — shows ramp from $0 → $10k MRR
-   ============================================================= */
 export function MRRTickerMock() {
   return (
-    <div className="pbm-card pbm-mrr">
-      <div className="pbm-card__bar">
-        <div className="pbm-card__bar-l">
-          <div className="pbm-card__icon">a<span style={{ opacity: 0.7 }}>.</span></div>
-          <div className="pbm-card__name">MRR · last 60 days</div>
+    <div className="pbm2-frame">
+      <WindowHeader
+        path="Pipeline Telemetry / 60-Day Sprint"
+        badge="+$10,000 / mo recurring"
+        tone="emerald"
+      />
+      <div className="pbm2-simple-list">
+        <div className="pbm2-kv">
+          <span className="pbm2-kv__k">Booked discovery calls</span>
+          <span className="pbm2-kv__v">
+            28 qualified calls · $24 avg cost/call
+          </span>
         </div>
-        <span className="pbm-chip pbm-chip--live">+ $10,000 / month</span>
-      </div>
-      <div className="pbm-mrr__hero">
-        <div className="pbm-mrr__num"><em>$10,000</em></div>
-        <div className="pbm-mrr__lab">recurring · 4 retainers · day 47</div>
-      </div>
-      <div className="pbm-mrr__list">
-        <div className="pbm-mrr__row">
-          <span className="pbm-co"><span className="pbm-logo pbm-logo--a">B</span><span className="pbm-name">Burnett Search</span></span>
-          <span className="pbm-mrr__amt">$2,500 / mo</span>
-          <span className="pbm-stage pbm-stage--booked">Day 14 · paid</span>
-        </div>
-        <div className="pbm-mrr__row">
-          <span className="pbm-co"><span className="pbm-logo pbm-logo--b">G</span><span className="pbm-name">Greenway Talent</span></span>
-          <span className="pbm-mrr__amt">$2,500 / mo</span>
-          <span className="pbm-stage pbm-stage--booked">Day 22 · paid</span>
-        </div>
-        <div className="pbm-mrr__row">
-          <span className="pbm-co"><span className="pbm-logo pbm-logo--c">M</span><span className="pbm-name">Meridian Recruiters</span></span>
-          <span className="pbm-mrr__amt">$2,500 / mo</span>
-          <span className="pbm-stage pbm-stage--booked">Day 38 · paid</span>
-        </div>
-        <div className="pbm-mrr__row">
-          <span className="pbm-co"><span className="pbm-logo pbm-logo--d">P</span><span className="pbm-name">Patterson Group</span></span>
-          <span className="pbm-mrr__amt">$2,500 / mo</span>
-          <span className="pbm-stage pbm-stage--booked">Day 47 · paid</span>
+        <div className="pbm2-kv">
+          <span className="pbm2-kv__k">Closed retainers</span>
+          <span className="pbm2-kv__v">
+            4 clients × $2,500/mo = $10,000 MRR by Day 47
+          </span>
         </div>
       </div>
     </div>
   );
 }
 
-/* =============================================================
-   STEP 6 / DARK CTA · Personalized Notion playbook
-   ============================================================= */
 export function NotionPlaybookMock() {
   return (
-    <div className="pbm-notion">
-      <div className="pbm-notion__bar">
-        <div className="pbm-notion__icon">N</div>
-        <span className="pbm-notion__name">Your personalized playbook · AI agency · $10k MRR</span>
-      </div>
-      <div className="pbm-notion__body">
-        <div className="pbm-notion__title"><em>From zero to $10k MRR</em> — your 60-day plan.</div>
-        <div className="pbm-notion__meta">For: AI agency · Solo · No existing pipeline</div>
-        <div className="pbm-notion__h">Day 1–3 · Pick one painful problem</div>
-        <div className="pbm-notion__line"><span className="pbm-notion__check pbm-notion__check--done" /> Industry: <b>Staffing agencies (US, 50-500)</b></div>
-        <div className="pbm-notion__line"><span className="pbm-notion__check pbm-notion__check--done" /> Outcome: <b>AI candidate qualification</b></div>
-        <div className="pbm-notion__line"><span className="pbm-notion__check" /> Buyer title: <b>VP of Talent / Director of Recruiting</b></div>
-        <div className="pbm-notion__h">Day 4–7 · Build the 500-name list</div>
-        <div className="pbm-notion__line"><span className="pbm-notion__check" /> Open ICP filter in ACA</div>
-        <div className="pbm-notion__line"><span className="pbm-notion__check" /> Layer signals: hiring + tech stack</div>
-      </div>
-    </div>
-  );
-}
-
-/* =============================================================
-   Industry-AGNOSTIC mocks for the master playbook.
-   These never reference a specific niche; placeholder language only.
-   ============================================================= */
-
-/* Saved Filter / ICP Builder — for chapter 3 */
-export function SavedFilterMock() {
-  return (
-    <div className="pbm-card pbm-icp">
-      <div className="pbm-card__bar">
-        <div className="pbm-card__bar-l">
-          <div className="pbm-card__icon">a<span style={{ opacity: 0.7 }}>.</span></div>
-          <div className="pbm-card__name">Leads → Saved Filters → New filter</div>
+    <div className="pbm2-frame">
+      <WindowHeader
+        path="notion.so / aca-playbooks / custom-plan"
+        badge="10,400 words · Custom"
+        tone="emerald"
+      />
+      <div className="pbm2-simple-list">
+        <div className="pbm2-kv">
+          <span className="pbm2-kv__k">01 · ICP &amp; live signals</span>
+          <span className="pbm2-kv__v">
+            Saved filter wired to 123M B2B pool + top 3 buying triggers
+          </span>
         </div>
-        <span className="pbm-chip pbm-chip--live">487 matching · live signal</span>
-      </div>
-      <div className="pbm-icp__layout">
-        <div className="pbm-icp__filters">
-          <div className="pbm-icp__filter-lab">Industry</div>
-          <span className="pbm-icp__pill">[Your industry]</span>
-          <div className="pbm-icp__filter-lab">Company size</div>
-          <span className="pbm-icp__pill">50–500 employees</span>
-          <div className="pbm-icp__filter-lab">Role</div>
-          <span className="pbm-icp__pill">[Your buyer title]</span>
-          <div className="pbm-icp__filter-lab">Buyer signals (last 60d)</div>
-          <span className="pbm-icp__pill pbm-icp__pill--signal">New role (90d or less)</span>
-          <span className="pbm-icp__pill pbm-icp__pill--signal">Hiring for the role you replace</span>
-          <span className="pbm-icp__pill pbm-icp__pill--signal">Posted on your problem</span>
+        <div className="pbm2-kv">
+          <span className="pbm2-kv__k">02 · 6-touch lead-magnet sequence</span>
+          <span className="pbm2-kv__v">
+            10-day LinkedIn + M365 cadence written in your brand voice
+          </span>
         </div>
-        <div className="pbm-icp__results">
-          <div className="pbm-icp__count"><em>487</em> right-fit prospects</div>
-          <div className="pbm-icp__sample">
-            <div className="pbm-icp__row">
-              <span className="pbm-co"><span className="pbm-logo pbm-logo--a">L</span><span className="pbm-name">Lena Kapoor · VP RevOps</span></span>
-              <span className="pbm-icp__sig">Started role 41 days ago</span>
-            </div>
-            <div className="pbm-icp__row">
-              <span className="pbm-co"><span className="pbm-logo pbm-logo--b">D</span><span className="pbm-name">David Wu · Founder</span></span>
-              <span className="pbm-icp__sig">Hiring 3 SDRs · 12d ago</span>
-            </div>
-            <div className="pbm-icp__row">
-              <span className="pbm-co"><span className="pbm-logo pbm-logo--c">M</span><span className="pbm-name">Mara Singh · Head of GTM</span></span>
-              <span className="pbm-icp__sig">Posted on your problem · 4d</span>
-            </div>
-            <div className="pbm-icp__row">
-              <span className="pbm-co"><span className="pbm-logo pbm-logo--d">H</span><span className="pbm-name">Hugo Marin · CEO</span></span>
-              <span className="pbm-icp__sig">Recent funding · Series A</span>
-            </div>
-          </div>
-          <button className="pbm-icp__cta">Save filter · Researcher takes over →</button>
+        <div className="pbm2-kv">
+          <span className="pbm2-kv__k">03 · Day 1–30 sprint checklist</span>
+          <span className="pbm2-kv__v">
+            Daily 30–45 min operator runbook to 50–100 calls/mo
+          </span>
         </div>
-      </div>
-    </div>
-  );
-}
-
-/* Visual Campaign Builder · 6-touch lead-magnet sequence (10 days) — for chapter 7 */
-export function CampaignBuilderMock() {
-  const nodes = [
-    { day: "Day 0", channel: "LinkedIn", action: "Connection request", note: "tease the playbook" },
-    { day: "Day 1", channel: "LinkedIn", action: "Lead-magnet DM", note: "offer the doc, no call" },
-    { day: "Day 3", channel: "Email", action: "Same offer, new angle", note: "if no LinkedIn reply" },
-    { day: "Day 5", channel: "LinkedIn", action: "Soft reminder DM", note: "new specific reason" },
-    { day: "Day 7", channel: "Email", action: "One-section email", note: "narrower hook" },
-    { day: "Day 10", channel: "Email", action: "Break-up email", note: "doc still available" },
-  ];
-  return (
-    <div className="pbm-card pbm-camp">
-      <div className="pbm-card__bar">
-        <div className="pbm-card__bar-l">
-          <div className="pbm-card__icon">a<span style={{ opacity: 0.7 }}>.</span></div>
-          <div className="pbm-card__name">Campaigns → New Campaign → Visual Builder</div>
-        </div>
-        <span className="pbm-chip pbm-chip--live">Auto-rotation · Restriction-safe</span>
-      </div>
-      <div className="pbm-camp__flow">
-        {nodes.map((n, i) => (
-          <div className="pbm-camp__step" key={i}>
-            <div className="pbm-camp__node" data-channel={n.channel.toLowerCase()}>
-              <div className="pbm-camp__day">{n.day}</div>
-              <div className="pbm-camp__chan">
-                <span className={`pbm-camp__chan-badge pbm-camp__chan-badge--${n.channel.toLowerCase()}`}>
-                  {n.channel === "LinkedIn" ? "in" : "@"}
-                </span>
-                {n.channel}
-              </div>
-              <div className="pbm-camp__action">{n.action}</div>
-              <div className="pbm-camp__note">{n.note}</div>
-            </div>
-            {i < nodes.length - 1 && <div className="pbm-camp__connector" aria-hidden="true" />}
-          </div>
-        ))}
-      </div>
-      <div className="pbm-card__foot">
-        <span><b>Writer</b> drafts · <b>Sender</b> delivers · <b>Generator</b> fires on yes</span>
-        <span>Voice match · 92%</span>
-      </div>
-    </div>
-  );
-}
-
-/* Unibox + 5 AI Agents — for chapter 7 */
-export function UniboxMock() {
-  const replies = [
-    { from: "Lena Kapoor", co: "VP RevOps · Hartwood", body: "Send me more info, interested but timing is tight Q2.", status: "AI handled", sub: "value summary + 30d retouch sent", tone: "ai" },
-    { from: "David Wu", co: "Founder · Wendover", body: "Yes, send a slot. Tuesday afternoons work best.", status: "Booked-meeting auto-flag", sub: "Tuesday 2:00pm · dossier attached", tone: "booked" },
-    { from: "Mara Singh", co: "Head of GTM · Plenum", body: "Got budget approved last week, but procurement wants a security review first. Possible?", status: "Escalated to you", sub: "12-min wait · multi-stakeholder", tone: "esc" },
-    { from: "Hugo Marin", co: "CEO · Ardent Labs", body: "Wrong person, talk to our COO Sarah, copying her.", status: "AI handled", sub: "warm intro requested · parked", tone: "ai" },
-  ];
-  return (
-    <div className="pbm-card pbm-unibox">
-      <div className="pbm-card__bar">
-        <div className="pbm-card__bar-l">
-          <div className="pbm-card__icon">a<span style={{ opacity: 0.7 }}>.</span></div>
-          <div className="pbm-card__name">Unibox · AI Replier handles 80%</div>
-        </div>
-        <span className="pbm-chip pbm-chip--live">12 escalated · 47 resolved · today</span>
-      </div>
-      <div className="pbm-unibox__list">
-        {replies.map((r, i) => (
-          <div className={`pbm-unibox__row pbm-unibox__row--${r.tone}`} key={i}>
-            <div className="pbm-unibox__head">
-              <div className="pbm-unibox__from">
-                <span className="pbm-unibox__name">{r.from}</span>
-                <span className="pbm-unibox__co">{r.co}</span>
-              </div>
-              <span className={`pbm-unibox__status pbm-unibox__status--${r.tone}`}>{r.status}</span>
-            </div>
-            <div className="pbm-unibox__body">"{r.body}"</div>
-            <div className="pbm-unibox__sub">{r.sub}</div>
-          </div>
-        ))}
-      </div>
-      <div className="pbm-card__foot">
-        <span>Researcher · Writer · Sender · Generator · Replier · Scheduler</span>
-        <span>6 agents · one queue</span>
       </div>
     </div>
   );

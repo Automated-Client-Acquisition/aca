@@ -228,10 +228,11 @@ function ShotListViewer({ shots, rawShots, screenshots }: { shots: ShotListItem[
                   {canPreview && (
                     <button
                       type="button"
+                      aria-label={isPreviewing ? "Pause shot preview" : "Play shot preview"}
                       className={cn(
                         'h-6 w-6 rounded-full flex items-center justify-center transition-colors',
                         isPreviewing
-                          ? 'bg-cta text-black'
+                          ? 'bg-foreground text-background'
                           : 'hover:bg-muted text-muted-foreground hover:text-foreground',
                       )}
                       onClick={(e) => {

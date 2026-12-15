@@ -225,7 +225,7 @@ export function CarouselSlideGrid({
   }
 
   return (
-    <div className="space-y-4">
+    <div className="flex flex-col gap-4">
       {/* Progress Header */}
       <div className="flex items-center justify-between p-4 bg-muted/50 rounded-lg">
         <div className="flex items-center gap-3">
@@ -587,59 +587,58 @@ export function CarouselSlideGrid({
       {/* Lightbox */}
       {lightboxSlide && lightboxIndex !== null && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm"
+          className="fixed inset-x-0 top-0 z-50 grid h-dvh grid-rows-[auto_minmax(0,1fr)_auto] gap-3 bg-black/80 p-4 backdrop-blur-sm"
           onClick={() => setLightboxIndex(null)}
         >
-          {/* Close hint */}
-          <button
-            className="absolute top-4 right-4 z-50 text-white/70 hover:text-white transition-colors"
-            onClick={() => setLightboxIndex(null)}
-          >
-            <X className="h-8 w-8" />
-          </button>
-
-          {/* Counter */}
-          <div className="absolute top-4 left-1/2 -translate-x-1/2 text-white/70 text-sm font-medium">
+          <div className="relative flex h-8 items-center justify-center text-sm font-medium text-white/70">
             {lightboxIndex + 1} / {slidesWithImages.length}
+            <button
+              type="button"
+              aria-label="Close preview"
+              className="absolute right-0 top-0 transition-colors hover:text-white"
+              onClick={() => setLightboxIndex(null)}
+            >
+              <X className="h-8 w-8" />
+            </button>
           </div>
 
-          {/* Prev */}
-          {lightboxIndex > 0 && (
-            <button
-              className="absolute left-4 top-1/2 -translate-y-1/2 z-50 p-2 rounded-full bg-white/10 hover:bg-white/20 transition-colors text-white"
-              onClick={(e) => { e.stopPropagation(); handleLightboxPrev(); }}
-            >
-              <ChevronLeft className="h-8 w-8" />
-            </button>
-          )}
-
-          {/* Next */}
-          {lightboxIndex < slidesWithImages.length - 1 && (
-            <button
-              className="absolute right-4 top-1/2 -translate-y-1/2 z-50 p-2 rounded-full bg-white/10 hover:bg-white/20 transition-colors text-white"
-              onClick={(e) => { e.stopPropagation(); handleLightboxNext(); }}
-            >
-              <ChevronRight className="h-8 w-8" />
-            </button>
-          )}
-
-          {/* Image */}
-          <img
-            src={lightboxSlide.image_url!}
-            alt={`Slide ${lightboxSlide.slide_number}`}
-            className="max-w-[90vw] max-h-[90vh] object-contain rounded-lg shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          />
-
-          {/* Slide info */}
-          <div
-            className="absolute bottom-4 left-1/2 -translate-x-1/2 text-white/80 text-center max-w-lg"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {lightboxSlide.headline && (
-              <p className="text-sm font-semibold">{lightboxSlide.headline}</p>
+          <div className="relative flex min-h-0 items-center justify-center">
+            {lightboxIndex > 0 && (
+              <button
+                type="button"
+                aria-label="Previous slide"
+                className="absolute left-0 top-1/2 z-10 -translate-y-1/2 rounded-full bg-black/50 p-2 text-white transition-colors hover:bg-black/70"
+                onClick={(e) => { e.stopPropagation(); handleLightboxPrev(); }}
+              >
+                <ChevronLeft className="h-6 w-6 sm:h-8 sm:w-8" />
+              </button>
             )}
+            {lightboxIndex < slidesWithImages.length - 1 && (
+              <button
+                type="button"
+                aria-label="Next slide"
+                className="absolute right-0 top-1/2 z-10 -translate-y-1/2 rounded-full bg-black/50 p-2 text-white transition-colors hover:bg-black/70"
+                onClick={(e) => { e.stopPropagation(); handleLightboxNext(); }}
+              >
+                <ChevronRight className="h-6 w-6 sm:h-8 sm:w-8" />
+              </button>
+            )}
+            <img
+              src={lightboxSlide.image_url!}
+              alt={`Slide ${lightboxSlide.slide_number}`}
+              className="max-h-full max-w-full rounded-lg object-contain shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            />
           </div>
+
+          {lightboxSlide.headline && (
+            <p
+              className="mx-auto max-h-[25dvh] max-w-lg overflow-y-auto break-words text-center text-sm font-semibold text-white/80"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {lightboxSlide.headline}
+            </p>
+          )}
         </div>
       )}
 

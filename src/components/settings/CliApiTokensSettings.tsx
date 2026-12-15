@@ -10,6 +10,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/EmptyState";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -105,27 +106,21 @@ export function CliApiTokensSettings() {
                 Each token is bound to your account and current organization.
               </CardDescription>
             </div>
-            <Button variant="cta" onClick={() => setShowCreate(true)}>
+            {!!visibleTokens.length && <Button variant="outline" onClick={() => setShowCreate(true)}>
               <Plus className="h-4 w-4 mr-2" />
               Generate token
-            </Button>
+            </Button>}
           </div>
         </CardHeader>
         <CardContent>
           {isLoading ? (
             <div className="text-center py-8 text-muted-foreground">Loading tokens…</div>
           ) : visibleTokens.length === 0 ? (
-            <div className="text-center py-12 border border-dashed rounded-lg">
-              <Terminal className="h-10 w-10 mx-auto text-muted-foreground/40 mb-3" />
-              <p className="text-sm text-muted-foreground mb-1">No CLI tokens yet</p>
-              <p className="text-xs text-muted-foreground mb-4">
-                Generate one to authenticate <code>aca login</code> from your terminal.
-              </p>
-              <Button variant="outline" size="sm" onClick={() => setShowCreate(true)}>
-                <Plus className="h-4 w-4 mr-2" />
-                Generate your first token
-              </Button>
-            </div>
+            <EmptyState size="compact" concept="skills"
+              title={revokedCount ? "Generate a new CLI token" : "Create your first CLI token"}
+              description={<>Generate a token to sign in with <code>aca login</code> from your terminal.</>}
+              actions={<Button variant="outline" onClick={() => setShowCreate(true)}>Generate token</Button>}
+            />
           ) : (
             <div className="space-y-2">
               {visibleTokens.map((token) => (

@@ -1,9 +1,10 @@
+import { useMemo } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
-import type { ConnectedAccount } from "@/hooks/useConnectedAccounts";
-import { MIN_GAP_MINUTES, type StalledAutopilot, attachStats, groupRows, normPlatform, ruleFor, supportsStory, validatePost, type Media, type PostFormat, type RowStats, type SchedulerPost, type SchedulerRow } from "@/lib/scheduler";
+import { useConnectedAccounts, type ConnectedAccount } from "@/hooks/useConnectedAccounts";
+import { MIN_GAP_MINUTES, type StalledAutopilot, attachStats, groupRows, normPlatform, ruleFor, supportsStory, validatePost, withoutGhlTwins, type Media, type PostFormat, type RowStats, type SchedulerPost, type SchedulerRow } from "@/lib/scheduler";
 
 // publish_queue's generated types predate the Scheduler columns (source,
 // post_group_id, agent_rationale, publish_content).
@@ -86,6 +87,10 @@ function invalidateScheduler(queryClient: ReturnType<typeof useQueryClient>) {
 // ============================================================================
 
 /** Every queue row in a window, grouped into posts (one post → several accounts). */
+
+/** The reason process-autopilots sets when it skips a slot nobody filled in time. */
+const MISSED_SLOT_ERROR = "Nobody filled this slot before its time";
+
 export function useSchedulerPosts(from: Date, to: Date) {
   const { currentOrganization } = useAuth();
   return useQuery({
@@ -101,7 +106,9 @@ export function useSchedulerPosts(from: Date, to: Date) {
           .order("id", { ascending: true })
           .range(a, b),
       );
-      const posts = groupRows(rows);
+      // A slot skipped on purpose (dead account, paused plan) will never post, so it
+      // doesn't belong on the calendar. Only a slot nobody filled in time stays, in red.
+      const posts = groupRows(rows.filter((r) => r.status !== "skipped" || r.last_error === MISSED_SLOT_ERROR));
       const published = rows.filter((r) => r.status === "published" && r.account_id.startsWith("zernio:")).map((r) => r.id);
       return attachStats(posts, await fetchRowStats(published));
     },
@@ -175,17 +182,25 @@ export function useSchedulerAttention() {
     queryKey: ["scheduler-attention", currentOrganization?.id],
     queryFn: async () => {
       const since = new Date(Date.now() - 14 * 86400_000).toISOString();
-      const [failed, drafts] = await Promise.all([
+      const weekAgo = new Date(Date.now() - 7 * 86400_000).toISOString();
+      const [failed, drafts, skipped] = await Promise.all([
         queue().select(ROW_SELECT).eq("organization_id", currentOrganization!.id).eq("status", "failed")
           .gte("scheduled_for", since).order("scheduled_for", { ascending: false }).limit(200),
         queue().select(ROW_SELECT).eq("organization_id", currentOrganization!.id).eq("status", "draft")
           .order("scheduled_for", { ascending: true }).limit(300),
+        // Slots nobody filled before their time (process-autopilots' reaper sets this exact
+        // last_error). Slots skipped on purpose (an agent or person) carry their own reason.
+        queue().select(ROW_SELECT).eq("organization_id", currentOrganization!.id).eq("status", "skipped")
+          .eq("last_error", MISSED_SLOT_ERROR)
+          .gte("scheduled_for", weekAgo).order("scheduled_for", { ascending: false }).limit(200),
       ]);
       if (failed.error) throw failed.error;
       if (drafts.error) throw drafts.error;
+      if (skipped.error) throw skipped.error;
       return {
         failed: groupRows((failed.data ?? []).map(toRow)),
         drafts: groupRows((drafts.data ?? []).map(toRow)),
+        skipped: groupRows((skipped.data ?? []).map(toRow)),
       };
     },
     enabled: !!currentOrganization,
@@ -272,6 +287,21 @@ export function useNativeDestinations() {
     staleTime: 10 * 60_000,
     retry: false,
   });
+}
+
+/**
+ * Every account the org can publish to, for the Scheduler and autopilots alike: native LinkedIn
+ * and Zernio accounts first, then GHL, WordPress and X. `offered` leaves out a GHL copy of an
+ * account also connected through Zernio or natively (picking both posts twice); `all` keeps it,
+ * so a post or autopilot still on the copy shows it by name. `replacedBy` maps a hidden copy to
+ * the account that takes its place.
+ */
+export function usePublishingAccounts() {
+  const connected = useConnectedAccounts();
+  const { data: native = [], isLoading: nativeLoading } = useNativeDestinations();
+  const all = useMemo(() => [...native, ...connected.accounts], [native, connected.accounts]);
+  const { offered, replacedBy } = useMemo(() => withoutGhlTwins(all), [all]);
+  return { all, offered, replacedBy, isLoading: connected.isLoading || nativeLoading };
 }
 
 // ============================================================================
@@ -567,35 +597,6 @@ async function invokeAgent<T>(body: Record<string, unknown>): Promise<T> {
   if (error) throw new Error(error.message || "The agent is unavailable");
   if (!data?.success) throw new Error(data?.error || "The agent could not finish");
   return data as T;
-}
-
-export interface PlanRequest {
-  instruction: string;
-  rangeStart: Date;
-  rangeEnd: Date;
-  accounts: Array<{ id: string; platform: string; name: string }>;
-  brandVoiceId?: string;
-  productId?: string;
-}
-
-export function useAgentPlan() {
-  const queryClient = useQueryClient();
-  const { currentOrganization } = useAuth();
-  return useMutation({
-    mutationFn: (req: PlanRequest) =>
-      invokeAgent<{ summary: string; created: number; group_ids: string[] }>({
-        action: "plan",
-        organization_id: currentOrganization!.id,
-        instruction: req.instruction,
-        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-        range_start: req.rangeStart.toISOString(),
-        range_end: req.rangeEnd.toISOString(),
-        accounts: req.accounts,
-        brand_voice_id: req.brandVoiceId,
-        product_id: req.productId,
-      }),
-    onSuccess: () => invalidateScheduler(queryClient),
-  });
 }
 
 export interface AssistRequest {

@@ -51,7 +51,7 @@ export function LeadListRoutingDialog({ listId, listName, isSmart = false, proce
   const hasError = sourceQuery.isError || connectionQuery.isError;
   const connecting = linkSequence.isPending || linkCampaign.isPending;
   const audienceHref = selected
-    ? kind === "email_sequence" ? `/email/sequences/${selected.id}?tab=audience` : `/campaigns/${selected.id}/edit?section=leads`
+    ? kind === "email_sequence" ? `/email/sequences/${selected.id}?tab=audience` : `/campaigns/${selected.id}/edit?section=entry`
     : "";
 
   function connect() {

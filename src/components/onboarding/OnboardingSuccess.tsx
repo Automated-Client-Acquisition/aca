@@ -152,7 +152,7 @@ export function OnboardingSuccess({ onBack }: OnboardingSuccessProps) {
 
               <Card
                 className="p-6 cursor-pointer hover:border-primary transition-all"
-                onClick={() => navigate('/assets?tab=products')}
+                onClick={() => navigate('/strategy/brand-kit?tab=products')}
               >
                 <div className="space-y-3">
                   <div className="p-2 rounded-lg bg-primary/10 w-fit">

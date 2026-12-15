@@ -46,6 +46,7 @@ import { evaluateFollowupRules } from './followup-rules.js';
 import { computeMomentum } from './momentum.js';
 import { processAutopilot } from './autopilot.js';
 import { parseOOOReturnDate } from './ooo-date-parser.js';
+import { capturePhoneFromReply, emitReplyIntentEvent } from './reply-followup.js';
 
 // ============================================================================
 // Config
@@ -77,7 +78,7 @@ const stats = {
   totalErrors: 0,
   totalIdleEvents: 0,
   lastSyncAt: null as string | null,
-  pool: { total: 0, connecting: 0, idle: 0, fetching: 0, reconnecting: 0, dead: 0 },
+  pool: { total: 0, connecting: 0, idle: 0, fetching: 0, reconnecting: 0, dead: 0, polled: 0 },
   graph: { polled: 0, emailsFetched: 0, lastPollAt: null as string | null },
 };
 
@@ -451,6 +452,10 @@ async function main() {
     onAuthFailure: handleAuthFailure,
     onAuthFailureReset: handleAuthRecovery,
     maxConnections: MAX_CONNECTIONS,
+    maxIdlePerHost: parseInt(process.env.IMAP_MAX_IDLE_PER_HOST || '15', 10),
+    // o2switch resets long-lived IMAP sessions from our IP (sapin at 39, granit at 10),
+    // while short polls never fail, so its mailboxes are polled every 2 minutes.
+    pollOnlyHosts: (process.env.IMAP_POLL_ONLY_HOSTS ?? 'o2switch.net').split(','),
   });
   graphPoller = new GraphMailPoller(supabase);
   startMainLoopWatchdog();
@@ -880,6 +885,7 @@ async function handlePushedInboundEmail(rawBody: string): Promise<{ status: numb
     from_email: e.from_email.toLowerCase(),
     from_name: typeof e.from_name === 'string' ? e.from_name : '',
     to_emails: Array.isArray(e.to_emails) ? e.to_emails.filter((t: unknown) => typeof t === 'string') : [],
+    cc_emails: Array.isArray(e.cc_emails) ? e.cc_emails.filter((t: unknown) => typeof t === 'string').map((t: string) => t.toLowerCase()) : [],
     subject: typeof e.subject === 'string' ? e.subject : '',
     text_body: typeof e.text_body === 'string' ? e.text_body : '',
     html_body: typeof e.html_body === 'string' ? e.html_body : '',
@@ -1231,7 +1237,7 @@ async function processInboundEmail(
     const variants = messageIdVariants(email.in_reply_to);
     const { data } = await supabase
       .from('email_send_log')
-      .select('id, mailbox_id, sequence_id, lead_id, organization_id, recipient_email, status')
+      .select('id, mailbox_id, sequence_id, sequence_step, lead_id, organization_id, recipient_email, status')
       .in('email_message_id', variants)
       .eq('organization_id', mailbox.organization_id)
       .limit(1)
@@ -1254,7 +1260,7 @@ async function processInboundEmail(
     if (crmMsg) {
       const { data: sendLog } = await supabase
         .from('email_send_log')
-        .select('id, mailbox_id, sequence_id, lead_id, organization_id, recipient_email, status')
+        .select('id, mailbox_id, sequence_id, sequence_step, lead_id, organization_id, recipient_email, status')
         .eq('recipient_email', email.from_email)
         .eq('organization_id', mailbox.organization_id)
         .eq('mailbox_id', mailbox.id)
@@ -1272,7 +1278,7 @@ async function processInboundEmail(
       const variants = messageIdVariants(ref);
       const { data } = await supabase
         .from('email_send_log')
-        .select('id, mailbox_id, sequence_id, lead_id, organization_id, recipient_email, status')
+        .select('id, mailbox_id, sequence_id, sequence_step, lead_id, organization_id, recipient_email, status')
         .in('email_message_id', variants)
         .eq('organization_id', mailbox.organization_id)
         .limit(1)
@@ -1292,7 +1298,7 @@ async function processInboundEmail(
   if (!matchedSendLog) {
     const { data: fallbackSendLog } = await supabase
       .from('email_send_log')
-      .select('id, mailbox_id, sequence_id, lead_id, organization_id, recipient_email, status')
+      .select('id, mailbox_id, sequence_id, sequence_step, lead_id, organization_id, recipient_email, status')
       .eq('recipient_email', email.from_email)
       .eq('mailbox_id', mailbox.id)
       .eq('organization_id', mailbox.organization_id)
@@ -1415,6 +1421,8 @@ async function processInboundEmail(
       return { matched: true, crmCreated: crmResult.success };
     }
 
+    if (!isAutoReply) await captureReplyPhone(supabase, mailbox, email, crmResult);
+
     if (crmResult.success && crmResult.conversationId) {
       if (isOutOfOffice && oooResumeAt) {
         await supabase.from('crm_conversations').update({
@@ -1477,6 +1485,10 @@ async function processInboundEmail(
     return { matched: false, crmCreated: crmResult.success };
   }
 
+  if (!isAutoReply && !isBounce && (knownContact || knownLead) && !isSystemEmail(email.from_email, email.subject)) {
+    await captureReplyPhone(supabase, mailbox, email, crmResult);
+  }
+
   if (crmResult.success && crmResult.conversationId) {
     if (isOutOfOffice && oooResumeAt) {
       await supabase.from('crm_conversations').update({
@@ -1508,6 +1520,31 @@ async function processInboundEmail(
   }
 
   return { matched: false, crmCreated: crmResult.success };
+}
+
+// ============================================================================
+// Signature phone capture (non-fatal, human replies only)
+// ============================================================================
+
+async function captureReplyPhone(
+  supabase: SupabaseClient,
+  mailbox: { organization_id: string },
+  email: InboundEmailMessage,
+  crmResult: CrmCreateResult,
+): Promise<void> {
+  if (!crmResult.success || !crmResult.contactId || !crmResult.messageId) return;
+  try {
+    await capturePhoneFromReply(supabase, {
+      organizationId: mailbox.organization_id,
+      contactId: crmResult.contactId,
+      messageId: crmResult.messageId,
+      fromEmail: email.from_email,
+      html: email.html_body,
+      text: email.text_body,
+    });
+  } catch (err) {
+    console.error('[SignaturePhone] Capture failed (non-fatal):', err);
+  }
 }
 
 // ============================================================================
@@ -1580,6 +1617,28 @@ async function runClassificationPipeline(
     await supabase.from('crm_conversations')
       .update({ lead_intent: classification.intent })
       .eq('id', crmResult.conversationId);
+
+    // "Positive reply" automation triggers (admitted later by campaign-trigger-worker)
+    if (crmResult.contactId && crmResult.messageId) {
+      try {
+        await emitReplyIntentEvent(supabase, {
+          organizationId: mailbox.organization_id,
+          contactId: crmResult.contactId,
+          messageId: crmResult.messageId,
+          conversationId: crmResult.conversationId,
+          intent: classification.intent,
+          confidence: classification.confidence,
+          text: email.text_body || '',
+          sequenceId: matchedSendLog.sequence_id ?? null,
+          step: typeof matchedSendLog.sequence_step === 'number' ? matchedSendLog.sequence_step + 1 : null,
+          mailboxId: matchedSendLog.mailbox_id ?? mailbox.id,
+          leadId: matchedSendLog.lead_id ?? null,
+          repliedAt: (email.date ?? new Date()).toISOString(),
+        });
+      } catch (err) {
+        console.error('[ReplyTrigger] Emit failed (non-fatal):', err);
+      }
+    }
 
     // Unsubscribe / Do-Not-Contact — mirror email-unsubscribe edge function logic
     if ((classification.intent === 'unsubscribe' || classification.intent === 'do_not_contact') && matchedSendLog.lead_id) {
@@ -2056,6 +2115,8 @@ async function createCrmRecords(
         content_type: email.html_body ? 'html' : 'text',
         email_subject: email.subject,
         email_from: email.from_email,
+        email_to: email.to_emails?.length ? email.to_emails : null,
+        email_cc: email.cc_emails?.length ? email.cc_emails : null,
         external_message_id: email.message_id || null,
         attachments,
         metadata: {

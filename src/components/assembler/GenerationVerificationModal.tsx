@@ -553,7 +553,7 @@ export function GenerationVerificationModal({
       });
 
       onOpenChange(false);
-      navigate('/jobs');
+      navigate('/calendar/runs');
     } catch (error) {
       console.error('Failed to create generation job:', error);
     }

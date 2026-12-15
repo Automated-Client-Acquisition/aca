@@ -47,7 +47,7 @@ const intentConfig: Record<
   },
   neutral: {
     label: "Neutral",
-    className: "bg-gray-50 text-gray-500 dark:bg-gray-800/30 dark:text-gray-500",
+    className: "bg-muted text-muted-foreground",
     icon: Minus,
   },
   unsubscribe: {

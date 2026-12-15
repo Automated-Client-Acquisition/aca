@@ -28,9 +28,14 @@ interface Payload {
   // is a logged-in member of organizationId; we verify membership before
   // creating the Stripe Checkout session.
   organizationId?: string;
-  plan: "monthly" | "yearly";
+  plan?: "monthly" | "yearly";
   successUrl?: string;
   cancelUrl?: string;
+  /** "confirm": the visitor is back from Stripe. Read the session and write
+   *  the trial onto the org right now, so the app opens without waiting on
+   *  the webhook. Idempotent with stripe-webhook (same fields, same values). */
+  action?: "create" | "confirm";
+  sessionId?: string;
 }
 
 function json(body: unknown, status = 200) {
@@ -48,7 +53,8 @@ Deno.serve(async (req) => {
 
   try {
     const body: Payload = await req.json();
-    if (body.plan !== "monthly" && body.plan !== "yearly") {
+    const action = body.action || "create";
+    if (action === "create" && body.plan !== "monthly" && body.plan !== "yearly") {
       return json({ error: "plan must be 'monthly' or 'yearly'" }, 400);
     }
 
@@ -108,10 +114,41 @@ Deno.serve(async (req) => {
 
     const { data: org } = await supabase
       .from("organizations")
-      .select("id, name, stripe_customer_id, attribution")
+      .select("id, name, stripe_customer_id, stripe_subscription_id, subscription_status, attribution")
       .eq("id", organizationId)
       .maybeSingle();
     if (!org) return json({ error: "Organization not found" }, 404);
+
+    if (action === "confirm") {
+      if (!body.sessionId) return json({ error: "sessionId required" }, 400);
+      const session = await stripe.checkout.sessions.retrieve(body.sessionId, { expand: ["subscription"] });
+      // The session must belong to the org this caller proved it owns.
+      if (session.metadata?.organization_id !== org.id) return json({ error: "Session does not match workspace" }, 403);
+      if (session.status !== "complete" || !session.subscription) {
+        return json({ confirmed: false, status: session.status });
+      }
+      const sub = session.subscription as Stripe.Subscription;
+      const update: Record<string, unknown> = {
+        stripe_customer_id: session.customer as string,
+        stripe_subscription_id: sub.id,
+        subscription_status: sub.status,
+        trial_ends_at: sub.trial_end ? new Date(sub.trial_end * 1000).toISOString() : null,
+      };
+      const { error: updErr } = await supabase.from("organizations").update(update).eq("id", org.id);
+      if (updErr) {
+        console.error("[create-trial-checkout] confirm update failed:", updErr);
+        return json({ error: "Could not activate the trial yet - try again in a moment" }, 500);
+      }
+      return json({ confirmed: true, status: sub.status, trialEndsAt: update.trial_ends_at });
+    }
+
+    // Already has access (Skool member, comped, or an existing subscription):
+    // never open a second checkout that would bill them.
+    // ('trialing' without a Stripe sub is the old no-card trial: those orgs
+    // still need this checkout to add a card, so they are not blocked here.)
+    if (org.stripe_subscription_id || org.subscription_status === "active") {
+      return json({ alreadyActive: true });
+    }
 
     // Everyone gets 3 days. The difference for traffic we paid for is that
     // they must put a card down to start it, at the point where the wizard has

@@ -1,4 +1,5 @@
 import { useParams, useNavigate, useSearchParams, Link } from "react-router-dom";
+import { APP_HOME } from "@/components/hub/hubs";
 import { useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -58,7 +59,7 @@ export default function ClientDetail() {
     } else {
       // Clear all React Query caches to ensure fresh data for the new organization
       await queryClient.invalidateQueries();
-      navigate("/jobs");
+      navigate(APP_HOME);
     }
   };
 

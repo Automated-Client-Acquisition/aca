@@ -16,6 +16,7 @@ import { resolveApiKey } from '../resolve-api-key.ts';
 import { isUnipileApiError } from './errors.ts';
 import { accountPath, UNIPILE_V2_BASE_URL, UnipileV2Client } from './v2-client.ts';
 import { getPlatformUnipileV2ApiKey } from './index.ts';
+import { persistSenderAvatar } from '../sender-avatar.ts';
 
 /** unipile_accounts.provider -> v2 provider. Messenger and X are not on Unipile v2. */
 export const V2_PROVIDER_BY_ACA: Record<string, string> = {
@@ -76,7 +77,34 @@ interface V2Me {
   display_name?: string;
   profile_url?: string;
   public_picture_url?: string;
+  profile_picture_url?: string;
   specifics?: Record<string, unknown>;
+}
+
+/**
+ * The account's own profile: `users/me`, then `users/<identifier>` for each fallback (own id,
+ * username) when `me` is unavailable (v2 Instagram can answer "User me not found").
+ */
+export async function fetchV2OwnProfile(
+  client: UnipileV2Client,
+  accountId: string,
+  ...fallbackIdentifiers: Array<string | null | undefined>
+): Promise<V2Me> {
+  let lastError: unknown;
+  for (const identifier of ['me', ...fallbackIdentifiers]) {
+    if (!identifier) continue;
+    try {
+      return await client.get<V2Me>(accountPath(accountId, `/users/${encodeURIComponent(identifier)}`), { noCache: true });
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError;
+}
+
+/** The profile photo on a v2 user. */
+export function v2PictureUrl(me: V2Me | null | undefined): string | null {
+  return me?.public_picture_url || me?.profile_picture_url || null;
 }
 
 export interface OrgV2Key {
@@ -210,7 +238,7 @@ export async function saveV2Account(
   let me: V2Me = {};
   if (SOCIAL_PROVIDERS.has(v2Provider)) {
     try {
-      me = await client.get<V2Me>(accountPath(acc.id, '/users/me'), { noCache: true });
+      me = await fetchV2OwnProfile(client, acc.id, acc.user_id, acc.name);
     } catch (error) {
       console.warn(`[Unipile v2] Could not read own profile for ${acc.id}:`, isUnipileApiError(error) ? error.message : error);
     }
@@ -218,10 +246,14 @@ export async function saveV2Account(
 
   const { data: existing } = await supabase
     .from('unipile_accounts')
-    .select('metadata')
+    .select('metadata, avatar_url')
     .eq('organization_id', organizationId)
     .eq('unipile_account_id', acc.id)
     .maybeSingle();
+  // LinkedIn photo links expire within weeks: keep our own copy. Keep the stored one when the
+  // profile read failed rather than wiping it.
+  const avatarUrl = (await persistSenderAvatar(supabase, organizationId, acc.id, v2PictureUrl(me)))
+    ?? (existing?.avatar_url as string | null | undefined) ?? null;
 
   const displayName = me.display_name || [me.first_name, me.last_name].filter(Boolean).join(' ') || acc.name || null;
   const memberId = me.id || acc.user_id || null;
@@ -257,7 +289,7 @@ export async function saveV2Account(
       last_name: me.last_name || null,
       username: me.public_identifier || null,
       profile_url: me.profile_url || null,
-      avatar_url: me.public_picture_url || null,
+      avatar_url: avatarUrl,
       access_token_encrypted: encryptedKey,
       dsn_url: UNIPILE_V2_BASE_URL,
       status,

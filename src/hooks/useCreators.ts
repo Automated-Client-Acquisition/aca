@@ -33,7 +33,7 @@ export function useCreators() {
   const { currentOrganization } = useAuth();
   const queryClient = useQueryClient();
 
-  const { data: creators, isLoading, error } = useQuery({
+  const { data: creators, isLoading, error, refetch } = useQuery({
     queryKey: ["research-creators", currentOrganization?.id],
     queryFn: async () => {
       const { data, error } = await supabase
@@ -86,6 +86,7 @@ export function useCreators() {
     creators: creators || [],
     isLoading,
     error,
+    refetch,
     deleteCreator: (id: string) => deleteCreator.mutate(id),
     deleteBulkCreators: (ids: string[]) => deleteBulkCreators.mutate(ids),
     isDeleting: deleteCreator.isPending,

@@ -6,6 +6,7 @@
 
 import type { Browser, BrowserContext } from 'playwright';
 import type { ProxyConfig } from './types.js';
+import { closeContext } from './close-context.js';
 
 // ============================================================================
 // Types
@@ -390,7 +391,7 @@ export async function enrichHomepage(
     return empty;
   } finally {
     if (ctx) {
-      await ctx.close().catch(() => {});
+      await closeContext(ctx);
     }
   }
 }

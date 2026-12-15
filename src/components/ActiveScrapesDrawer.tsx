@@ -182,15 +182,15 @@ export function ActiveScrapesDrawer({ open, onOpenChange }: ActiveScrapesDrawerP
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent className="w-full sm:max-w-2xl">
-        <SheetHeader>
+      <SheetContent className="flex h-dvh w-full flex-col gap-0 sm:max-w-2xl">
+        <SheetHeader className="shrink-0 pr-5">
           <SheetTitle>Scraping Activity</SheetTitle>
           <SheetDescription>
             View active scrapes, upcoming schedules, and recent failures
           </SheetDescription>
         </SheetHeader>
 
-        <ScrollArea className="h-[calc(100vh-120px)] mt-6">
+        <ScrollArea className="mt-6 min-h-0 flex-1">
           <div className="space-y-6">
             {/* Active Scrapes */}
             <div>

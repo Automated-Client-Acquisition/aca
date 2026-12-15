@@ -11,7 +11,8 @@ import { XMLParser } from 'fast-xml-parser';
 import { fetchText, RateLimiter } from '../http.js';
 import type { RawObservation } from '../types.js';
 
-export type GoogleSignalType = 'funding' | 'acquisition' | 'hiring' | 'leadership_change' | 'growth';
+// Growth (GTM hiring) comes from ATS boards, not news: see isGtmRole in ats.ts.
+export type GoogleSignalType = 'funding' | 'acquisition' | 'hiring' | 'leadership_change';
 
 export interface GoogleNewsQuery {
   type: GoogleSignalType;
@@ -21,7 +22,7 @@ export interface GoogleNewsQuery {
 const group = (type: GoogleSignalType, queries: string[]): GoogleNewsQuery[] =>
   queries.map((query) => ({ type, query }));
 
-/** 83 live queries recovered from collect-free-buying-signals.py. */
+/** Live queries recovered from collect-free-buying-signals.py (growth moved to ATS 2026-11-17). */
 export const GOOGLE_NEWS_QUERIES: GoogleNewsQuery[] = [
   ...group('funding', [
     '"raises" "Series A" startup', '"raises" "Series B" startup',
@@ -70,13 +71,6 @@ export const GOOGLE_NEWS_QUERIES: GoogleNewsQuery[] = [
     '"promoted to" "VP Sales"', 'site:businesswire.com "appointed" "chief revenue"',
     '"has been appointed" "head of sales"',
   ]),
-  ...group('growth', [
-    '"opens new office" startup', '"expands to" "new market" startup',
-    '"launches" "new product" SaaS', '"announced a new" customer win',
-    '"selected by" "as its" vendor', '"partnered with" "platform"',
-    '"grows" "revenue" 100', '"doubled revenue"',
-    '"tripled" "annual recurring revenue"', '"record growth" startup',
-  ]),
 ];
 
 const xml = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '@_', trimValues: true });
@@ -87,8 +81,8 @@ const EVENT_TERMS: Record<GoogleSignalType, RegExp> = {
   acquisition: /\b(acquire[sd]?|acquisition|merger|buyout|bought|buys?|takeover)\b/i,
   hiring: /\b(hiring|hires?|seeks?|looking for|appoints?|appointment)\b/i,
   leadership_change: /\b(appointed|named|joins?|promoted|new\s+(?:chief|vp|head))\b/i,
-  growth: /\b(opens?|expands?|launches?|selected by|partnered|revenue|growth)\b/i,
 };
+
 
 const COMPANY_PATTERNS: Record<GoogleSignalType, RegExp[]> = {
   funding: [/^(.+?)\s+(?:raises?|raised|secures?|secured|closes?|closed|lands?)\b/i],
@@ -98,7 +92,6 @@ const COMPANY_PATTERNS: Record<GoogleSignalType, RegExp[]> = {
   ],
   hiring: [/^(.+?)\s+(?:is\s+)?hiring\b/i, /^(.+?)\s+(?:appoints?|hires?|seeks?)\b/i],
   leadership_change: [/^(.+?)\s+(?:appoints?|appointed|names?|named|hires?|hired)\b/i],
-  growth: [/^(.+?)\s+(?:opens?|expands?|launches?|grows?|doubled|tripled|partners?)\b/i],
 };
 
 function text(value: unknown): string {

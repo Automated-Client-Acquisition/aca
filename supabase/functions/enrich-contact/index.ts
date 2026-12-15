@@ -7,7 +7,7 @@
  * Body: {
  *   contactId: string,
  *   enrichmentTypes: ('email' | 'phone' | 'company' | 'social' | 'full')[],
- *   preferredProvider?: 'apollo' | 'hunter' | 'clearbit' | 'rocketreach' | 'prospeo' | 'moltsets',
+ *   preferredProvider?: any provider in _shared/data-providers/registry.ts,
  *   preferredProviders?: EnrichmentProvider[], // ordered provider chain
  *   strictPreferredProviders?: boolean,         // do not fall through outside the chain
  *   applyToContact?: boolean (default true)
@@ -30,11 +30,6 @@ import { unauthorized } from '../_shared/cli-auth.ts';
 
 import {
   EnrichmentRouter,
-  ApolloAdapter,
-  HunterAdapter,
-  ProspeoAdapter,
-  MoltsetsAdapter,
-  QuickenrichAdapter,
   type EnrichmentProvider,
   type EnrichmentResult,
   type EnrichmentType,
@@ -43,13 +38,13 @@ import {
 import { applyEnrichmentResult } from '../_shared/enrichment/write-back.ts';
 import { type MoltsetsPlanTier } from '../_shared/enrichment/moltsets.ts';
 import { resolveMoltsetsPacing } from '../_shared/enrichment/moltsets-budget.ts';
-import { QUICKENRICH_PLAN_LIMITS, type QuickenrichPlanTier } from '../_shared/enrichment/quickenrich.ts';
+import { DATA_PROVIDERS, DATA_PROVIDER_IDS, enrichmentAdapters } from '../_shared/data-providers/registry.ts';
+import { configuredProviderLimits } from '../_shared/data-providers/pacing.ts';
 import { decryptApiKey } from '../_shared/unipile-client.ts';
 import {
   refundRateLimitedProviderRequest,
   reportEnrichmentProviderRecord,
   reserveEnrichmentProviderRequest,
-  type ProviderRateLimits,
 } from '../_shared/enrichment/rate-limit.ts';
 
 const corsHeaders = {
@@ -73,33 +68,6 @@ function providerFailure(
     }),
     { headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
   );
-}
-
-function configuredProviderLimits(
-  provider: EnrichmentProvider,
-  metadata: Record<string, unknown> | null,
-): ProviderRateLimits | null {
-  if (provider === 'hunter') return { requestsPerMinute: 500 };
-  if (provider === 'prospeo') {
-    switch (metadata?.plan) {
-      case 'starter': return { requestsPerMinute: 300, dailyCap: 2_000 };
-      case 'growth': return { requestsPerMinute: 300, dailyCap: 5_000 };
-      case 'pro': return { requestsPerMinute: 1_800, dailyCap: 500_000 };
-      default: return { requestsPerMinute: 20, dailyCap: 50 };
-    }
-  }
-  if (provider === 'quickenrich') {
-    const tier = (metadata?.plan as QuickenrichPlanTier | undefined) ?? 'standard';
-    const limits = QUICKENRICH_PLAN_LIMITS[tier] ?? QUICKENRICH_PLAN_LIMITS.standard;
-    return { requestsPerMinute: limits.reqPerMin, dailyCap: limits.dailyCap };
-  }
-  if (provider === 'apollo') {
-    const requestsPerMinute = Number(metadata?.requests_per_minute);
-    return Number.isFinite(requestsPerMinute) && requestsPerMinute > 0
-      ? { requestsPerMinute }
-      : null;
-  }
-  return null;
 }
 
 serve(async (req) => {
@@ -199,7 +167,7 @@ serve(async (req) => {
       .from('api_keys')
       .select('provider, key_encrypted, is_valid, metadata')
       .eq('organization_id', contact.organization_id)
-      .in('provider', ['apollo', 'hunter', 'clearbit', 'rocketreach', 'prospeo', 'moltsets', 'quickenrich']);
+      .in('provider', DATA_PROVIDER_IDS);
 
     if (apiKeysError) {
       console.error('Error fetching API keys:', apiKeysError);
@@ -236,7 +204,7 @@ serve(async (req) => {
       return new Response(
         JSON.stringify({
           success: false,
-          error: { code: 'PROVIDER_ERROR', message: 'No enrichment providers configured. Add Apollo.io or Hunter.io API keys in Settings.' }
+          error: { code: 'PROVIDER_ERROR', message: 'No enrichment providers configured. Add a data provider key (QuickEnrich, GetLeads, BlitzAPI, Prospeo, MoltSets, Hunter or Apollo) in Settings.' }
         }),
         { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
@@ -245,34 +213,23 @@ serve(async (req) => {
     // Initialize enrichment router
     const router = new EnrichmentRouter(encryptionKey);
 
-    // Register adapters
-    router.registerAdapter(new ApolloAdapter());
-    router.registerAdapter(new HunterAdapter());
-    router.registerAdapter(new ProspeoAdapter());
-    const moltsetsAdapter = new MoltsetsAdapter();
-    router.registerAdapter(moltsetsAdapter);
-    const quickenrichAdapter = new QuickenrichAdapter();
-    router.registerAdapter(quickenrichAdapter);
+    // Register every provider in the shared registry (one list for all data surfaces)
+    const adapters = enrichmentAdapters();
+    for (const adapter of adapters) router.registerAdapter(adapter);
 
     const requestedTypes = enrichmentTypes as EnrichmentType[];
-    if (
-      requestedProvider === 'moltsets'
-      && !moltsetsAdapter.canHandle(input, requestedTypes)
-    ) {
+    const requestedAdapter = requestedProvider ? adapters.find((a) => a.provider === requestedProvider) : null;
+    if (requestedAdapter && !requestedAdapter.canHandle(input, requestedTypes)) {
+      const needs: Record<string, string> = {
+        moltsets: 'MoltSets requires a personal LinkedIn profile URL',
+        quickenrich: 'QuickEnrich requires linkedin_url OR (company_url + first_name + last_name)',
+        blitzapi: 'BlitzAPI requires a LinkedIn profile URL, or a name and a company',
+        getleads: 'GetLeads requires a LinkedIn profile URL, an email, or a name and a company',
+      };
       return providerFailure(
-        'moltsets',
+        requestedProvider!,
         'INVALID_INPUT',
-        'MoltSets requires a personal LinkedIn profile URL',
-      );
-    }
-    if (
-      requestedProvider === 'quickenrich'
-      && !quickenrichAdapter.canHandle(input, requestedTypes)
-    ) {
-      return providerFailure(
-        'quickenrich',
-        'INVALID_INPUT',
-        'QuickEnrich requires linkedin_url OR (company_url + first_name + last_name)',
+        needs[requestedProvider!] ?? `${DATA_PROVIDERS[requestedProvider!]?.label ?? requestedProvider} cannot enrich this contact with the data it has`,
       );
     }
 
@@ -283,7 +240,7 @@ serve(async (req) => {
       let beforeEnrich: (() => Promise<EnrichmentResult | null>) | undefined;
       let afterEnrich: ((result: EnrichmentResult) => Promise<void>) | undefined;
       let rateLimits = configuredProviderLimits(
-        key.provider as EnrichmentProvider,
+        key.provider,
         key.metadata as Record<string, unknown> | null,
       );
       if (key.provider === 'moltsets') {

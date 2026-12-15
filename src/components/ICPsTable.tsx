@@ -8,7 +8,7 @@ import { DataTable, DataTableColumn } from "./DataTable";
 import { ICPDetailsDialog } from "./ICPDetailsDialog";
 import { TablePagination } from "./TablePagination";
 import { BulkActionsToolbar } from "./BulkActionsToolbar";
-import { AssetEmptyState } from "./assets/AssetEmptyState";
+import { AssetAddButton, AssetEmptyState, AssetLoadError } from "./assets/AssetEmptyState";
 import type { SortConfig } from "@/lib/tableUtils";
 import { sortData, loadColumnConfig, saveColumnConfig, formatDate } from "@/lib/tableUtils";
 import { useTablePagination } from "@/hooks/useTablePagination";
@@ -20,7 +20,7 @@ interface ICPsTableProps {
 }
 
 export function ICPsTable({ onAdd }: ICPsTableProps) {
-  const { icps, isLoading, updateICP, deleteICP, deleteBulkICPs, isUpdating, isDeletingBulk } = useICPs();
+  const { icps, isLoading, error, updateICP, deleteICP, deleteBulkICPs, isUpdating, isDeletingBulk } = useICPs();
   const [searchQuery, setSearchQuery] = useState("");
   const [sortConfig, setSortConfig] = useState<SortConfig>({ column: null, direction: null });
   const [visibleColumns, setVisibleColumns] = useState<string[]>(["name", "pain_points", "desires", "tags", "created_at"]);
@@ -162,9 +162,14 @@ export function ICPsTable({ onAdd }: ICPsTableProps) {
 
   if (isLoading) return <div className="space-y-4"><Skeleton className="h-12 w-full" /><Skeleton className="h-[600px] w-full" /></div>;
 
+  if (error && !icps.length) return <AssetLoadError />;
+  if (icps.length === 0 && onAdd) return <AssetEmptyState type="icps" onAdd={onAdd} />;
+
   return (
     <div className="space-y-4">
       <ContentToolbar
+        responsive
+        actions={onAdd && <AssetAddButton type="icps" onAdd={onAdd} />}
         searchValue={searchQuery}
         onSearchChange={setSearchQuery}
         columns={columnConfigs}
@@ -184,7 +189,6 @@ export function ICPsTable({ onAdd }: ICPsTableProps) {
           setDetailsDialogOpen(true);
         }}
         emptyMessage="No target audiences found. Create your first ICP to get started."
-        emptyState={onAdd ? <AssetEmptyState type="icps" onAdd={onAdd} /> : undefined}
         selectable={true}
         selectedIds={selectedIds}
         onSelectionChange={setSelectedIds}

@@ -7,6 +7,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Button } from "@/components/ui/button";
+import { mailboxSendingState, mailboxResumeBlocker } from "@/lib/mailbox-recovery";
 import { describePauseReason } from "@/lib/mailbox-status";
 import { Progress } from "@/components/ui/progress";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -61,6 +62,7 @@ interface MailboxTableProps {
   domainBlockMap?: Map<string, { domain: string; pausedAt: string | null; reason: string | null }>;
   totalFilteredCount?: number;
   onSelectAllFiltered?: () => void;
+  compact?: boolean;
 }
 
 const PROVIDER_ICONS: Record<string, string> = {
@@ -90,6 +92,7 @@ export function MailboxTable({
   domainBlockMap,
   totalFilteredCount,
   onSelectAllFiltered,
+  compact = false,
 }: MailboxTableProps) {
   const navigate = useNavigate();
   const allSelected =
@@ -99,11 +102,12 @@ export function MailboxTable({
 
   const handleSelectAll = () => {
     if (!onSelectionChange) return;
-    if (allSelected) {
-      onSelectionChange(new Set());
-    } else {
-      onSelectionChange(new Set(mailboxes.map((m) => m.id)));
+    const next = new Set(selectedIds);
+    for (const mailbox of mailboxes) {
+      if (allSelected) next.delete(mailbox.id);
+      else next.add(mailbox.id);
     }
+    onSelectionChange(next);
   };
 
   // "Select all across pages" banner logic — mirrors the Contacts table pattern.
@@ -146,17 +150,19 @@ export function MailboxTable({
           </button>
         </div>
       )}
-      <Table className="min-w-[1280px]">
+      <Table className={compact ? "w-full table-fixed" : "min-w-[1280px]"}>
         <TableHeader>
           <TableRow>
-            <TableHead className="w-[40px]">
+            <TableHead className="w-9 px-2">
               <Checkbox
                 checked={allSelected ? true : someSelected ? "indeterminate" : false}
                 onCheckedChange={handleSelectAll}
-                aria-label="Select all"
+                aria-label="Select mailboxes on this page"
               />
             </TableHead>
-            <TableHead className="w-[260px]">Mailbox</TableHead>
+            <TableHead className={compact ? "px-2" : "w-[260px]"}>Mailbox</TableHead>
+            {compact && <TableHead className="w-[43%] px-2 sm:w-[40%]">Sending status</TableHead>}
+            {!compact && <>
             <TableHead className="w-[180px]">Owner</TableHead>
             <TableHead className="w-[150px]">Tags</TableHead>
             <TableHead className="w-[140px]">Domain</TableHead>
@@ -179,11 +185,15 @@ export function MailboxTable({
             <TableHead className="w-[80px] text-right">Reply</TableHead>
             <TableHead className="w-[80px] text-right">Health</TableHead>
             <TableHead className="w-[120px]">Last Sent</TableHead>
-            <TableHead className="w-[50px]" />
+            </>}
+            <TableHead className="w-10 px-1"><span className="sr-only">Actions</span></TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
           {mailboxes.map((mailbox) => {
+            const domains = domainBlockMap ?? new Map();
+            const sending = mailboxSendingState(mailbox, domains);
+            const resumeBlocker = mailboxResumeBlocker(mailbox, domains);
             const provider = mailbox.provider || "smtp";
             const isActive = mailbox.status === "ready";
             const quotaPercentage =
@@ -200,13 +210,13 @@ export function MailboxTable({
                 className={cn(
                   "cursor-pointer hover:bg-muted/50 transition-colors",
                   mailbox.status === "burned" && "bg-red-500/5",
-                  mailbox.status === "paused" && "opacity-75",
+
                   selectedIds.has(mailbox.id) && "bg-accent/50"
                 )}
                 onClick={() => navigate(`/email/mailboxes/${mailbox.id}`)}
               >
                 {/* Checkbox */}
-                <TableCell>
+                <TableCell className="px-2">
                   <Checkbox
                     checked={selectedIds.has(mailbox.id)}
                     onCheckedChange={() => handleSelectOne(mailbox.id)}
@@ -216,9 +226,10 @@ export function MailboxTable({
                 </TableCell>
 
                 {/* Mailbox */}
-                <TableCell>
+                <TableCell className={compact ? "px-2" : undefined}>
                   <button
-                    className="flex items-center gap-3 min-w-0 text-left hover:underline"
+                    title={mailbox.email_address}
+                    className="flex w-full items-center gap-2 min-w-0 text-left hover:underline"
                     onClick={(e) => {
                       e.stopPropagation();
                       navigate(`/email/mailboxes/${mailbox.id}`);
@@ -259,6 +270,17 @@ export function MailboxTable({
                   </button>
                 </TableCell>
 
+                {compact && <TableCell className="px-2">
+                  <div className="space-y-1">
+                    <p className={cn("text-xs font-semibold", sending.state === "ready" ? "text-foreground" : "text-amber-700 dark:text-amber-400")}>{sending.label}</p>
+                    <p className="break-words text-xs text-muted-foreground">{sending.detail}</p>
+                    {sending.state === "ready" && <p className="text-xs tabular-nums text-muted-foreground">{mailbox.daily_sent}/{mailbox.daily_limit} sent today</p>}
+                    {mailbox.status === "paused" && !resumeBlocker && <Button variant="link" size="sm" className="h-auto p-0 text-xs" onClick={(e) => { e.stopPropagation(); onResume(mailbox.id); }}>Review resume</Button>}
+                    {sending.state === "reconnect" && !mailbox.metadata?.paused_reason && onReconnect && <Button variant="link" size="sm" className="h-auto p-0 text-xs" disabled={connectionTestStatuses?.get(mailbox.id) === "testing"} onClick={(e) => { e.stopPropagation(); onReconnect(mailbox.id); }}>Check connection</Button>}
+                    {sending.state === "domain" && <Link to="/settings?tab=email-infra" onClick={(e) => e.stopPropagation()} className="text-xs text-primary underline">Review domain</Link>}
+                  </div>
+                </TableCell>}
+                {!compact && <>
                 {/* Owner */}
                 <TableCell onClick={(e) => e.stopPropagation()}>
                   <AccountOwnerPicker
@@ -318,6 +340,7 @@ export function MailboxTable({
                       showHealthScore={false}
                       warmupEnabled={mailbox.warmup_enabled}
                       warmupDay={mailbox.warmup_day}
+                      warmupStartDate={mailbox.warmup_start_date}
                     />
                     {connectionTestStatuses?.get(mailbox.id) === "testing" && (
                       <Loader2 className="w-3.5 h-3.5 animate-spin text-muted-foreground" />
@@ -508,20 +531,22 @@ export function MailboxTable({
                   )}
                 </TableCell>
 
+                </>}
                 {/* Actions */}
-                <TableCell>
+                <TableCell className="px-1" onClick={(e) => e.stopPropagation()}>
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                       <Button
                         variant="ghost"
                         size="icon"
                         className="h-8 w-8"
+                        aria-label={`Actions for ${mailbox.email_address}`}
                         onClick={(e) => e.stopPropagation()}
                       >
                         <MoreHorizontal className="h-4 w-4" />
                       </Button>
                     </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end">
+                    <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
                       <DropdownMenuItem onClick={() => onEditSettings?.(mailbox)}>
                         <Settings2 className="h-4 w-4 mr-2" />
                         Edit Settings
@@ -531,7 +556,7 @@ export function MailboxTable({
                           onClick={() => onResume(mailbox.id)}
                         >
                           <Play className="h-4 w-4 mr-2" />
-                          Resume
+                          Review resume
                         </DropdownMenuItem>
                       )}
                       {isActive && (
@@ -542,7 +567,7 @@ export function MailboxTable({
                           Pause
                         </DropdownMenuItem>
                       )}
-                      {mailbox.status === "disconnected" && onReconnect && (
+                      {sending.state === "reconnect" && !mailbox.metadata?.paused_reason && onReconnect && (
                         <DropdownMenuItem
                           onClick={() => onReconnect(mailbox.id)}
                           disabled={connectionTestStatuses?.get(mailbox.id) === "testing"}

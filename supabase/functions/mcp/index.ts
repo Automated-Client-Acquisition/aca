@@ -1,31 +1,48 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient, SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.81.1";
+import { DATA_PROVIDER_IDS } from '../_shared/data-providers/registry.ts';
 import { decryptApiKey, normalizeDsnUrl } from '../_shared/unipile-client.ts';
+import { UnipileV2Client as SearchV2Client } from '../_shared/unipile/v2-client.ts';
+import { v2ApiKeyForAccount as searchV2ApiKey } from '../_shared/unipile/v2-accounts.ts';
+import { searchParametersV2 } from '../_shared/unipile/search-v2.ts';
 import { DEFAULT_FAST_TEXT_MODEL, DEFAULT_CHATBOT_MODEL } from '../_shared/default-models.ts';
 import { sendThreadedReply } from '../_shared/threaded-send.ts';
+import { scheduleThreadedReply, validateSendAt } from '../_shared/scheduled-reply.ts';
 import { upsertPublicSignal, PushValidationError, type PushSignalInput } from '../_shared/public-signals.ts';
 import { selectInChunks } from '../_shared/chunked-query.ts';
 import { CONTACT_CHECKS, isContactCheck, ROUTE_CHANNELS, ROUTE_NONE, routeChannels } from '../_shared/contact-checks.ts';
-import { findLeadsActiveInOtherSequences, findSuppressedLeadIds } from '../_shared/enrollment-guards.ts';
+import { findLeadsActiveInOtherSequences, findLeadsExcludedBySequence, findSuppressedLeadIds } from '../_shared/enrollment-guards.ts';
 import { insertContactsBulk, type BulkContactInput } from '../_shared/bulk-contacts.ts';
 import { addContactsToList as addContactsToListShared } from '../_shared/list-members.ts';
 import { mergeAgentAnalysis, withDraftPoints } from '../_shared/idea-guidelines.ts';
 import { calculateNextRun, type AutopilotSchedule, type ScheduleSlot } from '../_shared/autopilot-schedule.ts';
-import { poolQueryWorkerUrl } from "../_shared/site-config.ts";
+import { CAMPAIGN_ENTRY_TYPES, entryTriggerProblem, normalizeEntryPostId, normalizeEntryProfileUrl, type CampaignEntryTrigger } from "../_shared/campaign-entry-rules.ts";
+import { resolveFitCriteria, type FitCriteria } from "../_shared/fit-criteria.ts";
+import { canManageCampaigns, reviewCampaignEntryEvent, type EntryReviewAction } from "../_shared/campaign-entry-review.ts";
 import {
   approveSchedulerPosts,
   connectSchedulerAccount,
   createSchedulerPost,
   deleteSchedulerPost,
+  fillSchedulerSlot,
   getSchedulerPost,
   getSchedulerPostStats,
   listSchedulerAccounts,
   listSchedulerPosts,
+  listSchedulerSlots,
   planSchedulerPosts,
   publishSchedulerPostNow,
   retrySchedulerPost,
   updateSchedulerPost,
 } from "../_shared/scheduler-api.ts";
+import { getFormat, listFormats } from "../_shared/formats.ts";
+import { AgentTaskError, completeTask, createMediaUpload, getTask, nextTasks, releaseTask, runnerLabel, skipTask } from "../_shared/agent-tasks.ts";
+import { appendLog, getContext, searchLog, updateContext } from "../_shared/workspace-context.ts";
+import * as creative from "../_shared/creative-strategy.ts";
+import * as metaAds from "../_shared/meta-ads.ts";
+import * as research from "../_shared/creative-research.ts";
+import * as concepts from "../_shared/creative-concepts.ts";
+import { callTableColumnTool, isTableColumnTool, TABLE_COLUMN_TOOLS } from "../_shared/table-column-tools.ts";
 
 // Carousel themes the template renderer draws (workers/carousel-renderer/src/carousel-themes.ts).
 const CAROUSEL_THEMES = ["creator", "editorial", "noir", "halftone", "brutalist", "spotlight"];
@@ -47,6 +64,7 @@ interface AuthContext {
   permissions: string[];
   isAgency: boolean;
   targetOrganizationId: string | null;
+  runnerLabel?: string; // who is working (agent task claims), from the request headers
 }
 
 interface McpRequest {
@@ -467,8 +485,18 @@ async function validateApiKey(
   let effectiveOrgId = keyRecord.organization_id;
   let targetOrganizationId: string | null = null;
 
-  // Check if key has a pre-configured target org (agency created for client)
+  // Check if key has a pre-configured target org (agency created for client).
+  // The key row is written by the client, so a target org is only honored while the key's
+  // creator can still reach it. Before 2026-12-02 any signup could save a key naming another
+  // customer's org and get admin access to it through here.
   if (keyRecord.target_organization_id) {
+    if (
+      keyRecord.target_organization_id !== keyRecord.organization_id &&
+      !(await validateOrgAccess(supabase, keyRecord.user_id, keyRecord.target_organization_id))
+    ) {
+      console.log("[MCP Auth] Key's target org is not accessible to its owner");
+      return null;
+    }
     effectiveOrgId = keyRecord.target_organization_id;
     targetOrganizationId = keyRecord.target_organization_id;
   }
@@ -975,6 +1003,16 @@ Publish generated content to social media via LeadConnector.
 - \`caption\`: Optional caption override
 - \`post_type\`: Optional: feed, reel, story, carousel
 
+## PlusVibe (cold email tool)
+Needs a PlusVibe connection (Settings > Integrations). \`connection_id\` is optional when there is only one.
+- \`list_plusvibe_connections\`: workspaces, reply-sync status, last alert
+- \`list_plusvibe_campaigns\`: campaigns with stats
+- \`create_plusvibe_campaign\`: build a campaign from an ACA email sequence (paused unless \`launch\`)
+- \`update_plusvibe_campaign\`: launch, pause, archive, rename, sync_sequence
+- \`push_leads_to_plusvibe\`: contact_ids or list_id into a campaign
+- \`list_plusvibe_mailboxes\` / \`set_plusvibe_warmup\`: sending accounts, warmup and stats
+PlusVibe replies land in the ACA inbox; \`send_conversation_reply\` answers them through PlusVibe.
+
 ## Content Blocks 🧱
 Reusable content snippets:
 - \`list_blocks\`: List hooks, angles, CTAs, story elements
@@ -1139,13 +1177,40 @@ Import B2B leads with verified emails using Apify Leads Finder (Apollo alternati
     campaigns: `
 # Outreach Campaign Builder
 
-Create automated multi-channel outreach campaigns that execute sequences of actions (connection requests, messages, emails, etc.) against a lead list.
+Create automated multi-channel outreach campaigns that execute sequences of actions (connection requests, messages, emails, etc.). People get in from a lead list, from entry triggers (they comment, invite, message, show a buying signal, reply yes), or both.
 
 ## Quick Start Workflow
-1. \`list_lead_lists\` — find a lead list to target
-2. \`list_sender_accounts\` — find sender accounts (LinkedIn, email, etc.)
-3. \`create_campaign\` — create the campaign with a sequence of steps
-4. Open in the UI to review, then \`update_campaign_status\` to activate
+1. \`list_products\` / \`list_icps\` — the library to describe who it is for
+2. \`list_lead_lists\` — a lead list to target (optional when using entry triggers)
+3. \`list_sender_accounts\` — sender accounts (LinkedIn, email, etc.)
+4. \`create_campaign\` — who_should_reach + lead_list_id and/or entry_triggers + steps
+5. Check \`validation\` in the result, open in the UI to review, then \`update_campaign_status\` to activate
+
+## Who it is for: who_should_reach (plain-language ICP)
+\`who_should_reach: { text?, product_id?, icp_id? }\`
+- Write \`text\` in your own words ("Founders of B2B SaaS companies, 10-200 staff, US or UK"), or pass a \`product_id\` (products & services library) / \`icp_id\` and the server builds editable text from it (a product uses the ICPs linked to it). Text wins when both are given.
+- Lead-list members are AI-checked against it before they are enrolled.
+- It is the default ICP check for every entry trigger and every if_icp_fit step, so set it once.
+
+## Entry triggers: entry_triggers[]
+Each: \`{ type, who_should_pass?, icp_check?, on_match?, on_mismatch?, ...type fields }\`
+- **post_comment** — \`post_ids\` and/or \`profile_urls\` (competitor, creator or your own page); optional \`keywords\`
+- **connection_request** — \`account_ids\` (LinkedIn senders); always ICP-checked; \`on_match: "accept_and_enroll"\`, \`on_mismatch: "ignore" | "decline"\`
+- **message_received** — \`account_ids\`, \`channel\`
+- **keyword_match** — \`keywords\`, \`keyword_source: "messages" | "comments" | "integration"\`
+- **signal** — \`signal_types\` (funding, hiring, job_change, executive_hire, …; empty = all)
+- **list_member_added** — \`list_ids\` (new members only)
+- **integration_event** — \`event_name\` sent by n8n / GHL
+- **reply_intent** — \`intents\` (interested, meeting_booked…), optional \`sequence_ids\`, \`step_numbers\`; no ICP check by default
+- ICP check: \`who_should_pass\` (same shape as who_should_reach) or the campaign's who_should_reach. AI judges from title, company and bio; if unclear it analyzes the company, then sends still-unclear people to review. \`icp_check: false\` lets everyone in.
+- \`account_ids\` must also be in the campaign's \`sender_account_ids\`.
+- update_campaign replaces the whole list: pass existing \`id\`s (from get_campaign) to keep and edit triggers.
+
+## Watching triggers
+- \`get_campaign\` returns \`who_should_reach\`, \`entry_triggers\` (same shape as input) and \`trigger_activity\` counts.
+- \`list_campaigns\` shows \`entry\` (list / triggers / list_and_triggers) and \`in_review\` per campaign.
+- \`list_trigger_events\` — who triggered, what they did, the decision, AI ICP score and reason. \`status: "review"\` = waiting on you.
+- \`review_trigger_events\` — approve or ignore people in review (ask the user first). Approved people still pass suppression/exclusion/duplicate checks.
 
 ## How create_campaign Works
 Pass a \`steps\` array using the high-level DSL below. The server:
@@ -1223,16 +1288,10 @@ Pass a \`steps\` array using the high-level DSL below. The server:
 
 ### Email Steps
 
-- **email** — Send email via SMTP mailbox. Max 5000 chars.
-  - \`subject\`: string (required)
-  - \`body\`: string (required unless prompt mode)
-  - \`subject_variations\`: string[]
-  - \`body_variations\`: string[]
-  - \`track_opens\`: boolean (default: true)
-  - \`track_clicks\`: boolean (default: true)
-  - \`mailbox_id\`: string (specific mailbox, or auto-rotated)
-  - \`message_mode\` / \`prompt\` / \`prompt_variations\` / \`llm_model\` / \`llm_temperature\`
-  - Requires: Email sender (SMTP mailbox)
+There is no raw email step in a campaign (the old \`email\` step is retired and rejected).
+To email people from a campaign, use **send_to_zapmail** with \`enrollment_mode: "existing"\` and
+\`existing_sequence_id\` (from \`list_email_sequences\`): the sequence sends from the org's mailboxes
+with rotation, unsubscribe, bounce and reply handling, and branches on opens and clicks itself.
 
 ### WhatsApp Steps
 
@@ -1367,12 +1426,6 @@ Condition steps branch the sequence into two paths. Each must have a \`branches\
   - \`within_days\`: number (check window, default: 7)
   - branches: { "replied": [...steps], "no_reply": [...steps] }
 
-- **if_email_opened** — Did they open the email?
-  - branches: { "opened": [...steps], "not_opened": [...steps] }
-
-- **if_email_clicked** — Did they click a link in the email?
-  - branches: { "clicked": [...steps], "not_clicked": [...steps] }
-
 - **if_open_profile** — Is their LinkedIn profile open (allows InMail without premium)?
   - branches: { "open": [...steps], "closed": [...steps] }
 
@@ -1402,6 +1455,10 @@ Condition steps branch the sequence into two paths. Each must have a \`branches\
 
 - **if_whatsapp_number** — Does their phone have WhatsApp?
   - branches: { "has_whatsapp": [...steps], "no_whatsapp": [...steps] }
+
+- **if_icp_fit** — Does the lead match the people you describe? (AI, from the data the lead already has)
+  - \`who_should_pass\`: { text?, product_id?, icp_id? } — defaults to the campaign's who_should_reach
+  - branches: { "pass": [...steps], "fail": [...steps] } (unclear leads go down fail)
 
 ---
 
@@ -1491,6 +1548,17 @@ delay(5d) → if_connected:
     no_reply → inmail → end
 \`\`\`
 
+### Trigger-only: competitor post commenters
+\`\`\`
+create_campaign({
+  name: "Commenters on Acme's posts",
+  who_should_reach: { product_id: "<product uuid>" },
+  sender_account_ids: ["<linkedin sender>"],
+  entry_triggers: [{ type: "post_comment", profile_urls: ["https://www.linkedin.com/company/acme"] }],
+  steps: [ connection_request → delay(2d) → if_connected: accepted → message, not_accepted → end ]
+})
+\`\`\`
+
 ### Advanced: Enrichment + Personalization
 \`\`\`
 analyze_contact → if_analyzed:
@@ -1500,7 +1568,8 @@ analyze_contact → if_analyzed:
 
 ## Tools Reference
 - \`list_campaigns\`: List campaigns with status/search filtering
-- \`get_campaign\`: Full campaign details + human-readable sequence summary
+- \`get_campaign\`: Full campaign details + human-readable sequence summary, triggers, who_should_reach
+- \`list_trigger_events\` / \`review_trigger_events\`: trigger activity and the review queue
 - \`create_campaign\`: Create with high-level steps DSL
 - \`update_campaign\`: Modify draft/paused campaigns
 - \`update_campaign_status\`: Start (active), pause, or draft
@@ -1593,12 +1662,12 @@ A post goes to one or more accounts; each account gets its own destination row.
 ## Accounts
 - \`list_scheduler_accounts\`: where you can post. provider = zernio (the org's own Zernio key:
   Instagram, Facebook, TikTok, YouTube, Google Business, Threads, Pinterest, X), linkedin_native,
-  ghl or x. A GHL copy of an account also connected through Zernio is hidden so nothing posts twice.
+  ghl or x. A GHL copy of an account also connected through Zernio or natively (LinkedIn) is hidden so nothing posts twice.
 - \`connect_social_account\`: a sign-in link for a new account (needs a Zernio API key in Settings).
 
 ## Posts
 - \`list_scheduled_posts\`: the calendar for a window (default: last 7 days to next 30), filter by status
-  (draft, scheduled, publishing, published, failed) or platform.
+  (open, draft, scheduled, publishing, published, failed, skipped) or platform.
 - \`get_scheduled_post\`: one post with every destination, error and stats.
 - \`schedule_post\`: create. Give accounts, caption (or captions per platform), images or one video
   (public https URLs), and scheduled_for (ISO 8601) or publish_now. status: "draft" saves it for review.
@@ -1611,6 +1680,43 @@ A post goes to one or more accounts; each account gets its own destination row.
 - \`plan_social_posts\`: the scheduling agent writes draft proposals into free, high-engagement slots,
   using the brand voice, the idea bank and what performed before. Review, add visuals, then approve.
 
+## Workspace memory (read get_context first)
+- \`get_context\`: what this workspace is: business, offers, positioning, goal, writing rules,
+  channels, competitors, the Brand Kit (ids and defaults), strategy docs, the latest research /
+  learning / decision log, open work, and which sections are still empty. Free.
+- \`update_context\`: patch ops: { section, content } for the typed sections, { custom_section, title,
+  content }, { remove_custom_section }, { add_competitors: [...] }, { remove_competitor }.
+- \`append_log\`: { kind: research | learning | decision, summary, tags?, refs? }. Research says what was
+  looked up and what it cost; learning says what worked, with the numbers; decision records a choice.
+- \`search_log\`: before paid research, look for the same inputs in the last 30 days and reuse it.
+
+## Formats and open slots (Claude writes, ACA plans and posts)
+- \`list_formats\` / \`get_format\`: the org's formats (blueprints): the prompt to follow as written,
+  the kind (text, image, carousel, video, article), image look, carousel settings, reference photos and
+  the Brand Kit (voice, audience, product, person) to write with.
+- \`list_open_slots\`: posts an autopilot ordered and nobody wrote yet, soonest first, each with its
+  accounts, time, format, idea and Brand Kit. A slot still open 30 minutes after its time is skipped.
+- \`fill_slot\`: the caption (or captions per platform) and media (public https URLs) for an open slot.
+  It becomes a draft when its autopilot asks for review (or status: "draft"), else it goes out at its time.
+
+## Work queue (what is waiting for your agent)
+Every open slot is also a \`fill_slot\` task. Drain the queue instead of polling each feature.
+- \`next_tasks\`: the next tasks, due first, each with everything needed to do it (for fill_slot: the slot's
+  format, idea, Brand Kit, accounts and time). Claims them for 30 minutes (claim: false only looks).
+- \`get_task\`: one task with its context.
+- \`complete_task\`: { id, result }. fill_slot's result is the post: { caption | captions, images | video,
+  first_comment?, status? }; it fills the slot exactly like fill_slot.
+- \`skip_task\`: { id, reason } when it isn't worth doing (fill_slot: the slot is skipped, its idea goes back).
+- \`research_rows\`: up to 10 rows of a table (or an agent test, or a workflow step) for an AI agent column.
+  Each row has its filled-in instructions; search the web, open the pages, check it is the right company or
+  person, then complete_task { id, result: { rows: [{ row_id, status: found|not_found, fields | value, sources,
+  notes }] } } matching context.row_schema. Not found beats a guess.
+- \`draft_agent\`: design (or change) an AI agent from a request: complete_task { id, result: { draft } } matching
+  context.draft_schema, instructions written as the contract in context.instructions_shape.
+- \`release_task\`: give a claimed task back if you stop before finishing.
+- \`upload_media\`: { filename, size, content_type? } → a signed upload URL (PUT the bytes) and the public URL to
+  put in images/video. 25 MB per image, 200 MB per video.
+
 ## Stats
 - \`get_post_stats\`: reach, impressions, likes, comments, shares, saves, engagement rate and their history,
   for posts published through Zernio. refresh: true reads the platform now.
@@ -1619,6 +1725,24 @@ A post goes to one or more accounts; each account gets its own destination row.
 1. list_scheduler_accounts → pick account ids
 2. schedule_post { accounts, caption, images, scheduled_for }
 3. later: get_post_stats { id }
+`,
+    creative: `# Creative Strategist
+
+Use this workflow for organic content and paid creative. Follow the audience, objective, channel and format in the request. When channel is unspecified, start with organic.
+
+1. Research. Read \`get_strategy_board\` for audience, products and past learnings. Use \`list_voc\` for customer language, \`list_winners { source: "own_post" }\` for measured organic precedents, and \`list_trending_content\` with \`get_teardown\` for relevant market examples. For paid, use own_ad or competitor_ad sources. Cite the source of each insight and call out missing evidence as a hypothesis.
+2. Develop a concept. Use \`create_concepts\` to save what should be made and why. Include strategy { audience, objective, insight, hypothesis, success_metric, production_notes }, evidence [{ type, id, note? }], platform, format, premise, hook and body. A text post or thread can have no visual. To iterate on a prior concept or winner, set inspired_by [{ type, id }] and change to the single element you are changing.
+3. Hand off to production. \`get_concept_handoff { concept: "C-014" }\` returns the brief for a writer, designer or producer, with no side effects. Add visual direction or a shot list when the format calls for it. Generate an image only when an image is useful and the workspace authorizes the model call. Use \`list_concepts { concept: "C-014" }\` to check a saved concept or its latest result.
+4. Send approved work to production. \`launch_concept\` sends an organic concept to Ideas or creates a Calendar draft with account IDs from \`list_scheduler_accounts\`. Scheduling requires an explicitly authorized time and accounts. Paid returns a handoff for a person to launch in their ad account. Review the returned note for the output and how to track it.
+5. Learn. For a published organic concept, use \`list_concepts { status: "launched", channel: "organic" }\` and, where available, \`get_post_stats\` to check the chosen metric, sample and comparable baseline. For paid briefs linked to ads, use \`get_creative_performance { channel: "paid" }\`. \`record_concept_learning\` saves the measured observation and what to change next. If the sample is too small, record when or what to measure next.
+
+## Deeper research and controlled tests
+
+- \`list_voc_sources\` and \`list_reviews\` expose source material. Save verbatim customer words with \`add_voc\` and their source references. \`list_pulse_stories\` exposes timely topics.
+- \`upsert_angles\`, \`upsert_hooks\` and \`upsert_creative_formats\` let you reuse evidence-backed theses, hooks and formats across concepts. These are optional for a standalone concept.
+- \`create_briefs\` persists angle-linked briefs for controlled tests. Use \`create_creative_test\` with one variable, one metric, a minimum sample and comparable briefs, then \`decide_creative_test\` when the evidence supports a decision. For an organic brief, \`brief_to_idea\` retains its link through production. For paid, use the brief's ad name or link the ad with \`link_creative_asset\`.
+- \`list_competitor_ads\` and \`list_reviews\` read saved research. For new paid research, get a \`quote_scrape\` and only \`confirm_scrape\` after the user accepts the quote.
+- \`next_tasks\` may return strategy_request, mine_voc and review_performance. Follow the task's how_to_complete field.
 `
   };
 
@@ -4309,6 +4433,125 @@ async function listGHLAccounts(
   };
 }
 
+// ---------------------------------------------------------------------------
+// PlusVibe (cold email tool). Delegates to the plusvibe-* edge functions with the
+// service key, after checking the connection belongs to the caller's org.
+// ---------------------------------------------------------------------------
+
+async function plusVibeConnectionId(supabase: SupabaseClient, ctx: AuthContext, connectionId?: string): Promise<string> {
+  const orgId = getEffectiveOrgId(ctx);
+  let q = supabase.from("email_tool_connections").select("id").eq("organization_id", orgId).eq("tool_type", "plusvibe");
+  if (connectionId) q = q.eq("id", connectionId);
+  const { data, error } = await q.limit(2);
+  if (error) throw new Error(`Could not read PlusVibe connections: ${error.message}`);
+  if (!data?.length) {
+    throw new Error(connectionId
+      ? `PlusVibe connection not found in this organization: ${connectionId}`
+      : "No PlusVibe connection. Connect PlusVibe in Settings > Integrations first.");
+  }
+  if (!connectionId && data.length > 1) {
+    throw new Error("This organization has several PlusVibe connections: pass connection_id (from list_plusvibe_connections).");
+  }
+  return data[0].id as string;
+}
+
+async function callPlusVibeFn(fn: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const res = await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/${fn}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}` },
+    body: JSON.stringify(body),
+  });
+  const text = await res.text();
+  let data: Record<string, unknown>;
+  try { data = text ? JSON.parse(text) : {}; } catch { data = { error: text }; }
+  if (!res.ok || data.success === false) throw new Error(String(data.error || `${fn} failed (${res.status})`));
+  delete data.success;
+  return data;
+}
+
+async function listPlusVibeConnections(supabase: SupabaseClient, ctx: AuthContext): Promise<unknown> {
+  const { data, error } = await supabase
+    .from("email_tool_connections")
+    .select("id, name, external_workspace_id, external_workspace_name, external_webhook_id, webhook_last_received_at, last_alert, error_message, created_at")
+    .eq("organization_id", getEffectiveOrgId(ctx))
+    .eq("tool_type", "plusvibe")
+    .order("created_at");
+  if (error) throw new Error(`Could not read PlusVibe connections: ${error.message}`);
+  return {
+    connections: (data || []).map((c: Record<string, unknown>) => ({
+      id: c.id,
+      name: c.name,
+      workspace: { id: c.external_workspace_id, name: c.external_workspace_name },
+      reply_sync: c.external_webhook_id ? "registered" : "not registered",
+      last_webhook_at: c.webhook_last_received_at,
+      last_alert: c.last_alert,
+      error: c.error_message,
+    })),
+    note: (data || []).length ? undefined : "No PlusVibe connection. Connect one in Settings > Integrations.",
+  };
+}
+
+async function listPlusVibeCampaigns(supabase: SupabaseClient, ctx: AuthContext, params: Record<string, unknown>): Promise<unknown> {
+  const connectionId = await plusVibeConnectionId(supabase, ctx, params.connection_id as string | undefined);
+  return { connection_id: connectionId, ...(await callPlusVibeFn("plusvibe-campaigns", { action: "list", connectionId })) };
+}
+
+async function createPlusVibeCampaign(supabase: SupabaseClient, ctx: AuthContext, params: Record<string, unknown>): Promise<unknown> {
+  const sequenceId = params.sequence_id as string;
+  if (!sequenceId) throw new Error("sequence_id is required");
+  await assertOwned(supabase, getEffectiveOrgId(ctx), "email_sequences", [sequenceId], "Email sequence");
+  const connectionId = await plusVibeConnectionId(supabase, ctx, params.connection_id as string | undefined);
+  return callPlusVibeFn("plusvibe-campaigns", {
+    action: "create_from_sequence",
+    connectionId,
+    sequenceId,
+    name: params.name,
+    emailAccountIds: params.email_account_ids,
+    launch: params.launch === true,
+  });
+}
+
+async function updatePlusVibeCampaign(supabase: SupabaseClient, ctx: AuthContext, params: Record<string, unknown>): Promise<unknown> {
+  const action = params.action as string;
+  if (!["launch", "pause", "archive", "rename", "sync_sequence"].includes(action)) {
+    throw new Error("action must be one of launch, pause, archive, rename, sync_sequence");
+  }
+  if (!params.campaign_id) throw new Error("campaign_id is required");
+  if (action === "rename" && !params.name) throw new Error("name is required to rename");
+  const connectionId = await plusVibeConnectionId(supabase, ctx, params.connection_id as string | undefined);
+  return callPlusVibeFn("plusvibe-campaigns", { action, connectionId, campaignId: params.campaign_id, name: params.name });
+}
+
+async function pushLeadsToPlusVibe(supabase: SupabaseClient, ctx: AuthContext, params: Record<string, unknown>): Promise<unknown> {
+  const contactIds = Array.isArray(params.contact_ids) ? (params.contact_ids as string[]) : undefined;
+  const listId = params.list_id as string | undefined;
+  if (!params.campaign_id) throw new Error("campaign_id is required (from list_plusvibe_campaigns)");
+  if (!contactIds?.length && !listId) throw new Error("contact_ids or list_id is required");
+  const orgId = getEffectiveOrgId(ctx);
+  if (listId) await assertOwned(supabase, orgId, "lead_lists", [listId], "Lead list");
+  const connectionId = await plusVibeConnectionId(supabase, ctx, params.connection_id as string | undefined);
+  return callPlusVibeFn("push-to-plusvibe", {
+    connectionId,
+    campaignId: params.campaign_id,
+    contactIds,
+    listId,
+    skipIfInWorkspace: params.skip_if_in_workspace === true,
+  });
+}
+
+async function listPlusVibeMailboxes(supabase: SupabaseClient, ctx: AuthContext, params: Record<string, unknown>): Promise<unknown> {
+  const connectionId = await plusVibeConnectionId(supabase, ctx, params.connection_id as string | undefined);
+  return { connection_id: connectionId, ...(await callPlusVibeFn("plusvibe-mailboxes", { action: "list", connectionId, days: params.days })) };
+}
+
+async function setPlusVibeWarmup(supabase: SupabaseClient, ctx: AuthContext, params: Record<string, unknown>): Promise<unknown> {
+  const ids = Array.isArray(params.account_ids) ? params.account_ids : [];
+  if (!ids.length) throw new Error("account_ids is required (PlusVibe account ids from list_plusvibe_mailboxes)");
+  if (typeof params.enable !== "boolean") throw new Error("enable (true or false) is required");
+  const connectionId = await plusVibeConnectionId(supabase, ctx, params.connection_id as string | undefined);
+  return callPlusVibeFn("plusvibe-mailboxes", { action: "warmup", connectionId, accountIds: ids, enable: params.enable });
+}
+
 async function pushToGHL(
   supabase: SupabaseClient,
   ctx: AuthContext,
@@ -6020,7 +6263,7 @@ const DEFAULT_SEQUENCE_SETTINGS = {
   stop_on_auto_reply: true,
   stop_company_on_reply: false,
   open_tracking: false,
-  click_tracking: true,
+  click_tracking: false,
   custom_tracking_domain: null,
   daily_limit: 30,
   max_new_leads_per_day: null,
@@ -6609,10 +6852,20 @@ async function enrollLeads(
     }
   }
 
+  let excludedCount = 0;
+  if (dedupedLeadIds.length > 0) {
+    const ex = await findLeadsExcludedBySequence(supabase, orgId, sequence_id as string, dedupedLeadIds);
+    if (ex.excluded.size > 0) {
+      const before = dedupedLeadIds.length;
+      dedupedLeadIds = dedupedLeadIds.filter((id) => !ex.excluded.has(id));
+      excludedCount = before - dedupedLeadIds.length;
+    }
+  }
+
   if (dedupedLeadIds.length === 0) {
     return {
       enrolled: 0, sequence_id, no_email: noEmailCount, unresolved: unresolvedCount,
-      suppressed: suppressedCount, already_in_another_sequence: concurrentSkipped,
+      suppressed: suppressedCount, already_in_another_sequence: concurrentSkipped, excluded: excludedCount,
     };
   }
 
@@ -6627,13 +6880,8 @@ async function enrollLeads(
     : undefined;
   const availableMailboxIds = await getReadyMailboxIds(supabase, orgId, settingsMailboxIds);
 
-  // A configured pool is an explicit sender constraint. Fail visibly instead
-  // of reporting successful enrollment rows that cannot ever send or display a
-  // mailbox assignment. An empty pool intentionally retains the org-wide
-  // rotation behavior.
-  if (settingsMailboxIds?.length && availableMailboxIds.length === 0) {
-    throw new Error("None of the sequence's configured mailboxes are ready and connected");
-  }
+  // No mailbox can send yet is no reason to refuse the leads: the sender keeps
+  // them active and retries until one is ready. Reported as awaiting_mailbox.
 
   // next_send_at MUST be set or the sequence processor (which selects
   // next_send_at <= now()) will never pick the enrollment up — it'd strand
@@ -6678,6 +6926,8 @@ async function enrollLeads(
     unresolved: unresolvedCount,
     suppressed: suppressedCount,
     already_in_another_sequence: concurrentSkipped,
+    excluded: excludedCount,
+    awaiting_mailbox: availableMailboxIds.length === 0 && !continueConversationId ? (data || []).length : 0,
   };
 }
 
@@ -6842,6 +7092,35 @@ async function sendConversationReply(
   if (typeof content !== "string" || !content.trim()) throw new Error("content is required");
   if (content_type !== undefined && content_type !== "text" && content_type !== "html") {
     throw new Error("content_type must be 'text' or 'html'");
+  }
+
+  const { send_at, cancel_on_reply } = params;
+  if (send_at !== undefined && send_at !== null && send_at !== "") {
+    const sendAt = new Date(String(send_at));
+    const invalid = validateSendAt(sendAt);
+    if (invalid) throw new Error(invalid);
+    if (sendAt.getTime() > Date.now() + 30_000) {
+      const queued = await scheduleThreadedReply(supabase, {
+        organizationId: getEffectiveOrgId(ctx),
+        conversationId: conversation_id as string,
+        content,
+        contentType: (content_type as string) || "text",
+        subject: typeof subject === "string" ? subject : undefined,
+        senderType: "automation",
+        senderUserId: ctx.userId || null,
+        sendAt,
+        cancelOnReply: cancel_on_reply !== false,
+        metadata: { source: "mcp_external_agent" },
+      });
+      if ("error" in queued) throw new Error(queued.error);
+      return {
+        success: true,
+        scheduled: true,
+        scheduled_message_id: queued.item.id,
+        send_at: queued.item.scheduled_for,
+        cancel_on_reply: queued.item.cancel_on_reply,
+      };
+    }
   }
 
   // sendThreadedReply org-scopes the conversation lookup, so cross-tenant sends are rejected.
@@ -8027,7 +8306,8 @@ async function removeContactsFromList(
 // Lead Processing Setup (per-list processing policy)
 // ============================================================================
 
-const ENRICHMENT_PROVIDERS = ["apollo", "hunter", "prospeo", "moltsets"];
+// One list for every data surface (QuickEnrich, BlitzAPI, GetLeads, MoltSets, Prospeo, Hunter, Apollo).
+const ENRICHMENT_PROVIDERS: string[] = [...DATA_PROVIDER_IDS];
 const VERIFICATION_PROVIDERS = ["lite", "apify_million_verifier", "mailtester_ninja"];
 const EMAIL_STRATEGIES = ["none", "find_only", "verify_only", "find_then_verify", "verify_then_recover"];
 
@@ -8584,11 +8864,19 @@ async function searchLinkedInParameters(
     throw new Error("Missing ENCRYPTION_KEY environment variable");
   }
 
+  const unipileType = LINKEDIN_PARAM_TYPE_MAP[parameter_type];
+
+  // Unipile v2 accounts: GET /v2/{account_id}/linkedin/search/parameters
+  if (account.api_version === "v2") {
+    const client = new SearchV2Client({ apiKey: await searchV2ApiKey(account, encryptionKey) });
+    const found = await searchParametersV2(client, account.unipile_account_id, "classic", unipileType, String(keywords));
+    return { parameters: found.map(({ id, name }) => ({ id, name })), parameter_type, keywords };
+  }
+
   // Decrypt API key and call Unipile directly
   const apiKey = await decryptApiKey(account.access_token_encrypted, encryptionKey);
   const dsnUrl = normalizeDsnUrl(account.dsn_url);
 
-  const unipileType = LINKEDIN_PARAM_TYPE_MAP[parameter_type];
   const queryParams = new URLSearchParams({
     account_id: account.unipile_account_id,
     type: unipileType,
@@ -9229,218 +9517,6 @@ async function cancelApifyLeadsImport(
 }
 
 // ============================================================================
-// B2B Lead Pool Tools
-// ----------------------------------------------------------------------------
-// Wrap the list-building-pool-search edge function (search/count) and
-// pool-add-to-list (background list builder). Filter shape mirrors the UI's
-// PoolSearchFilter so the agent can drive the same flow as the dashboard.
-// ============================================================================
-
-const POOL_FILTER_KEYS = [
-  "sic_code_in", "industry_pattern", "industry_exact", "p_bucket",
-  "keyword", "match_combinator",
-  "state", "country", "city",
-  "employees_min", "employees_max",
-  "seniority_in",
-  "has_linkedin", "has_phone", "email_status",
-] as const;
-
-function extractPoolFilter(params: Record<string, unknown>): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const k of POOL_FILTER_KEYS) {
-    const v = params[k];
-    if (v !== undefined && v !== null && v !== "") out[k] = v;
-  }
-  return out;
-}
-
-// `country` is kept in POOL_FILTER_KEYS on purpose: stripping it here would
-// recreate the bug it caused. The pool has no country column, so the filter
-// never restricted anything — while still satisfying the "geography + size"
-// selectivity bound, so {country, employees_min} was accepted as a scoped
-// query and ran worldwide. Reject it where the caller can see the reason.
-function assertPoolFilterSupported(filter: Record<string, unknown>): void {
-  if (filter.country) {
-    throw new Error(
-      "country is not a supported pool filter — the pool has no country column, so it matches " +
-        "every row regardless of geography instead of narrowing to that country. Use state " +
-        "(US 2-letter code, e.g. 'TX') or city.",
-    );
-  }
-}
-
-// HMAC-sign request body for the Fly pool-query worker. Mirrors the signing
-// done by list-building-pool-search edge function. POOL_QUERY_WORKER_SECRET
-// must be set on the MCP function for the search/count tool to work.
-async function signPoolBody(body: Uint8Array): Promise<string> {
-  const secret = Deno.env.get("POOL_QUERY_WORKER_SECRET");
-  if (!secret) throw new Error("POOL_QUERY_WORKER_SECRET not configured on MCP function");
-  const key = await crypto.subtle.importKey(
-    "raw",
-    new TextEncoder().encode(secret),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
-  const sig = await crypto.subtle.sign("HMAC", key, body);
-  return Array.from(new Uint8Array(sig))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-}
-
-async function callPoolWorker(path: "/search" | "/count", filter: Record<string, unknown>): Promise<unknown> {
-  const base = poolQueryWorkerUrl();
-  const raw = new TextEncoder().encode(JSON.stringify(filter));
-  const sig = await signPoolBody(raw);
-  const resp = await fetch(`${base}${path}`, {
-    method: "POST",
-    headers: { "content-type": "application/json", "x-signature": sig },
-    body: raw,
-  });
-  if (!resp.ok) {
-    const text = await resp.text();
-    throw new Error(`pool worker ${path} ${resp.status}: ${text.slice(0, 500)}`);
-  }
-  return resp.json();
-}
-
-async function searchLeadPool(
-  _supabase: SupabaseClient,
-  _ctx: AuthContext,
-  params: Record<string, unknown>,
-): Promise<unknown> {
-  const filter = extractPoolFilter(params);
-  const limit = typeof params.limit === "number"
-    ? Math.min(1000, Math.max(1, params.limit as number))
-    : 25;
-
-  // Selectivity guard — same rule the edge function enforces.
-  assertPoolFilterSupported(filter);
-  const hasIndustry = Array.isArray(filter.sic_code_in) && (filter.sic_code_in as string[]).length > 0;
-  const hasKeyword = typeof filter.keyword === "string" && (filter.keyword as string).trim().length >= 2;
-  const hasGeoEmp = filter.state && typeof filter.employees_min === "number";
-  if (!hasIndustry && !hasKeyword && !hasGeoEmp) {
-    throw new Error("filter too broad — provide at least one of sic_code_in, keyword (≥2 chars), or (state + employees_min)");
-  }
-
-  const [searchResult, countResult] = await Promise.all([
-    callPoolWorker("/search", { ...filter, limit, offset: 0, skip_count: true, dedup_by_email: false }) as Promise<{ rows?: unknown[]; elapsed_ms?: number }>,
-    callPoolWorker("/count", filter) as Promise<{ total_distinct_emails?: number; elapsed_ms?: number }>,
-  ]);
-
-  return {
-    filter,
-    total_distinct_emails: countResult.total_distinct_emails ?? null,
-    sample_rows: searchResult.rows ?? [],
-    sample_size: limit,
-    elapsed_ms: { search: searchResult.elapsed_ms, count: countResult.elapsed_ms },
-    note: "Use build_lead_pool_list with the same filter to materialize all matches into a lead list.",
-  };
-}
-
-async function buildLeadPoolList(
-  supabase: SupabaseClient,
-  ctx: AuthContext,
-  params: Record<string, unknown>,
-): Promise<unknown> {
-  const orgId = getEffectiveOrgId(ctx);
-  const filter = extractPoolFilter(params);
-
-  // selectivity guard mirrors what the edge function enforces — fail early
-  // with a clearer message instead of returning a 400 from the worker.
-  assertPoolFilterSupported(filter);
-  const hasIndustry = Array.isArray(filter.sic_code_in) && (filter.sic_code_in as string[]).length > 0;
-  const hasKeyword = typeof filter.keyword === "string" && (filter.keyword as string).trim().length >= 2;
-  const hasGeoEmp = filter.state && typeof filter.employees_min === "number";
-  if (!hasIndustry && !hasKeyword && !hasGeoEmp) {
-    throw new Error(
-      "filter too broad — provide at least one of sic_code_in, keyword (≥2 chars), or (state + employees_min)",
-    );
-  }
-
-  // Resolve or create the destination list.
-  let targetListId: string;
-  let targetListName: string;
-  if (typeof params.list_id === "string" && params.list_id) {
-    const { data: list, error } = await supabase
-      .from("lead_lists")
-      .select("id, name")
-      .eq("id", params.list_id)
-      .eq("organization_id", orgId)
-      .single();
-    if (error || !list) throw new Error(`Lead list not found: ${params.list_id}`);
-    targetListId = list.id;
-    targetListName = list.name;
-  } else {
-    const name = typeof params.list_name === "string" && params.list_name.trim()
-      ? params.list_name.trim()
-      : `Pool build ${new Date().toISOString().split("T")[0]}`;
-    const { data: created, error } = await supabase
-      .from("lead_lists")
-      .insert({
-        name,
-        source_type: "pool_search",
-        source_config: filter,
-        organization_id: orgId,
-      })
-      .select("id, name")
-      .single();
-    if (error || !created) throw new Error(`Failed to create list: ${error?.message}`);
-    targetListId = created.id;
-    targetListName = created.name;
-  }
-
-  // Insert the job row directly. The cron-driven process-pool-add-to-list
-  // worker (1-minute tick) picks up pending rows and does the paginate +
-  // upsert + member-insert work. Same shape the pool-add-to-list edge
-  // function would create — we just skip the user-JWT layer since the MCP
-  // request was already authenticated via API key.
-  const { data: job, error: jobErr } = await supabase
-    .from("pool_add_to_list_jobs")
-    .insert({
-      organization_id: orgId,
-      target_list_id: targetListId,
-      query_body: filter,
-      status: "pending",
-      processed: 0,
-      errors: 0,
-      current_offset: 0,
-    })
-    .select("id")
-    .single();
-  if (jobErr || !job) {
-    throw new Error(`Failed to enqueue build job: ${jobErr?.message ?? "no job"}`);
-  }
-
-  return {
-    job_id: job.id,
-    list_id: targetListId,
-    list_name: targetListName,
-    filter,
-    note: "Build job enqueued. Poll get_lead_pool_build_job for progress.",
-  };
-}
-
-async function getLeadPoolBuildJob(
-  supabase: SupabaseClient,
-  ctx: AuthContext,
-  params: Record<string, unknown>,
-): Promise<unknown> {
-  const job_id = params.job_id;
-  if (typeof job_id !== "string" || !job_id) {
-    throw new Error("job_id is required");
-  }
-  const { data, error } = await supabase
-    .from("pool_add_to_list_jobs")
-    .select("id, status, total, processed, errors, current_offset, target_list_id, created_at, started_at, completed_at")
-    .eq("id", job_id)
-    .eq("organization_id", getEffectiveOrgId(ctx))
-    .single();
-  if (error || !data) throw new Error(`Job not found: ${job_id}`);
-  return data;
-}
-
-// ============================================================================
 // Campaign Sequence Compiler & Layout
 // ============================================================================
 
@@ -9449,7 +9525,6 @@ const STEP_TO_NODE_TYPE: Record<string, string> = {
   connection_request: "connectionRequest",
   message: "message",
   inmail: "inmail",
-  email: "email",
   whatsapp_message: "whatsappMessage",
   instagram_dm: "instagramDm",
   instagram_follow: "instagramFollow",
@@ -9475,15 +9550,23 @@ const STEP_TO_NODE_TYPE: Record<string, string> = {
   go_to: "goTo",
   if_connected: "conditionConnection",
   if_reply_received: "conditionReplyReceived",
-  if_email_opened: "conditionEmailOpened",
-  if_email_clicked: "conditionEmailClicked",
   if_open_profile: "conditionOpenProfile",
   if_channel_available: "conditionChannelAvailable",
   route_by_channel: "routeByChannel",
   if_enriched: "conditionEnriched",
   if_analyzed: "conditionAnalyzed",
   if_whatsapp_number: "whatsappCheckNumber",
+  if_icp_fit: "conditionIcpScore",
   end: "end",
+};
+
+// Retired campaign steps (see tasks/campaign-email-step-findings.md). The email step sent
+// through Unipile without unsubscribe, suppression or bounce checks, and nothing recorded
+// opens or clicks. Rejected with a pointer instead of "Unknown step type".
+const RETIRED_STEP_TYPES: Record<string, string> = {
+  email: 'The "email" step is retired. Use "send_to_zapmail" with enrollment_mode "existing" and existing_sequence_id to email people from a campaign.',
+  if_email_opened: '"if_email_opened" is retired: campaigns never record opens. Branch on opens inside the email sequence instead.',
+  if_email_clicked: '"if_email_clicked" is retired: campaigns never record clicks. Branch on clicks inside the email sequence instead.',
 };
 
 // Branch name → source handle mapping
@@ -9499,6 +9582,7 @@ const BRANCH_TO_HANDLE: Record<string, Record<string, string>> = {
   if_enriched: { enriched: "enriched", not_enriched: "notEnriched" },
   if_analyzed: { analyzed: "analyzed", not_analyzed: "notAnalyzed" },
   if_whatsapp_number: { has_whatsapp: "hasWhatsapp", no_whatsapp: "noWhatsapp" },
+  if_icp_fit: { pass: "pass", fail: "fail" },
 };
 
 // Condition step types
@@ -9571,8 +9655,8 @@ function buildNodeData(step: StepDef): Record<string, unknown> {
         subjectVariations: (step.subject_variations as string[]) || [],
         body: (step.body as string) || "",
         bodyVariations: (step.body_variations as string[]) || [],
-        trackOpens: step.track_opens ?? true,
-        trackClicks: step.track_clicks ?? true,
+        trackOpens: step.track_opens ?? false,
+        trackClicks: step.track_clicks ?? false,
         mailboxId: step.mailbox_id || undefined,
         messageMode: (step.message_mode as string) || "manual",
         prompt: step.prompt || undefined,
@@ -9682,6 +9766,15 @@ function buildNodeData(step: StepDef): Record<string, unknown> {
       return { targetNodeId: step.target_node_id || undefined };
     case "if_reply_received":
       return { withinDays: (step.within_days as number) ?? 7 };
+    case "if_icp_fit":
+      // fit_text is filled from who_should_pass / the campaign's who_should_reach
+      // by resolveStepFits before compiling.
+      return {
+        fitText: (step.fit_text as string) || "",
+        icpId: (step.fit_icp_id as string) || null,
+        fitProductId: (step.fit_product_id as string) || null,
+        minScore: 50,
+      };
     case "if_channel_available":
       return {
         ...(isContactCheck(step.check) ? { check: step.check } : {}),
@@ -9779,6 +9872,10 @@ function compileStepsToSequence(steps: StepDef[]): {
     let prevHandle = sourceHandle;
 
     for (const step of chain) {
+      if (RETIRED_STEP_TYPES[step.type]) {
+        errors.push(RETIRED_STEP_TYPES[step.type]);
+        continue;
+      }
       const nodeType = STEP_TO_NODE_TYPE[step.type];
       if (!nodeType) {
         errors.push(`Unknown step type: "${step.type}"`);
@@ -9787,6 +9884,9 @@ function compileStepsToSequence(steps: StepDef[]): {
 
       if (step.type === "if_channel_available" && step.check !== undefined && !isContactCheck(step.check)) {
         errors.push(`if_channel_available: unknown check "${step.check}". Use one of: ${CONTACT_CHECKS.join(", ")}`);
+      }
+      if (step.type === "if_icp_fit" && !String(step.fit_text ?? "").trim()) {
+        errors.push(`if_icp_fit needs "who_should_pass" ({ text } or a product_id / icp_id), or a campaign-level "who_should_reach"`);
       }
       if (step.type === "route_by_channel" && routeChannels({ channels: step.channels }).length === 0) {
         errors.push(`route_by_channel needs "channels", e.g. ["linkedin", "email"] (from ${ROUTE_CHANNELS.join(", ")})`);
@@ -10074,6 +10174,7 @@ const NODE_TYPE_LABELS: Record<string, string> = {
   routeByChannel: "Route by Channel",
   conditionEnriched: "If Enriched",
   conditionAnalyzed: "If Analyzed",
+  conditionIcpScore: "If ICP Fit",
   findEmail: "Find Email",
   analyzeContact: "Analyze Contact",
   createNotionPage: "Create Notion Page",
@@ -10109,6 +10210,8 @@ const HANDLE_LABELS: Record<string, string> = {
   whatsapp: "WhatsApp",
   telegram: "Telegram",
   none: "No channel",
+  pass: "Pass",
+  fail: "Fail",
 };
 
 function summarizeSequence(nodes: CompilerNode[], edges: CompilerEdge[]): string {
@@ -10272,7 +10375,7 @@ async function listCampaigns(
 
   let query = supabase
     .from("linkedin_campaigns")
-    .select("id, name, description, status, campaign_type, primary_channel, total_leads, processed_leads, contacted_leads, replied_count, connection_rate, lead_list_id, created_at, updated_at, started_at")
+    .select("id, name, description, status, campaign_type, primary_channel, total_leads, processed_leads, contacted_leads, replied_count, connection_rate, lead_list_id, lead_list_ids, entry_triggers, created_at, updated_at, started_at")
     .eq("organization_id", orgId)
     .order("created_at", { ascending: false })
     .range(offset, offset + limit - 1);
@@ -10282,8 +10385,36 @@ async function listCampaigns(
 
   const { data, error } = await query;
   if (error) throw new Error(`Failed to list campaigns: ${error.message}`);
+  const rows = data || [];
 
-  return { campaigns: data || [], count: (data || []).length, offset };
+  // People waiting for a decision (see list_trigger_events / review_trigger_events).
+  const inReview = new Map<string, number>();
+  const withTriggers = rows.filter((c) => Array.isArray(c.entry_triggers) && c.entry_triggers.length).map((c) => c.id);
+  if (withTriggers.length) {
+    const { data: reviews } = await supabase
+      .from("campaign_trigger_events")
+      .select("campaign_id")
+      .eq("organization_id", orgId)
+      .in("campaign_id", withTriggers)
+      .eq("status", "review")
+      .limit(1000);
+    for (const r of reviews ?? []) inReview.set(r.campaign_id, (inReview.get(r.campaign_id) ?? 0) + 1);
+  }
+
+  const campaigns = rows.map(({ entry_triggers, lead_list_ids, ...c }) => {
+    const triggers = (Array.isArray(entry_triggers) ? entry_triggers : []) as CampaignEntryTrigger[];
+    const hasList = !!c.lead_list_id || (lead_list_ids?.length ?? 0) > 0;
+    const enabled = triggers.filter((t) => t.enabled);
+    return {
+      ...c,
+      lead_list_ids: lead_list_ids ?? [],
+      entry: hasList && enabled.length ? "list_and_triggers" : enabled.length ? "triggers" : hasList ? "list" : "none",
+      triggers: triggers.map((t) => ({ id: t.id, name: t.name, type: t.type, enabled: t.enabled })),
+      ...(triggers.length ? { in_review: inReview.get(c.id) ?? 0 } : {}),
+    };
+  });
+
+  return { campaigns, count: campaigns.length, offset };
 }
 
 async function getCampaign(
@@ -10306,6 +10437,26 @@ async function getCampaign(
 
   const includeSequence = params.include_sequence !== false;
   const result: Record<string, unknown> = { ...campaign };
+
+  // Triggers in the shape create_campaign / update_campaign take.
+  const triggers = (Array.isArray(campaign.entry_triggers) ? campaign.entry_triggers : []) as CampaignEntryTrigger[];
+  result.entry_triggers = triggers.map(describeEntryTrigger);
+  const aiFit = (campaign.enroll_filter_criteria as { ai_fit?: FitCriteria } | null)?.ai_fit;
+  result.who_should_reach = aiFit?.text
+    ? { text: aiFit.text, product_id: aiFit.product_id ?? null, icp_id: aiFit.icp_id ?? null }
+    : null;
+  if (triggers.length) {
+    const { data: recent } = await supabase
+      .from("campaign_trigger_events")
+      .select("status")
+      .eq("organization_id", orgId)
+      .eq("campaign_id", campaignId)
+      .order("created_at", { ascending: false })
+      .limit(500);
+    const counts: Record<string, number> = {};
+    for (const r of recent ?? []) counts[r.status] = (counts[r.status] ?? 0) + 1;
+    result.trigger_activity = { last_500_events: counts, in_review: counts.review ?? 0, see: "list_trigger_events" };
+  }
 
   // Generate human-readable summary
   if (campaign.sequence_nodes && campaign.sequence_edges) {
@@ -10453,6 +10604,164 @@ async function createDbrCampaign(supabase: SupabaseClient, ctx: AuthContext, par
   });
 }
 
+// ---------------------------------------------------------------------------
+// Entry triggers + plain-language ICP criteria (same shapes the campaign
+// builder saves: src/lib/campaign-entry.ts createEntryRule / normalizeEntryRules)
+// ---------------------------------------------------------------------------
+
+const ENTRY_TRIGGER_TITLES: Record<string, string> = {
+  connection_request: "Connection request",
+  message_received: "Incoming message",
+  post_comment: "Post comment",
+  keyword_match: "Keyword match",
+  signal: "Buying signal",
+  list_member_added: "Added to a list",
+  integration_event: "n8n / GHL event",
+  reply_intent: "Positive reply",
+};
+
+/** Some MCP clients send object/array arguments as JSON strings. */
+function jsonArg(v: unknown): unknown {
+  if (typeof v !== "string") return v;
+  const t = v.trim();
+  if (!t.startsWith("{") && !t.startsWith("[") && t !== "null") return v;
+  try { return JSON.parse(t); } catch { return v; }
+}
+
+const strList = (v: unknown): string[] =>
+  Array.isArray(v) ? [...new Set(v.filter((x): x is string => typeof x === "string").map((x) => x.trim()).filter(Boolean))] : [];
+
+/** Fills if_icp_fit steps (also inside branches) from who_should_pass, else the campaign's who_should_reach. */
+async function resolveStepFits(
+  supabase: SupabaseClient,
+  orgId: string,
+  steps: StepDef[],
+  campaignFit: FitCriteria | null,
+): Promise<StepDef[]> {
+  const walk = async (chain: StepDef[]): Promise<StepDef[]> => {
+    const out: StepDef[] = [];
+    for (const step of chain) {
+      let next: StepDef = { ...step, ...(step.branches !== undefined ? { branches: jsonArg(step.branches) } : {}) };
+      if (step.type === "if_icp_fit") {
+        const fit = (await resolveFitCriteria(supabase, orgId, jsonArg(step.who_should_pass) as Record<string, unknown>, "if_icp_fit")) ?? campaignFit;
+        if (fit) next = { ...next, fit_text: fit.text, fit_icp_id: fit.icp_id, fit_product_id: fit.product_id };
+      }
+      if (next.branches && typeof next.branches === "object") {
+        const branches: Record<string, StepDef[]> = {};
+        for (const [k, v] of Object.entries(next.branches as Record<string, StepDef[]>)) {
+          branches[k] = Array.isArray(v) ? await walk(v) : v;
+        }
+        next.branches = branches;
+      }
+      out.push(next);
+    }
+    return out;
+  };
+  return walk(steps);
+}
+
+/**
+ * Builds entry triggers from MCP input. A trigger keeps its id (and any field
+ * not given) when the id matches an existing trigger. The ICP check uses
+ * who_should_pass, else the campaign's who_should_reach; with neither it is
+ * off (invitations always need one, which validation reports).
+ */
+async function buildEntryTriggers(
+  supabase: SupabaseClient,
+  orgId: string,
+  input: unknown,
+  existing: CampaignEntryTrigger[],
+  campaignFit: FitCriteria | null,
+): Promise<{ triggers: CampaignEntryTrigger[]; notes: string[] }> {
+  input = jsonArg(input);
+  if (!Array.isArray(input)) throw new Error("entry_triggers must be an array");
+  if (input.length > 20) throw new Error("Use at most 20 entry triggers per campaign");
+  const notes: string[] = [];
+  const triggers: CampaignEntryTrigger[] = [];
+  for (const [i, raw] of input.entries()) {
+    if (!raw || typeof raw !== "object") throw new Error(`entry_triggers[${i}] must be an object`);
+    const t = raw as Record<string, unknown>;
+    const prev = typeof t.id === "string" ? existing.find((e) => e.id === t.id) : undefined;
+    const type = (t.type ?? prev?.type) as CampaignEntryTrigger["type"];
+    if (!(CAMPAIGN_ENTRY_TYPES as readonly string[]).includes(type)) {
+      throw new Error(`entry_triggers[${i}].type must be one of: ${CAMPAIGN_ENTRY_TYPES.join(", ")}`);
+    }
+    const label = `entry_triggers[${i}] (${type})`;
+    const isInvite = type === "connection_request";
+    const isReply = type === "reply_intent";
+    const pick = <T>(key: string, fallback: T): T => (t[key] !== undefined ? (t[key] as T) : fallback);
+
+    const given = await resolveFitCriteria(supabase, orgId, jsonArg(t.who_should_pass) as Record<string, unknown>, label);
+    const prevFit = prev?.qualification?.text?.trim()
+      ? { text: prev.qualification.text, product_id: prev.qualification.productId || null, icp_id: (prev.qualification as { icpId?: string | null }).icpId ?? null }
+      : null;
+    // Editing an existing trigger without touching its ICP check keeps it as is.
+    const keepCheck = !!prev && !given && t.icp_check === undefined;
+    const fit = given ?? prevFit ?? (isReply ? null : campaignFit);
+    const icpWanted = t.icp_check === false ? false : t.icp_check === true || isInvite || (!isReply && !!fit);
+    if (!keepCheck && !fit && !isInvite && !isReply && t.icp_check !== false) {
+      notes.push(`${label}: no ICP check (no who_should_pass and no campaign who_should_reach), so everyone who triggers it gets in.`);
+    }
+
+    const trigger: CampaignEntryTrigger & { qualification: CampaignEntryTrigger["qualification"] & { icpId?: string | null } } = {
+      id: prev?.id ?? crypto.randomUUID(),
+      createdAt: prev?.createdAt ?? new Date().toISOString(),
+      name: typeof t.name === "string" && t.name.trim() ? t.name.trim() : prev?.name ?? ENTRY_TRIGGER_TITLES[type],
+      type,
+      enabled: pick("enabled", prev?.enabled ?? true) === true,
+      accountIds: t.account_ids !== undefined ? strList(t.account_ids) : prev?.accountIds ?? [],
+      channel: pick("channel", prev?.channel ?? (isInvite || type === "post_comment" ? "linkedin" : isReply ? "email" : "any")) as string,
+      keywords: t.keywords !== undefined ? strList(t.keywords) : prev?.keywords ?? [],
+      keywordSource: pick("keyword_source", prev?.keywordSource ?? "messages") as CampaignEntryTrigger["keywordSource"],
+      postIds: t.post_ids !== undefined ? strList(t.post_ids).map(normalizeEntryPostId) : prev?.postIds ?? [],
+      profileUrls: t.profile_urls !== undefined ? strList(t.profile_urls).map((u) => normalizeEntryProfileUrl(u) || u) : prev?.profileUrls ?? [],
+      signalTypes: t.signal_types !== undefined ? strList(t.signal_types) : prev?.signalTypes ?? [],
+      listIds: t.list_ids !== undefined ? strList(t.list_ids) : prev?.listIds ?? [],
+      eventName: pick("event_name", prev?.eventName ?? "") as string,
+      qualification: keepCheck ? prev!.qualification : {
+        enabled: icpWanted,
+        productId: fit?.product_id ?? "",
+        minScore: 70,
+        text: fit?.text ?? "",
+        icpId: fit?.icp_id ?? null,
+      },
+      onMatch: pick("on_match", prev?.onMatch ?? (isInvite ? "accept_and_enroll" : "enroll")) as CampaignEntryTrigger["onMatch"],
+      onMismatch: pick("on_mismatch", prev?.onMismatch ?? "ignore") as CampaignEntryTrigger["onMismatch"],
+      ...(isReply ? {
+        intents: t.intents !== undefined ? strList(t.intents) : prev?.intents ?? ["interested", "meeting_booked"],
+        minConfidence: pick("min_confidence", prev?.minConfidence ?? 0.6) as number,
+        sequenceIds: t.sequence_ids !== undefined ? strList(t.sequence_ids) : prev?.sequenceIds ?? [],
+        mailboxIds: t.mailbox_ids !== undefined ? strList(t.mailbox_ids) : prev?.mailboxIds ?? [],
+        stepNumbers: t.step_numbers !== undefined ? (Array.isArray(t.step_numbers) ? t.step_numbers.map(Number) : []) : prev?.stepNumbers ?? [],
+        sourceCampaignIds: t.source_campaign_ids !== undefined ? strList(t.source_campaign_ids) : prev?.sourceCampaignIds ?? [],
+        cooldownDays: pick("cooldown_days", prev?.cooldownDays ?? 30) as number,
+        guards: prev?.guards ?? { followupSequence: true, aiActive: true, teammateReplied: true },
+      } : {}),
+    };
+
+    // Every id the worker later loads by id alone must belong to this org.
+    await assertOwned(supabase, orgId, "unipile_accounts", trigger.accountIds, `${label} account`);
+    await assertOwned(supabase, orgId, "lead_lists", trigger.listIds ?? [], `${label} list`);
+    await assertOwned(supabase, orgId, "email_sequences", trigger.sequenceIds ?? [], `${label} sequence`);
+    await assertOwned(supabase, orgId, "email_mailboxes", trigger.mailboxIds ?? [], `${label} mailbox`);
+    await assertOwned(supabase, orgId, "linkedin_campaigns", trigger.sourceCampaignIds ?? [], `${label} source campaign`);
+    triggers.push(trigger);
+  }
+  if (new Set(triggers.map((t) => t.id)).size !== triggers.length) throw new Error("Each entry trigger needs a unique id");
+  return { triggers, notes };
+}
+
+/** Same checks the campaign builder runs before launch (src/lib/campaign-validation.ts). */
+function entryTriggerErrors(triggers: CampaignEntryTrigger[], senderIds: string[]): string[] {
+  return triggers.filter((t) => t.enabled).flatMap((t) => {
+    const errors: string[] = [];
+    const problem = entryTriggerProblem(t);
+    if (problem) errors.push(`${t.name}: ${problem}`);
+    if (t.accountIds.some((id) => !senderIds.includes(id))) errors.push(`${t.name}: receiving accounts must also be campaign senders (sender_account_ids)`);
+    return errors;
+  });
+}
+
 async function createCampaign(
   supabase: SupabaseClient,
   ctx: AuthContext,
@@ -10462,7 +10771,11 @@ async function createCampaign(
   const name = params.name as string;
   if (!name || name.length < 3) throw new Error("Campaign name must be at least 3 characters");
 
-  const steps = (params.steps as StepDef[]) || [];
+  const campaignFit = await resolveFitCriteria(supabase, orgId, jsonArg(params.who_should_reach) as Record<string, unknown>, "who_should_reach");
+  const steps = await resolveStepFits(supabase, orgId, (jsonArg(params.steps) as StepDef[]) || [], campaignFit);
+  const entry = params.entry_triggers !== undefined
+    ? await buildEntryTriggers(supabase, orgId, params.entry_triggers, [], campaignFit)
+    : { triggers: [] as CampaignEntryTrigger[], notes: [] as string[] };
   let sequenceNodes: CompilerNode[] = [];
   let sequenceEdges: CompilerEdge[] = [];
   let validationErrors: string[] = [];
@@ -10497,6 +10810,8 @@ async function createCampaign(
     channel_fallback_enabled: params.channel_fallback_enabled ?? false,
     fallback_order: params.fallback_order || [],
     campaign_settings: params.campaign_settings || {},
+    entry_triggers: entry.triggers,
+    enroll_filter_criteria: campaignFit ? { ai_fit: campaignFit } : {},
     created_by: ctx.userId,
   };
 
@@ -10528,6 +10843,8 @@ async function createCampaign(
   if (error) throw new Error(`Failed to create campaign: ${error.message}`);
 
   const summary = summarizeSequence(sequenceNodes, sequenceEdges);
+  validationErrors.push(...entryTriggerErrors(entry.triggers, senderAccountIdsFrom(params)));
+  validationWarnings.push(...entry.notes);
 
   return {
     campaign,
@@ -10540,12 +10857,54 @@ async function createCampaign(
         n.type !== "whatsappCheckNumber"
       ).length,
     },
+    ...(campaignFit ? { who_should_reach: campaignFit.text } : {}),
+    entry_triggers: entry.triggers.map(describeEntryTrigger),
     validation: {
       valid: validationErrors.length === 0,
       errors: validationErrors,
       warnings: validationWarnings,
     },
   };
+}
+
+/**
+ * A trigger in the same snake_case shape create_campaign / update_campaign
+ * take, so it can be read, edited and passed back by id. Empty fields omitted.
+ */
+function describeEntryTrigger(t: CampaignEntryTrigger) {
+  const q = t.qualification as CampaignEntryTrigger["qualification"] & { icpId?: string | null } | undefined;
+  const text = q?.text?.trim() || "";
+  const out: Record<string, unknown> = {
+    id: t.id,
+    name: t.name,
+    type: t.type,
+    enabled: t.enabled,
+    icp_check: q?.enabled === false ? "off" : text ? "ai" : q?.productId ? "legacy_product_score" : "missing",
+    who_should_pass: q?.enabled !== false && text
+      ? { text, product_id: q?.productId || null, icp_id: q?.icpId ?? null }
+      : null,
+    ...(q?.enabled !== false && !text && q?.productId ? { legacy_product_score: { product_id: q.productId, min_score: q.minScore } } : {}),
+    on_match: t.onMatch,
+    on_mismatch: t.onMismatch,
+    channel: t.channel,
+  };
+  // What would stop it running (same check as the trigger worker).
+  const problem = t.enabled ? entryTriggerProblem(t) : null;
+  if (problem) out.problem = problem;
+  const lists: Array<[string, unknown[] | undefined]> = [
+    ["account_ids", t.accountIds], ["keywords", t.keywords], ["post_ids", t.postIds],
+    ["profile_urls", t.profileUrls], ["signal_types", t.signalTypes], ["list_ids", t.listIds],
+    ["intents", t.intents], ["sequence_ids", t.sequenceIds], ["mailbox_ids", t.mailboxIds],
+    ["step_numbers", t.stepNumbers], ["source_campaign_ids", t.sourceCampaignIds],
+  ];
+  for (const [key, value] of lists) if (value?.length) out[key] = value;
+  if (t.keywords?.length || t.type === "keyword_match") out.keyword_source = t.keywordSource ?? "messages";
+  if (t.eventName) out.event_name = t.eventName;
+  if (t.type === "reply_intent") {
+    out.min_confidence = t.minConfidence;
+    out.cooldown_days = t.cooldownDays;
+  }
+  return out;
 }
 
 async function updateCampaign(
@@ -10560,7 +10919,7 @@ async function updateCampaign(
   // Check campaign exists and is editable
   const { data: existing, error: fetchError } = await supabase
     .from("linkedin_campaigns")
-    .select("id, status")
+    .select("id, status, entry_triggers, enroll_filter_criteria, sender_account_ids, sender_accounts")
     .eq("id", campaignId)
     .eq("organization_id", orgId)
     .single();
@@ -10569,6 +10928,7 @@ async function updateCampaign(
   if (existing.status === "active") {
     throw new Error("Cannot update an active campaign. Pause it first.");
   }
+  const existingCriteria = (existing.enroll_filter_criteria ?? {}) as Record<string, unknown>;
 
   const updates: Record<string, unknown> = {};
   const directFields = [
@@ -10591,14 +10951,39 @@ async function updateCampaign(
   let validationErrors: string[] = [];
   let validationWarnings: string[] = [];
 
+  // who_should_reach: null clears it; an object replaces it.
+  let campaignFit = (existingCriteria.ai_fit as FitCriteria | undefined) ?? null;
+  if (params.who_should_reach !== undefined) {
+    const wanted = jsonArg(params.who_should_reach);
+    campaignFit = wanted === null
+      ? null
+      : await resolveFitCriteria(supabase, orgId, wanted as Record<string, unknown>, "who_should_reach");
+    const { ai_fit: _drop, ...rest } = existingCriteria;
+    updates.enroll_filter_criteria = campaignFit ? { ...rest, ai_fit: campaignFit } : rest;
+  }
+
+  let entryTriggersOut: CampaignEntryTrigger[] | null = null;
+  if (params.entry_triggers !== undefined) {
+    const prev = (Array.isArray(existing.entry_triggers) ? existing.entry_triggers : []) as CampaignEntryTrigger[];
+    const built = await buildEntryTriggers(supabase, orgId, params.entry_triggers, prev, campaignFit);
+    updates.entry_triggers = built.triggers;
+    entryTriggersOut = built.triggers;
+    const senders = senderAccountIdsFrom({
+      sender_account_ids: params.sender_account_ids ?? existing.sender_account_ids,
+      sender_accounts: params.sender_accounts ?? existing.sender_accounts,
+    });
+    validationErrors.push(...entryTriggerErrors(built.triggers, senders));
+    validationWarnings.push(...built.notes);
+  }
+
   // Recompile steps if provided
   if (params.steps) {
-    const steps = params.steps as StepDef[];
+    const steps = await resolveStepFits(supabase, orgId, jsonArg(params.steps) as StepDef[], campaignFit);
     const compiled = compileStepsToSequence(steps);
     updates.sequence_nodes = compiled.nodes;
     updates.sequence_edges = compiled.edges;
-    validationErrors = compiled.errors;
-    validationWarnings = compiled.warnings;
+    validationErrors.push(...compiled.errors);
+    validationWarnings.push(...compiled.warnings);
   }
 
   if (Object.keys(updates).length === 0) {
@@ -10616,7 +11001,9 @@ async function updateCampaign(
   if (error) throw new Error(`Failed to update campaign: ${error.message}`);
 
   const result: Record<string, unknown> = { campaign };
-  if (params.steps) {
+  if (params.who_should_reach !== undefined) result.who_should_reach = campaignFit?.text ?? null;
+  if (entryTriggersOut) result.entry_triggers = entryTriggersOut.map(describeEntryTrigger);
+  if (params.steps || params.entry_triggers !== undefined) {
     result.validation = {
       valid: validationErrors.length === 0,
       errors: validationErrors,
@@ -10625,6 +11012,113 @@ async function updateCampaign(
   }
 
   return result;
+}
+
+const TRIGGER_EVENT_STATUSES = ["pending", "processing", "review", "enrolled", "ignored", "declined", "error"];
+
+/** Who triggered a campaign, what was decided and why (the app's Activity & review tab). */
+async function listTriggerEvents(supabase: SupabaseClient, ctx: AuthContext, params: Record<string, unknown>): Promise<unknown> {
+  const orgId = ctx.effectiveOrgId;
+  const campaignId = params.campaign_id as string;
+  if (!campaignId) throw new Error("campaign_id is required");
+  const status = params.status as string | undefined;
+  if (status && !TRIGGER_EVENT_STATUSES.includes(status)) throw new Error(`status must be one of: ${TRIGGER_EVENT_STATUSES.join(", ")}`);
+  const limit = Math.max(1, Math.min(Number(params.limit) || 25, 100));
+
+  const { data: campaign } = await supabase
+    .from("linkedin_campaigns")
+    .select("id, name, entry_triggers")
+    .eq("id", campaignId)
+    .eq("organization_id", orgId)
+    .maybeSingle();
+  if (!campaign) throw new Error("Campaign not found");
+  const names = new Map(((campaign.entry_triggers ?? []) as CampaignEntryTrigger[]).map((t) => [t.id, t.name]));
+
+  let query = supabase
+    .from("campaign_trigger_events")
+    .select("id, trigger_id, event_type, status, reason, icp_score, decision_state, created_at, processed_at, reviewed_at, context, contact_id, contact:crm_contacts(display_name, first_name, last_name, job_title, company_name, company, linkedin_url, primary_email)")
+    .eq("organization_id", orgId)
+    .eq("campaign_id", campaignId)
+    .order("created_at", { ascending: false })
+    .limit(limit);
+  if (status) query = query.eq("status", status);
+  if (params.trigger_id) query = query.eq("trigger_id", params.trigger_id as string);
+  const { data, error } = await query;
+  if (error) throw new Error(`Failed to list trigger events: ${error.message}`);
+
+  const events = (data ?? []).map((e: Record<string, any>) => {
+    const p = Array.isArray(e.contact) ? e.contact[0] : e.contact;
+    const ctxData = (e.context ?? {}) as Record<string, unknown>;
+    return {
+      id: e.id,
+      status: e.status,
+      reason: e.reason,
+      icp_score: e.icp_score,
+      trigger: { id: e.trigger_id, name: names.get(e.trigger_id) ?? null, type: e.event_type },
+      contact: {
+        id: e.contact_id,
+        name: p?.display_name || [p?.first_name, p?.last_name].filter(Boolean).join(" ") || null,
+        title: p?.job_title ?? null,
+        company: p?.company_name || p?.company || null,
+        linkedin_url: p?.linkedin_url ?? null,
+        email: p?.primary_email ?? null,
+      },
+      // What they did: the comment / message text, post, signal or event name.
+      what: Object.fromEntries(
+        ["text", "postId", "signalType", "eventName", "listId", "channel"]
+          .filter((k) => ctxData[k] !== undefined && ctxData[k] !== null && ctxData[k] !== "")
+          .map((k) => [k, typeof ctxData[k] === "string" ? (ctxData[k] as string).slice(0, 500) : ctxData[k]]),
+      ),
+      ...(e.decision_state ? { decision_state: e.decision_state } : {}),
+      created_at: e.created_at,
+      processed_at: e.processed_at,
+      ...(e.reviewed_at ? { reviewed_at: e.reviewed_at } : {}),
+    };
+  });
+  return {
+    campaign: { id: campaign.id, name: campaign.name },
+    events,
+    count: events.length,
+    note: "status 'review' = waiting for a decision (approve or ignore with review_trigger_events). pending/processing = being checked; enrolled/ignored/declined = done.",
+  };
+}
+
+/** Approve or ignore people waiting in a campaign's trigger review queue. */
+async function reviewTriggerEvents(supabase: SupabaseClient, ctx: AuthContext, params: Record<string, unknown>): Promise<unknown> {
+  const orgId = ctx.effectiveOrgId;
+  const action = params.action as EntryReviewAction;
+  if (action !== "approve" && action !== "ignore") throw new Error("action must be 'approve' or 'ignore'");
+  const ids = strList(jsonArg(params.event_ids));
+  if (ids.length === 0) throw new Error("event_ids is required");
+  if (ids.length > 50) throw new Error("Review at most 50 events at a time");
+  if (!ctx.permissions.some((p) => ["campaigns:write", "admin:*", "*"].includes(p))) {
+    throw new Error("This API key needs campaigns:write to review trigger events");
+  }
+  // Same rule as the app's review buttons. Agency keys acting in a client
+  // workspace were already checked against the parent organization.
+  const viaAgency = ctx.effectiveOrgId !== ctx.organizationId && ctx.isAgency;
+  if (!viaAgency && !(await canManageCampaigns(supabase, orgId, ctx.userId))) {
+    throw new Error("Reviewing trigger events needs an owner, admin or campaigns:write member");
+  }
+  const results = [];
+  for (const id of ids) {
+    try {
+      const updated = await reviewCampaignEntryEvent(supabase, {
+        organizationId: orgId, userId: ctx.userId, eventId: id,
+        campaignId: (params.campaign_id as string) || null, action,
+      });
+      results.push({ id, ok: true, status: updated.status });
+    } catch (e) {
+      results.push({ id, ok: false, error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+  return {
+    action,
+    results,
+    approved_note: action === "approve"
+      ? "Approved people are re-queued: the worker still applies suppression, exclusions and duplicate checks, then enrolls (or accepts the invitation)."
+      : undefined,
+  };
 }
 
 async function updateCampaignStatus(
@@ -10643,7 +11137,7 @@ async function updateCampaignStatus(
 
   const { data: campaign, error: fetchError } = await supabase
     .from("linkedin_campaigns")
-    .select("id, status, lead_list_id, sender_account_ids, sequence_nodes, sequence_edges")
+    .select("id, status, lead_list_id, lead_list_ids, sender_account_ids, sender_accounts, sequence_nodes, sequence_edges, entry_triggers")
     .eq("id", campaignId)
     .eq("organization_id", orgId)
     .single();
@@ -10653,8 +11147,14 @@ async function updateCampaignStatus(
   // Validate before activating
   if (targetStatus === "active") {
     const problems: string[] = [];
-    if (!campaign.lead_list_id) problems.push("No lead list selected");
-    if (!campaign.sender_account_ids || campaign.sender_account_ids.length === 0) {
+    const triggers = (Array.isArray(campaign.entry_triggers) ? campaign.entry_triggers : []) as CampaignEntryTrigger[];
+    const senderIds = senderAccountIdsFrom(campaign as Record<string, unknown>);
+    const triggerProblems = entryTriggerErrors(triggers, senderIds);
+    problems.push(...triggerProblems);
+    // People get in from a lead list, an enabled trigger, or both.
+    const hasList = !!campaign.lead_list_id || (campaign.lead_list_ids?.length ?? 0) > 0;
+    if (!hasList && !triggers.some((t) => t.enabled)) problems.push("No lead list or enabled entry trigger");
+    if (senderIds.length === 0) {
       problems.push("No sender accounts selected");
     }
     const nodes = (campaign.sequence_nodes || []) as CompilerNode[];
@@ -10728,6 +11228,44 @@ async function deleteCampaigns(
 // MCP Protocol Handler
 // ============================================================================
 
+const FIT_SCHEMA_PROPERTIES = {
+  text: { type: "string", description: "Plain-language description of the people, e.g. 'Owners of recruitment agencies, 5-50 staff, UK or US'. Up to 2,000 chars. Wins over product_id / icp_id." },
+  product_id: { type: "string", description: "Library product/service UUID (list_products). Without text, the description is built from the product and the ICPs linked to it." },
+  icp_id: { type: "string", description: "Saved ICP UUID (list_icps). Without text or product, the description is built from this ICP." },
+};
+
+const ENTRY_TRIGGER_SCHEMA = {
+  type: "object",
+  description: "How people get into the campaign when they act. Pass the same id to edit an existing trigger (fields you omit are kept).",
+  properties: {
+    id: { type: "string", description: "Existing trigger id to update (from get_campaign entry_triggers). Omit to add a new one." },
+    type: { type: "string", enum: [...CAMPAIGN_ENTRY_TYPES], description: "connection_request: incoming LinkedIn invite (needs account_ids, always ICP-checked). message_received: someone messages a connected inbox (account_ids). post_comment: comments on LinkedIn posts/profiles you watch (post_ids and/or profile_urls, scraped hourly). keyword_match: keywords in messages, comments or an integration (keywords + keyword_source). signal: person added by the buying-signal engine (signal_types). list_member_added: person added to a lead list (list_ids). integration_event: n8n/GHL event (event_name). reply_intent: positive reply to cold email or LinkedIn (intents)." },
+    name: { type: "string" },
+    enabled: { type: "boolean", description: "Default true" },
+    who_should_pass: { type: "object", properties: FIT_SCHEMA_PROPERTIES, description: "ICP check: AI checks each person against this when they trigger (unclear -> company analysis -> review). Defaults to the campaign's who_should_reach." },
+    icp_check: { type: "boolean", description: "false to let everyone in without an ICP check (not allowed for connection_request)." },
+    on_match: { type: "string", enum: ["enroll", "accept_and_enroll", "review"], description: "Fits: enroll (default), accept_and_enroll (connection_request only, its default), or review first." },
+    on_mismatch: { type: "string", enum: ["ignore", "decline"], description: "Not a fit: ignore (default) or decline (connection_request only)." },
+    account_ids: { type: "array", items: { type: "string" }, description: "Receiving accounts (list_sender_accounts) for connection_request, message_received, keyword_match on messages. Must also be campaign senders." },
+    channel: { type: "string", enum: ["any", "linkedin", "email", "whatsapp", "instagram", "telegram", "sms"] },
+    keywords: { type: "array", items: { type: "string" }, description: "Phrases, any match, whole words, case-insensitive. Optional filter on comments/messages; required for keyword_match." },
+    keyword_source: { type: "string", enum: ["messages", "comments", "integration"] },
+    post_ids: { type: "array", items: { type: "string" }, description: "LinkedIn post URLs or activity ids (max 20)" },
+    profile_urls: { type: "array", items: { type: "string" }, description: "linkedin.com/in/… or linkedin.com/company/… whose new posts are watched (max 10)" },
+    signal_types: { type: "array", items: { type: "string" }, description: "funding, acquisition, hiring, hiring_demand, job_change, executive_hire, customer_win, award, growth (empty = all)" },
+    list_ids: { type: "array", items: { type: "string" }, description: "list_member_added: lead list UUIDs" },
+    event_name: { type: "string", description: "integration_event: the event name your workflow sends" },
+    intents: { type: "array", items: { type: "string", enum: ["interested", "meeting_booked", "neutral", "not_interested"] }, description: "reply_intent: reply types (default interested, meeting_booked)" },
+    min_confidence: { type: "number", description: "reply_intent: 0-1 (default 0.6)" },
+    sequence_ids: { type: "array", items: { type: "string" }, description: "reply_intent: only replies from these email sequences" },
+    mailbox_ids: { type: "array", items: { type: "string" } },
+    step_numbers: { type: "array", items: { type: "number" }, description: "reply_intent: 1-based email numbers" },
+    source_campaign_ids: { type: "array", items: { type: "string" } },
+    cooldown_days: { type: "number" },
+  },
+  required: ["type"],
+};
+
 const TOOL_DEFINITIONS = {
   // Help & Documentation
   get_help: {
@@ -10737,8 +11275,8 @@ const TOOL_DEFINITIONS = {
       properties: {
         topic: {
           type: "string",
-          enum: ["overview", "ideas", "library", "content_generation", "blueprints", "organizations", "campaigns", "autopilots", "scheduler", "all"],
-          description: "Help topic: overview (start here), ideas, library, content_generation, blueprints, organizations, campaigns (outreach sequences), autopilots, scheduler (social posting calendar), or all"
+          enum: ["overview", "ideas", "library", "content_generation", "blueprints", "organizations", "campaigns", "autopilots", "scheduler", "creative", "all"],
+          description: "Help topic: overview (start here), ideas, library, content_generation, blueprints, organizations, campaigns (outreach sequences), autopilots, scheduler (social posting calendar), creative (organic and paid strategy), or all"
         },
       },
     },
@@ -11947,7 +12485,7 @@ const TOOL_DEFINITIONS = {
       properties: {
         from: { type: "string", description: "Start, ISO 8601 (default: 7 days ago)" },
         to: { type: "string", description: "End, ISO 8601 (default: 30 days ahead; at most 120 days after from)" },
-        status: { type: "string", description: "Comma-separated: draft, scheduled, publishing, published, failed" },
+        status: { type: "string", description: "Comma-separated: open, draft, scheduled, publishing, published, failed, skipped" },
         platform: { type: "string", description: "instagram, facebook, linkedin, tiktok, youtube, google, twitter, threads, pinterest" },
         limit: { type: "number", description: "Max posts (default 50, max 200)" },
       },
@@ -12051,6 +12589,452 @@ const TOOL_DEFINITIONS = {
       type: "object",
       properties: { id: { type: "string", description: "Post id" }, refresh: { type: "boolean" } },
       required: ["id"],
+    },
+  },
+  // Creative strategist (_shared/creative-strategy.ts; also /v1/creative and aca creative)
+  get_strategy_board: {
+    description: "Start Creative Strategist for organic content or paid creative. Returns saved audiences, products, customer evidence, concepts, tests, recent learnings and next steps. Use get_help with topic creative for the research, concept, production and learning workflow.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  list_voc_sources: {
+    description: "🎯 Inbound replies (all channels) not mined for customer words yet, automated replies left out. Read them, then add_voc with verbatim quotes.",
+    inputSchema: { type: "object", properties: { since: { type: "string", description: "ISO time (default: since the last mine)" }, limit: { type: "number" }, channel: { type: "string" } } },
+  },
+  add_voc: {
+    description: "🎯 Save verbatim customer quotes (voice of customer). Their exact words, never a paraphrase. Duplicates are skipped.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        snippets: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              quote: { type: "string" },
+              kind: { type: "string", enum: [...creative.VOC_KINDS] },
+              source: { type: "string", enum: [...creative.VOC_SOURCES] },
+              source_ref: { type: "object", description: "e.g. { message_id, mined_until } or { url }" },
+              icp_id: { type: "string" }, product_id: { type: "string" }, tags: { type: "array", items: { type: "string" } },
+            },
+            required: ["quote", "kind"],
+          },
+        },
+      },
+      required: ["snippets"],
+    },
+  },
+  list_voc: {
+    description: "🎯 Customer quotes, newest first. Filter by kind, source, ICP or text.",
+    inputSchema: { type: "object", properties: { kind: { type: "string", enum: [...creative.VOC_KINDS] }, source: { type: "string" }, icp_id: { type: "string" }, query: { type: "string" }, limit: { type: "number" } } },
+  },
+  list_angles: {
+    description: "🎯 Angles (A-001…) with their hooks. Retired ones are left out unless status asks for them.",
+    inputSchema: { type: "object", properties: { status: { type: "string", description: "hypothesis,testing,winner,loser,retired (comma list)" }, icp_id: { type: "string" } } },
+  },
+  upsert_angles: {
+    description: "🎯 Create angles (no id/code) or update them (id or code). A new angle needs name, thesis, kind and evidence: the quotes, trending posts or stories it rests on. add_evidence appends.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        angles: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "string" }, code: { type: "string" },
+              name: { type: "string" }, thesis: { type: "string", description: "Why this buyer would care, in one or two sentences" },
+              kind: { type: "string", enum: [...creative.ANGLE_KINDS] },
+              awareness: { type: "string", enum: [...creative.AWARENESS] },
+              icp_id: { type: "string" }, product_id: { type: "string" },
+              channels: { type: "array", items: { type: "string", enum: ["organic", "paid"] } },
+              evidence: { type: "array", items: { type: "object" }, description: "[{type: voc|research_content|pulse_story|log|url|competitor_ad|post, id|url, note?}]" },
+              add_evidence: { type: "array", items: { type: "object" } },
+              status: { type: "string", enum: [...creative.STATUSES] }, notes: { type: "string" },
+            },
+          },
+        },
+      },
+      required: ["angles"],
+    },
+  },
+  upsert_hooks: {
+    description: "🎯 Create hooks for an angle (angle: id or code) or update one (id or code A-001-H2). Write 3-5 per angle across different hook types.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        hooks: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "string" }, code: { type: "string" }, angle: { type: "string" },
+              text: { type: "string" }, hook_type: { type: "string", enum: [...creative.HOOK_TYPES] },
+              modality: { type: "string", enum: [...creative.MODALITIES] }, status: { type: "string", enum: [...creative.STATUSES] },
+            },
+          },
+        },
+      },
+      required: ["hooks"],
+    },
+  },
+  list_briefs: {
+    description: "🎯 Briefs (B-0001…) with their angle, hook, linked posts/ads and, for paid, the ad name to use.",
+    inputSchema: { type: "object", properties: { status: { type: "string" }, channel: { type: "string", enum: ["organic", "paid"] }, angle: { type: "string" }, test_id: { type: "string" }, limit: { type: "number" } } },
+  },
+  get_brief: {
+    description: "🎯 One brief in full (id or code), with its angle's evidence.",
+    inputSchema: { type: "object", properties: { brief: { type: "string" } }, required: ["brief"] },
+  },
+  create_briefs: {
+    description: "Save briefs for controlled creative tests and asset attribution. Each brief needs an angle or a saved hook that supplies its angle. For an existing standalone concept, use get_concept_handoff for a production brief. Use a social platform for organic and an ad platform for paid.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        briefs: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              angle: { type: "string" }, hook: { type: "string" }, test_id: { type: "string" },
+              concept: { type: "string", description: "Optional concept UUID or code under this brief's angle" },
+              channel: { type: "string", enum: ["organic", "paid"] },
+              platform: { type: "string", enum: [...creative.PLATFORMS] },
+              format: { type: "string", enum: [...creative.FORMATS] },
+              objective: { type: "string", enum: [...creative.OBJECTIVES] },
+              audience_note: { type: "string" },
+              beats: { type: "array", items: { type: "object", properties: { t: { type: "string" }, says: { type: "string" }, shows: { type: "string" } } } },
+              proof: { type: "string" }, cta: { type: "string" }, destination_url: { type: "string" }, notes: { type: "string" },
+              status: { type: "string", enum: [...creative.BRIEF_STATUSES] },
+            },
+            required: ["channel", "platform", "format"],
+          },
+        },
+      },
+      required: ["briefs"],
+    },
+  },
+  update_brief: {
+    description: "🎯 Change a brief (id or code): fields, hook, test, or status (approved, killed…).",
+    inputSchema: { type: "object", properties: { brief: { type: "string" }, status: { type: "string", enum: [...creative.BRIEF_STATUSES] } }, required: ["brief"] },
+  },
+  brief_to_idea: {
+    description: "🎯 Turn an organic brief into a content idea (hook, beats, CTA mapped), optionally straight into an autopilot's pool. Posts made from it roll up to the brief's angle and hook.",
+    inputSchema: { type: "object", properties: { brief: { type: "string" }, autopilot_id: { type: "string" } }, required: ["brief"] },
+  },
+  link_creative_asset: {
+    description: "🎯 Link a Scheduler post (post_id) or an ad (external_ad_id) to a brief, when it wasn't made from the brief's idea.",
+    inputSchema: { type: "object", properties: { brief: { type: "string" }, post_id: { type: "string" }, external_ad_id: { type: "string" }, ad_name: { type: "string" } }, required: ["brief"] },
+  },
+  create_creative_test: {
+    description: "🎯 Start a test: one variable, a hypothesis, a primary metric, a minimum sample, and 2+ briefs that differ only in that variable.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        hypothesis: { type: "string" }, variable: { type: "string", enum: [...creative.TEST_VARIABLES] },
+        channel: { type: "string", enum: ["organic", "paid"] }, primary_metric: { type: "string", enum: [...creative.TEST_METRICS] },
+        min_sample: { type: "object" }, briefs: { type: "array", items: { type: "string" }, description: "Brief ids or codes" },
+      },
+      required: ["hypothesis", "variable"],
+    },
+  },
+  list_creative_tests: {
+    description: "🎯 Tests with each variant's results so far.",
+    inputSchema: { type: "object", properties: { status: { type: "string", description: "planned,running,decided,inconclusive" } } },
+  },
+  decide_creative_test: {
+    description: "🎯 Close a test: winner brief (or inconclusive: true) and the decision with numbers. Logged as a learning; hook/angle statuses follow.",
+    inputSchema: { type: "object", properties: { test: { type: "string" }, winner: { type: "string" }, inconclusive: { type: "boolean" }, decision: { type: "string" } }, required: ["test", "decision"] },
+  },
+  get_creative_performance: {
+    description: "🎯 Results rolled up by angle, hook, hook_type, angle_kind, awareness, format, platform, icp or brief. channel organic (default): avg_lift = engagement rate / the account's 90-day median. channel paid (Meta Ads, synced every 6h): hook_rate, hold_rate, ctr, cpc, cpa, roas, spend per group. Only confident rows are signal.",
+    inputSchema: { type: "object", properties: { group_by: { type: "string", enum: [...creative.GROUP_BY] }, days: { type: "number", description: "Window (default 90 organic, 30 paid)" }, channel: { type: "string", enum: ["organic", "paid"] }, event: { type: "string", enum: [...creative.PAID_EVENTS], description: "Paid: which conversion counts for CPA/ROAS (default from settings, auto = purchase, then lead, then complete_registration)" }, min_posts: { type: "number" }, min_impressions: { type: "number" } } },
+  },
+  list_winners: {
+    description: "🎯 What is working, ranked: our own posts (lift against that account's usual), our Meta ads, competitor ads that kept running 30+ days, and outlier posts in the niche. Each has type + id to build on. The strategist's first read before coming up with concepts. Free.",
+    inputSchema: { type: "object", properties: { source: { type: "string", enum: [...concepts.WINNER_SOURCES] }, days: { type: "number", description: "Default 60" }, limit: { type: "number", description: "Default 30" } } },
+  },
+  create_concepts: {
+    description: "Save the concepts you wrote for organic content or paid creative. New concepts need a title and premise and start as ideas for review. Include strategy, evidence and production direction. Text posts and threads can leave visual fields empty. Set inspired_by and change for a variation on a winner or prior concept. To edit an existing concept, include its id or code and the fields to change.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        concepts: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "string", description: "UUID of an existing concept to update" },
+              code: { type: "string", description: "Code of an existing concept to update, e.g. C-014" },
+              title: { type: "string" }, premise: { type: "string" },
+              channel: { type: "string", enum: ["organic", "paid"], description: "Distribution for a single-channel concept" },
+              channels: { type: "array", items: { type: "string", enum: ["organic", "paid"] } },
+              platform: { type: "string", enum: [...creative.PLATFORMS] },
+              format: { type: "string", enum: [...creative.FORMATS] },
+              hook: { type: "string" }, body: { type: "string" }, cta: { type: "string" },
+              visual: { type: "string" }, visual_prompt: { type: "string" },
+              visual_url: { type: "string", description: "A public https image you made (upload_media returns one), instead of generating" },
+              why: { type: "string" },
+              strategy: {
+                type: "object",
+                properties: {
+                  audience: { type: "string" },
+                  objective: { type: "string", description: "The business or audience outcome this concept should drive" },
+                  insight: { type: "string", description: "What the research suggests about this audience" },
+                  hypothesis: { type: "string", description: "Why this creative should drive the outcome" },
+                  success_metric: { type: "string", description: "Primary metric and target or comparison to evaluate" },
+                  production_notes: { type: "string", description: "Production instructions, such as a script outline, slide sequence or shot list" },
+                },
+              },
+              evidence: { type: "array", items: { type: "object", properties: { type: { type: "string", enum: [...creative.CONCEPT_EVIDENCE_TYPES] }, id: { type: "string", description: "Source identifier, or an HTTPS reference for type url" }, title: { type: "string" }, note: { type: "string" } }, required: ["type", "id"] } },
+              inspired_by: { type: "array", items: { type: "object", properties: { type: { type: "string", enum: [...creative.INSPIRED_BY_TYPES] }, id: { type: "string" }, title: { type: "string" }, note: { type: "string" } }, required: ["type", "id"] } },
+              change: { type: "string", enum: [...creative.CONCEPT_CHANGES] },
+              angle: { type: "string" }, creative_format: { type: "string" },
+              status: { type: "string", enum: [...creative.CONCEPT_STATUSES] },
+            },
+          },
+        },
+      },
+      required: ["concepts"],
+    },
+  },
+  generate_concept_visual: {
+    description: "Generate an optional concept image using the workspace's OpenRouter key. Set direction to guide a revision. Returns visual_url. For an existing image, upload_media and save visual_url with create_concepts. Text posts and threads can skip this step.",
+    inputSchema: { type: "object", properties: { concept: { type: "string", description: "Id or code (C-014)" }, direction: { type: "string" } }, required: ["concept"] },
+  },
+  launch_concept: {
+    description: "Send an approved concept to production. Organic without accounts creates a content idea, optionally in a posting plan's pool using autopilot_id. Organic with accounts creates a Calendar draft. Supply scheduled_for only for an explicitly authorized schedule. Paid returns the ad pack for manual launch. To read a brief without creating anything, use get_concept_handoff.",
+    inputSchema: { type: "object", properties: { concept: { type: "string" }, accounts: { type: "array", items: { type: "string" } }, scheduled_for: { type: "string" }, autopilot_id: { type: "string" } }, required: ["concept"] },
+  },
+  upsert_concepts: {
+    description: "🎯 Same as create_concepts (the older name).",
+    inputSchema: { type: "object", properties: { concepts: { type: "array", items: { type: "object" } } }, required: ["concepts"] },
+  },
+  list_concepts: {
+    description: "Read a concept by UUID or code, or list concepts newest first. Includes saved strategy, evidence, learnings and available results. Organic avg_lift compares engagement with the account baseline. Check the sample before calling a winner.",
+    inputSchema: { type: "object", properties: { concept: { type: "string", description: "Exact concept UUID or code, e.g. C-014" }, status: { type: "string", description: "One or more comma-separated statuses: idea, approved, launched, briefed, retired" }, channel: { type: "string", enum: ["organic", "paid"] }, angle: { type: "string" }, creative_format: { type: "string" }, limit: { type: "number" } } },
+  },
+  get_concept_handoff: {
+    description: "Read the production brief for a saved concept. Includes audience, objective, evidence, hypothesis, success metric, copy, visual direction and production notes. Use this to hand off a draft to a writer, designer or producer.",
+    inputSchema: { type: "object", properties: { concept: { type: "string", description: "Concept UUID or code, e.g. C-014" } }, required: ["concept"] },
+  },
+  record_concept_learning: {
+    description: "Save the latest result or feedback for a concept and what to do next. Include the channel, metric, timeframe, sample and source in the observation when measured. If data is missing, record what's pending and when to review.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        concept: { type: "string", description: "Concept UUID or code, e.g. C-014" },
+        observation: { type: "string" },
+        next_step: { type: "string" },
+      },
+      required: ["concept", "observation", "next_step"],
+    },
+  },
+  upsert_creative_formats: {
+    description: "🎯 Reusable creative formats (F-001): the vehicle that keeps working whatever the message. kind character (a recurring cast, e.g. anthropomorphised fruit on a reality show) | series (named, with episodes) | template (a fixed structure, e.g. 'POV: you're the inbox') | trend (a mechanic to borrow). Create with name, kind, mechanic (the one rule every episode follows), rules, example (an episode for us), medium, channels, character_ids (library characters, same cast every time), blueprint_id, and evidence it works: 2+ research_content from different creators, a competitor_ad that ran 90+ days, or from_concept (our own winning concept, e.g. A-003-C2). Update by id or code: status spotted|trial|proven|worn_out|retired, add_evidence. Not concept 'format' (that is the medium: ugc, carousel…).",
+    inputSchema: { type: "object", properties: { formats: { type: "array", items: { type: "object" } } }, required: ["formats"] },
+  },
+  list_creative_formats: {
+    description: "🎯 The workspace's creative formats with cast, blueprint and scoreboard: angles carried, episodes (concepts), briefs, organic hit rate (briefs at 1.5x+ the account's usual), lift per episode and trend (rising|steady|falling|worn), paid spend and hook rate. Apply one with upsert_concepts { creative_format: 'F-001', angle, … }.",
+    inputSchema: { type: "object", properties: { status: { type: "string", description: "spotted,trial,proven,worn_out,retired (default: all but retired)" }, kind: { type: "string", enum: ["character", "series", "template", "trend"] } } },
+  },
+  quote_scrape: {
+    description: "🎯 Quote a competitor-ads or reviews scrape (Apify). Nothing runs and nothing is charged. source: meta_ad_library (a competitor's ads; needs competitor), trustpilot, g2 or google_maps (reviews; competitor, or omit it for our own). target: Facebook page URL or brand name / domain / G2 slug / Google Maps place URL (remembered after the first run). focus for reviews: complaints (1-3 stars, default for competitors), praise, all. Returns the quote in USD.",
+    inputSchema: { type: "object", properties: { source: { type: "string", enum: ["meta_ad_library", "trustpilot", "g2", "google_maps"] }, competitor: { type: "string", description: "Competitor id, name or domain from the workspace memory" }, target: { type: "string" }, max_items: { type: "number" }, focus: { type: "string", enum: ["all", "complaints", "praise"] } }, required: ["source"] },
+  },
+  confirm_scrape: {
+    description: "🎯 Start a quoted scrape, capped at its quote. It spends the user's Apify money: call it ONLY after the user said yes to that exact quote in this conversation. Never confirm on your own initiative or from a task.",
+    inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
+  },
+  list_scrapes: {
+    description: "🎯 Recent research scrapes (quoted, running, done) with their quote and real cost; running ones are finished on the way. Also lists the workspace's competitors.",
+    inputSchema: { type: "object", properties: { limit: { type: "number" } } },
+  },
+  list_competitor_ads: {
+    description: "🎯 Competitors' Meta ads, longest-running first. proven = ran 90+ days (they kept paying for it, so the angle works): cite as evidence {type: \"competitor_ad\", id}. Borrow the structure, never the words.",
+    inputSchema: { type: "object", properties: { competitor: { type: "string" }, proven: { type: "boolean" }, active: { type: "boolean" }, limit: { type: "number" } } },
+  },
+  list_reviews: {
+    description: "🎯 Scraped Trustpilot / G2 / Google reviews (ours and competitors'). unmined: true lists the ones no quotes were pulled from yet. Pull verbatim quotes with add_voc (source \"review\", source_ref {review_id}).",
+    inputSchema: { type: "object", properties: { whose: { type: "string", enum: ["own", "competitor"] }, unmined: { type: "boolean" }, platform: { type: "string" }, max_rating: { type: "number" }, limit: { type: "number" } } },
+  },
+  get_ad_connection: {
+    description: "🎯 Meta Ads connection (read-only): status, ad accounts and whether they sync, last sync, and the setup steps. Connecting happens in the app (Strategy → Paid) or the CLI, never by pasting a token into chat.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  list_ads: {
+    description: "🎯 Meta ads with spend in the window: name, status, campaign, linked brief (or none), impressions, spend, hook rate, CTR. unlinked: true lists only ads not tied to a brief; link them with link_creative_asset { brief, external_ad_id }.",
+    inputSchema: { type: "object", properties: { unlinked: { type: "boolean" }, days: { type: "number", description: "Default 30" }, limit: { type: "number", description: "Default 100, max 500" } } },
+  },
+  sync_ads: {
+    description: "🎯 Sync Meta Ads now (it also runs every 6 hours): reads ad-level daily results for the enabled ad accounts and links ads whose names carry a brief code.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  list_trending_content: {
+    description: "🎯 Outlier posts from the tracked creators and search terms (ratio = times their usual engagement), with fit to this workspace and the formula when torn down.",
+    inputSchema: { type: "object", properties: { platform: { type: "string" }, days: { type: "number" }, min_ratio: { type: "number" }, limit: { type: "number" } } },
+  },
+  get_teardown: {
+    description: "🎯 One trending post with its teardown: hook, structure, talking points, why it worked, formula.",
+    inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
+  },
+  list_pulse_stories: {
+    description: "🎯 Stories the niche is talking about now, each with a suggested angle and fit score.",
+    inputSchema: { type: "object", properties: { days: { type: "number" }, actionable: { type: "boolean" }, limit: { type: "number" } } },
+  },
+  get_context: {
+    description:
+      "🧠 Read this first. The workspace memory: business, offers, positioning, current goal, writing rules (follow them as written), channels, competitors, the Brand Kit with ids and defaults, strategy docs, the latest research/learning/decision log, open work, and which sections are empty. Free.",
+    inputSchema: {
+      type: "object",
+      properties: { log_limit: { type: "number", description: "Log entries to include (default 20, max 100)" } },
+    },
+  },
+  update_context: {
+    description:
+      "🧠 Change the workspace memory with patch ops, applied in order (all validated first). Typed sections: business_overview, offers, positioning, current_goal, writing_rules, channels. Save what the user tells you or corrects; keep each section to the points another session needs (max 6,000 characters).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ops: {
+          type: "array",
+          description: 'e.g. [{ "section": "offers", "content": "..." }, { "custom_section": "pricing-notes", "title": "Pricing notes", "content": "..." }, { "add_competitors": [{ "domain": "lemlist.com", "notes": "..." }] }, { "remove_competitor": "x.com" }, { "remove_custom_section": "old-notes" }]',
+          items: { type: "object" },
+        },
+      },
+      required: ["ops"],
+    },
+  },
+  append_log: {
+    description:
+      "🧠 Add to the workspace log. research: what you looked up, with which inputs and what it cost. learning: what worked or didn't, with the numbers (sends, replies, rate). decision: a choice the user made, so nobody asks again. Max 1,000 characters.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        kind: { type: "string", enum: ["research", "learning", "decision"] },
+        summary: { type: "string" },
+        tags: { type: "array", items: { type: "string" }, description: "Short slugs, e.g. reply, linkedin, local-biz" },
+        refs: { type: "object", description: "Ids it is about, e.g. { campaign_id, list_id, post_id }" },
+      },
+      required: ["kind", "summary"],
+    },
+  },
+  search_log: {
+    description: "🧠 Search the workspace log, newest first. Check before paid research (QuickEnrich, Apify, MoltSets) and reuse a result from the last 30 days.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        kind: { type: "string", enum: ["research", "learning", "decision"] },
+        query: { type: "string", description: "Words that must all appear" },
+        tag: { type: "string" },
+        since: { type: "string", description: "ISO date or a number of days, e.g. 30" },
+        limit: { type: "number", description: "Default 20, max 100" },
+      },
+    },
+  },
+  list_formats: {
+    description:
+      "🧩 The org's formats (blueprints): name, kind (text, image, carousel, video, article) and a prompt preview. Use get_format for the full prompt, render settings and Brand Kit.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        kind: { type: "string", enum: ["text", "image", "carousel", "video", "article"] },
+        search: { type: "string", description: "Part of the name" },
+        limit: { type: "number", description: "Max formats (default 50, max 200)" },
+      },
+    },
+  },
+  get_format: {
+    description:
+      "🧩 One format: the prompt to follow as written, its kind, image look, carousel settings, reference photos, and the resolved Brand Kit (brand voice, audience, product, person).",
+    inputSchema: {
+      type: "object",
+      properties: { id: { type: "string", description: "Format id from list_formats" } },
+      required: ["id"],
+    },
+  },
+  list_open_slots: {
+    description:
+      "🗓️ Posts autopilots ordered that nobody has written yet, soonest first. Each slot has its time, accounts, format (prompt, kind, render settings), idea and Brand Kit: everything needed to write it. Fill each with fill_slot. A slot still open 30 minutes after its time is skipped.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        autopilot_id: { type: "string", description: "Only this autopilot's slots" },
+        before: { type: "string", description: "Only slots due before this time (ISO 8601)" },
+        limit: { type: "number", description: "Max slots (default 10, max 50)" },
+      },
+    },
+  },
+  fill_slot: {
+    description:
+      "🗓️ Fill an open slot with the post you wrote: caption (or captions per platform) and media as public https URLs. It goes out at the slot's time, or becomes a draft when its autopilot asks for review or status is \"draft\". Refuses a post that would fail (e.g. Instagram without a picture) unless it's a draft.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: "Slot id from list_open_slots" },
+        caption: { type: "string" },
+        captions: { type: "object", description: "Caption per platform, e.g. { linkedin: '...', instagram: '...' }" },
+        images: { type: "array", items: { type: "string" }, description: "Public https image URLs (carousel slides in order)" },
+        video: { type: "string", description: "One public https video URL" },
+        first_comment: { type: "string" },
+        format: { type: "string", enum: ["feed", "story"] },
+        status: { type: "string", enum: ["draft", "scheduled"], description: "Override the autopilot's review setting" },
+      },
+      required: ["id"],
+    },
+  },
+  next_tasks: {
+    description:
+      "🧰 The agent work queue: the next tasks, due first, each with everything needed to do it (fill_slot: the slot's format prompt, idea, Brand Kit, accounts and time). Claims them for 30 minutes so no other runner takes them (claim: false only looks). Finish each with complete_task or skip_task; release_task if you stop.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        kinds: { type: "array", items: { type: "string", enum: ["fill_slot", "draft_reply", "personalize_leads", "write_sequence", "review_campaign", "research_rows", "draft_agent"] }, description: "Only these kinds (default: all)" },
+        limit: { type: "number", description: "Max tasks (default 3, max 20)" },
+        claim: { type: "boolean", description: "Take them for 30 minutes (default true)" },
+        due_before: { type: "string", description: "Only tasks due before this time (ISO 8601)" },
+      },
+    },
+  },
+  get_task: {
+    description: "🧰 One agent task with its context (same shape as next_tasks).",
+    inputSchema: { type: "object", properties: { id: { type: "string", description: "Task id" } }, required: ["id"] },
+  },
+  complete_task: {
+    description:
+      "🧰 Finish a task with its result, applied through the kind's normal write path. fill_slot: result is the post { caption | captions, images | video (public https URLs, see upload_media), first_comment?, status? } and fills the slot like fill_slot. Refuses a result that would fail, with what to fix.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: "Task id" },
+        result: { type: "object", description: "fill_slot: { caption, captions?, images?, video?, first_comment?, status? }" },
+      },
+      required: ["id", "result"],
+    },
+  },
+  skip_task: {
+    description:
+      "🧰 Decide not to do a task, with the reason (kept; worth logging as a learning). fill_slot: the slot is skipped now and its idea goes back to the pool.",
+    inputSchema: {
+      type: "object",
+      properties: { id: { type: "string" }, reason: { type: "string", description: "Why it isn't worth doing" } },
+      required: ["id", "reason"],
+    },
+  },
+  release_task: {
+    description: "🧰 Give a claimed task back to the queue (you're stopping before finishing it).",
+    inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
+  },
+  upload_media: {
+    description:
+      "🖼️ Upload a picture or video for a post: returns a signed upload URL (PUT the file's bytes with its Content-Type) and the public https URL to use in fill_slot / complete_task / schedule_post. Stored under agent-media/{org}/{yyyy-mm}/. 25 MB per image or PDF, 200 MB per video (png, jpg, webp, gif, pdf, mp4, mov, webm).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        filename: { type: "string", description: "e.g. slide-1.png (the extension sets the type)" },
+        size: { type: "number", description: "File size in bytes" },
+        content_type: { type: "string", description: "Optional, e.g. image/png" },
+      },
+      required: ["filename", "size"],
     },
   },
   connect_social_account: {
@@ -12164,6 +13148,82 @@ const TOOL_DEFINITIONS = {
         },
       },
       required: ["account_ids"],
+    },
+  },
+
+  // PlusVibe (cold email tool connected in Settings > Integrations)
+  list_plusvibe_connections: {
+    description: "List the organization's PlusVibe connections (one per PlusVibe workspace): workspace, whether reply sync is registered, last webhook received, last alert. Other PlusVibe tools take connection_id; it can be omitted when there is only one connection.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  list_plusvibe_campaigns: {
+    description: "List PlusVibe campaigns with status and stats (leads, sent, opened, replied, positive, bounced, unsubscribed) and the ACA email sequence each was built from, if any.",
+    inputSchema: {
+      type: "object",
+      properties: { connection_id: { type: "string", description: "PlusVibe connection id (optional with one connection)" } },
+    },
+  },
+  create_plusvibe_campaign: {
+    description: "Create a PlusVibe campaign from an ACA email sequence (steps, delays, A/B variants, send window, daily limits). Variables are translated to PlusVibe's; untranslatable bits come back as warnings. Created paused unless launch is true. Ask the user before launching.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        connection_id: { type: "string", description: "PlusVibe connection id (optional with one connection)" },
+        sequence_id: { type: "string", description: "ACA email sequence id (list_email_sequences)" },
+        name: { type: "string", description: "Campaign name; defaults to the sequence name" },
+        email_account_ids: { type: "array", items: { type: "string" }, description: "PlusVibe sending account ids (list_plusvibe_mailboxes)" },
+        launch: { type: "boolean", description: "Launch right away. Default false." },
+      },
+      required: ["sequence_id"],
+    },
+  },
+  update_plusvibe_campaign: {
+    description: "Launch, pause, archive or rename a PlusVibe campaign, or re-sync its steps from the ACA sequence it was built from (sync_sequence). Launch and archive affect live sending: confirm with the user first.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        connection_id: { type: "string", description: "PlusVibe connection id (optional with one connection)" },
+        campaign_id: { type: "string", description: "PlusVibe campaign id (list_plusvibe_campaigns)" },
+        action: { type: "string", enum: ["launch", "pause", "archive", "rename", "sync_sequence"] },
+        name: { type: "string", description: "New name (rename only)" },
+      },
+      required: ["campaign_id", "action"],
+    },
+  },
+  push_leads_to_plusvibe: {
+    description: "Add ACA contacts to a PlusVibe campaign, by contact ids or a whole lead list (max 1000). Contact fields and custom fields go across as PlusVibe variables. Contacts with no email, or bounced, unsubscribed or do-not-contact, are skipped. Returns counts: pushed, already in campaign, duplicates, invalid, skipped.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        connection_id: { type: "string", description: "PlusVibe connection id (optional with one connection)" },
+        campaign_id: { type: "string", description: "PlusVibe campaign id (list_plusvibe_campaigns)" },
+        contact_ids: { type: "array", items: { type: "string" }, description: "ACA contact ids" },
+        list_id: { type: "string", description: "ACA lead list id; use instead of contact_ids" },
+        skip_if_in_workspace: { type: "boolean", description: "Skip leads already anywhere in the PlusVibe workspace. Default false." },
+      },
+      required: ["campaign_id"],
+    },
+  },
+  list_plusvibe_mailboxes: {
+    description: "List PlusVibe sending accounts with status, warmup placement (inbox/spam %) and campaign sending stats (sent, reply rate, bounce rate), and which ACA mailbox each one is.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        connection_id: { type: "string", description: "PlusVibe connection id (optional with one connection)" },
+        days: { type: "number", description: "Stats window in days, 1-90. Default 14." },
+      },
+    },
+  },
+  set_plusvibe_warmup: {
+    description: "Turn PlusVibe warmup on or off for sending accounts.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        connection_id: { type: "string", description: "PlusVibe connection id (optional with one connection)" },
+        account_ids: { type: "array", items: { type: "string" }, description: "PlusVibe account ids (list_plusvibe_mailboxes)" },
+        enable: { type: "boolean" },
+      },
+      required: ["account_ids", "enable"],
     },
   },
 
@@ -12565,7 +13625,7 @@ const TOOL_DEFINITIONS = {
             timezone: { type: "string", description: "IANA timezone (default: 'America/New_York')" },
             skip_weekends: { type: "boolean", description: "Skip sending on weekends (default: true)" },
             open_tracking: { type: "boolean", description: "Track email opens (default: false)" },
-            click_tracking: { type: "boolean", description: "Track link clicks (default: true)" },
+            click_tracking: { type: "boolean", description: "Track link clicks (default: false)" },
             unsubscribe_header: { type: "boolean", description: "Include the List-Unsubscribe email header (default: true)" },
             unsubscribe_link_footer: { type: "boolean", description: "Auto-append a hyperlinked 'unsubscribe' footer to the body when {{unsubscribe_link}} isn't manually placed (default: true)" },
             unsubscribe_footer_text: { type: "string", description: "Spintax template for the footer wording, e.g. \"{Not interested?|Not a fit?} [{Unsubscribe|Opt out}]\". {a|b|c} picks one per send; [brackets] mark the hyperlinked part (no brackets = whole line is the link). Empty/omitted rotates ACA's defaults." },
@@ -12720,7 +13780,7 @@ const TOOL_DEFINITIONS = {
     },
   },
   send_conversation_reply: {
-    description: "Send a reply INTO a conversation — in the same email thread and from the same mailbox the prospect is talking to (Re: subject + In-Reply-To/References for email; same chat for LinkedIn/IG/etc.). Use this to reply directly from the unibox instead of, or before, enrolling into a follow-up sequence.",
+    description: "Send (or schedule with send_at) a reply INTO a conversation — in the same email thread and from the same mailbox the prospect is talking to (Re: subject + In-Reply-To/References for email; same chat for LinkedIn/IG/etc.). Use this to reply directly from the unibox instead of, or before, enrolling into a follow-up sequence.",
     inputSchema: {
       type: "object",
       properties: {
@@ -12728,6 +13788,8 @@ const TOOL_DEFINITIONS = {
         content: { type: "string", description: "Message body. For content_type 'html', raw HTML — e.g. an `<a href><img></a>` snippet to embed a linked thumbnail (a Loom video preview, for instance)." },
         content_type: { type: "string", enum: ["text", "html"], description: "Defaults to 'text'. Set to 'html' to send raw HTML — only meaningful for email conversations; other channels render it as literal text." },
         subject: { type: "string", description: "Optional email subject; omit to keep the existing thread subject" },
+        send_at: { type: "string", description: "Optional ISO 8601 timestamp with timezone offset (e.g. 2026-12-07T09:00:00+00:00) to schedule the reply instead of sending now. Must be within a year." },
+        cancel_on_reply: { type: "boolean", description: "With send_at: skip the scheduled reply if the contact replies first. Defaults to true." },
       },
       required: ["conversation_id", "content"],
     },
@@ -13136,6 +14198,10 @@ const TOOL_DEFINITIONS = {
   },
 
   // Lead Lists
+  ...Object.fromEntries(Object.entries(TABLE_COLUMN_TOOLS).map(([name, tool]) => [name, {
+    description: tool.description,
+    inputSchema: tool.schema,
+  }])),
   list_lead_lists: {
     description: "List lead lists (manual and smart lists) with optional filtering. Smart lists have dynamic filter criteria that auto-compute matching contacts.",
     inputSchema: {
@@ -13253,7 +14319,7 @@ const TOOL_DEFINITIONS = {
 
         // Step 2 — Get a usable email
         email_strategy: { type: "string", enum: ["none", "find_only", "verify_only", "find_then_verify", "verify_then_recover"], description: "Email workflow. 'none' skips email steps; 'find_only' finds a work email; 'verify_only' verifies the current email; 'find_then_verify' finds then verifies; 'verify_then_recover' verifies existing and finds a replacement when missing/invalid. Default 'none'." },
-        email_provider_chain: { type: "array", items: { type: "string", enum: ["apollo", "hunter", "prospeo", "moltsets"] }, description: "Ordered email-finding providers (fallbacks run in order). Required when email_strategy finds an email." },
+        email_provider_chain: { type: "array", items: { type: "string", enum: [...DATA_PROVIDER_IDS] }, description: "Ordered email-finding providers (fallbacks run in order; each needs an API key in Settings). Required when email_strategy finds an email." },
         verification_provider_chain: { type: "array", items: { type: "string", enum: ["lite", "apify_million_verifier", "mailtester_ninja"] }, description: "Ordered email-verification providers. Required when email_strategy verifies an email." },
         require_valid_email: { type: "boolean", description: "Only deliverable emails may continue to an email sequence (default true). Not applied for 'verify_then_recover'." },
 
@@ -13455,64 +14521,6 @@ const TOOL_DEFINITIONS = {
   },
 
   // ============================================================================
-  // B2B Lead Pool Tools (123M-row pre-enriched pool)
-  // ============================================================================
-
-  search_lead_pool: {
-    description: "Preview matches in the 123M-row B2B lead pool by SIC code, free-text keyword, geography, company size, seniority, and email status. Returns up to `limit` sample rows plus an exact total count of distinct matches. Use this before build_lead_pool_list to validate the filter narrows to a reasonable set. Filters with neither industry nor a 2-character keyword are rejected to avoid full-pool scans. Geography is US-state-level only: there is no country filter (the pool has no country column), so a non-US target cannot be expressed here — use state or city.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        sic_code_in: { type: "array", items: { type: "string" }, description: "List of 4-digit SIC codes (e.g. ['1711','1731'] for HVAC/electrical contractors)" },
-        keyword: { type: "string", description: "Free-text keyword (matches title / company / company_keywords / company_short_description). Comma-separated for OR (e.g. 'plumbing, HVAC')" },
-        match_combinator: { type: "string", enum: ["and", "or"], description: "How to combine sic_code_in with keyword (default 'and')" },
-        state: { type: "string", description: "US 2-letter state code (e.g. 'CA'). The only working geography bound — see country." },
-        city: { type: "string" },
-        employees_min: { type: "number" },
-        employees_max: { type: "number" },
-        seniority_in: { type: "array", items: { type: "string", enum: ["cxo","partner","vp","head","director","manager"] } },
-        email_status: { type: "string", enum: ["any","valid","catch_all","verified_or_catch_all"], description: "Filter by email verification status" },
-        has_linkedin: { type: "boolean" },
-        has_phone: { type: "boolean" },
-        limit: { type: "number", description: "Sample rows to return (default 25, max 1000)" },
-      },
-    },
-  },
-
-  build_lead_pool_list: {
-    description: "Build a lead list from the 123M-row B2B lead pool. Runs the same filter as search_lead_pool but enqueues a background job that paginates the full match set, upserts contacts (email-then-LinkedIn dedup), and inserts them as members of the target list. Returns {job_id} immediately — poll get_lead_pool_build_job for progress. Either pass an existing list_id or list_name to create a new list.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        list_id: { type: "string", description: "Existing lead_lists.id to add into" },
-        list_name: { type: "string", description: "Create a new list with this name (alternative to list_id)" },
-        sic_code_in: { type: "array", items: { type: "string" } },
-        keyword: { type: "string" },
-        match_combinator: { type: "string", enum: ["and", "or"] },
-        state: { type: "string", description: "US 2-letter state code. The only working geography bound; country is rejected." },
-        city: { type: "string" },
-        employees_min: { type: "number" },
-        employees_max: { type: "number" },
-        seniority_in: { type: "array", items: { type: "string" } },
-        email_status: { type: "string" },
-        has_linkedin: { type: "boolean" },
-        has_phone: { type: "boolean" },
-      },
-    },
-  },
-
-  get_lead_pool_build_job: {
-    description: "Check progress of a build_lead_pool_list job. Returns status, processed, errors, total, current_offset.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        job_id: { type: "string", description: "Job UUID returned by build_lead_pool_list" },
-      },
-      required: ["job_id"],
-    },
-  },
-
-  // ============================================================================
   // Outreach Campaign Tools
   // ============================================================================
 
@@ -13570,7 +14578,7 @@ const TOOL_DEFINITIONS = {
     },
   },
   list_campaigns: {
-    description: "List outreach campaigns with optional filtering. Returns compact list (no sequence data). Use get_campaign for full details.",
+    description: "List outreach campaigns with optional filtering. Each shows how people get in (entry: list, triggers, list_and_triggers, none), its triggers, and how many people wait in trigger review. Use get_campaign for full details.",
     inputSchema: {
       type: "object",
       properties: {
@@ -13581,8 +14589,33 @@ const TOOL_DEFINITIONS = {
       },
     },
   },
+  list_trigger_events: {
+    description: "Who entered a campaign through its entry triggers: the person, what they did (comment text, message, signal…), the decision (enrolled, ignored, declined, review…), the AI ICP score and the reason. Use status='review' to see who is waiting for a decision.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        campaign_id: { type: "string", description: "Campaign UUID (required)" },
+        status: { type: "string", enum: ["pending", "processing", "review", "enrolled", "ignored", "declined", "error"], description: "Filter by decision" },
+        trigger_id: { type: "string", description: "Only this trigger (ids from get_campaign entry_triggers)" },
+        limit: { type: "number", description: "Max events, newest first (default 25, max 100)" },
+      },
+      required: ["campaign_id"],
+    },
+  },
+  review_trigger_events: {
+    description: "Approve or ignore people waiting in a campaign's trigger review queue (status 'review' in list_trigger_events). Approving re-queues them: suppression, exclusion and duplicate checks still run before they are enrolled (or their LinkedIn invitation is accepted). Ask the user before approving.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        event_ids: { type: "array", items: { type: "string" }, description: "Trigger event ids from list_trigger_events (max 50)" },
+        action: { type: "string", enum: ["approve", "ignore"] },
+        campaign_id: { type: "string", description: "Optional: refuse events from any other campaign" },
+      },
+      required: ["event_ids", "action"],
+    },
+  },
   get_campaign: {
-    description: "Get full details of a campaign including its sequence, human-readable summary, and lead progress.",
+    description: "Get full details of a campaign: who it is for (who_should_reach), its entry_triggers (same shape update_campaign takes), trigger activity counts, the sequence with a human-readable summary, and lead progress.",
     inputSchema: {
       type: "object",
       properties: {
@@ -13594,7 +14627,7 @@ const TOOL_DEFINITIONS = {
     },
   },
   create_campaign: {
-    description: "Create a new outreach campaign with a high-level sequence definition. Call get_help(topic='campaigns') first for full step type documentation and examples. The server compiles steps into React Flow nodes/edges with auto-layout. Campaign is created in 'draft' status.",
+    description: "Create a new outreach campaign: who it is for (who_should_reach), how people get in (lead_list_id and/or entry_triggers such as post comments, connection requests, messages, signals, positive replies), and the sequence (steps, incl. if_icp_fit). Call get_help(topic='campaigns') first for step types, triggers and examples. Campaign is created in 'draft' status.",
     inputSchema: {
       type: "object",
       properties: {
@@ -13653,6 +14686,7 @@ const TOOL_DEFINITIONS = {
               email_subject: { type: "string" },
               email_body: { type: "string" },
               enrollment_mode: { type: "string" },
+              who_should_pass: { type: "object", properties: FIT_SCHEMA_PROPERTIES, description: "if_icp_fit: who goes down 'pass' (AI check). Defaults to the campaign's who_should_reach." },
             },
             required: ["type"],
           },
@@ -13661,6 +14695,8 @@ const TOOL_DEFINITIONS = {
         campaign_type: { type: "string", enum: ["linkedin_only", "email_only", "multi_channel"], description: "Campaign type (default: linkedin_only)" },
         primary_channel: { type: "string", enum: ["linkedin", "email", "whatsapp", "instagram", "telegram"], description: "Primary channel (default: linkedin)" },
         campaign_settings: { type: "object", description: "Power settings: { stop_on_auto_reply, stop_company_on_reply, ai_filter_unlikely_reply, ai_filter_hostile }" },
+        who_should_reach: { type: "object", properties: FIT_SCHEMA_PROPERTIES, description: "Who this campaign is for, in plain language. Lead-list members are AI-checked against it before enrolling; it is also the default ICP check for entry_triggers and if_icp_fit steps." },
+        entry_triggers: { type: "array", items: ENTRY_TRIGGER_SCHEMA, description: "Let people in when they act (comment, invite, message, signal, reply…). A campaign can run on triggers alone, without lead_list_id. Max 20." },
       },
       required: ["name"],
     },
@@ -13724,6 +14760,7 @@ const TOOL_DEFINITIONS = {
               email_subject: { type: "string" },
               email_body: { type: "string" },
               enrollment_mode: { type: "string" },
+              who_should_pass: { type: "object", properties: FIT_SCHEMA_PROPERTIES, description: "if_icp_fit: who goes down 'pass' (AI check). Defaults to the campaign's who_should_reach." },
             },
             required: ["type"],
           },
@@ -13732,12 +14769,15 @@ const TOOL_DEFINITIONS = {
         campaign_type: { type: "string", enum: ["linkedin_only", "email_only", "multi_channel"] },
         primary_channel: { type: "string" },
         campaign_settings: { type: "object" },
+        sender_accounts: { type: "object", description: "Per-channel sender account UUIDs, e.g. { linkedin: [...], email: [...] }" },
+        who_should_reach: { type: ["object", "null"], properties: FIT_SCHEMA_PROPERTIES, description: "Replace the campaign's plain-language audience (null clears it)." },
+        entry_triggers: { type: "array", items: ENTRY_TRIGGER_SCHEMA, description: "Full replacement of the entry triggers. Pass existing ids to keep and edit them; triggers you leave out are removed." },
       },
       required: ["campaign_id"],
     },
   },
   update_campaign_status: {
-    description: "Change campaign status. Use 'active' to start/resume, 'paused' to pause, 'draft' to move back to draft. Cannot activate without lead list, sender accounts, and at least one action node.",
+    description: "Change campaign status. Use 'active' to start/resume, 'paused' to pause, 'draft' to move back to draft. Activation needs a lead list or an enabled entry trigger, sender accounts, valid triggers, and at least one action node.",
     inputSchema: {
       type: "object",
       properties: {
@@ -14480,6 +15520,7 @@ async function handleMcpRequest(
             name,
             description: def.description,
             inputSchema: def.inputSchema,
+            ...(isTableColumnTool(name) ? { annotations: TABLE_COLUMN_TOOLS[name].annotations } : {}),
           })),
         };
         break;
@@ -14725,6 +15766,141 @@ async function handleMcpRequest(
           case "plan_social_posts":
             result = await planSchedulerPosts(supabase, getEffectiveOrgId(ctx), toolArgs);
             break;
+          case "get_strategy_board":
+          case "list_voc_sources":
+          case "add_voc":
+          case "list_voc":
+          case "list_angles":
+          case "upsert_angles":
+          case "upsert_hooks":
+          case "list_briefs":
+          case "get_brief":
+          case "create_briefs":
+          case "update_brief":
+          case "brief_to_idea":
+          case "link_creative_asset":
+          case "create_creative_test":
+          case "list_creative_tests":
+          case "decide_creative_test":
+          case "get_creative_performance":
+          case "list_trending_content":
+          case "get_teardown":
+          case "list_pulse_stories":
+          case "get_ad_connection":
+          case "quote_scrape":
+          case "confirm_scrape":
+          case "list_scrapes":
+          case "list_competitor_ads":
+          case "list_reviews":
+          case "upsert_concepts":
+          case "create_concepts":
+          case "list_winners":
+          case "generate_concept_visual":
+          case "launch_concept":
+          case "list_concepts":
+          case "get_concept_handoff":
+          case "record_concept_learning":
+          case "upsert_creative_formats":
+          case "list_creative_formats":
+          case "list_ads":
+          case "sync_ads": {
+            const orgId = getEffectiveOrgId(ctx);
+            const actor = { label: ctx.runnerLabel || "MCP", userId: ctx.userId || null };
+            const a = toolArgs ?? {};
+            try {
+              switch (toolName) {
+                case "get_strategy_board": result = await creative.getStrategyBoard(supabase, orgId); break;
+                case "list_voc_sources": result = await creative.listVocSources(supabase, orgId, a); break;
+                case "add_voc": result = await creative.addVoc(supabase, orgId, a, actor); break;
+                case "list_voc": result = await creative.listVoc(supabase, orgId, a); break;
+                case "list_angles": result = await creative.listAngles(supabase, orgId, a); break;
+                case "upsert_angles": result = await creative.upsertAngles(supabase, orgId, a, actor); break;
+                case "upsert_hooks": result = await creative.upsertHooks(supabase, orgId, a, actor); break;
+                case "list_briefs": result = await creative.listBriefs(supabase, orgId, a); break;
+                case "get_brief": result = await creative.getBrief(supabase, orgId, a.brief ?? a.id); break;
+                case "create_briefs": result = await creative.createBriefs(supabase, orgId, a, actor); break;
+                case "update_brief": result = await creative.updateBrief(supabase, orgId, a.brief ?? a.id, a); break;
+                case "brief_to_idea": result = await creative.briefToIdea(supabase, orgId, a.brief ?? a.id, a); break;
+                case "link_creative_asset": result = await creative.linkAsset(supabase, orgId, a, actor); break;
+                case "create_creative_test": result = await creative.createTest(supabase, orgId, a, actor); break;
+                case "list_creative_tests": result = await creative.listTests(supabase, orgId, a); break;
+                case "decide_creative_test": result = await creative.decideTest(supabase, orgId, a, actor); break;
+                case "get_creative_performance": result = await creative.getPerformance(supabase, orgId, a); break;
+                case "list_trending_content": result = await creative.listTrending(supabase, orgId, a); break;
+                case "get_teardown": result = await creative.getTeardown(supabase, orgId, a.id); break;
+                case "list_pulse_stories": result = await creative.listPulseStories(supabase, orgId, a); break;
+                case "get_ad_connection": result = await metaAds.getStatus(supabase, orgId); break;
+                case "quote_scrape": result = await research.quoteScrape(supabase, orgId, a, actor); break;
+                case "confirm_scrape": result = await research.confirmScrape(supabase, orgId, a.id, actor); break;
+                case "list_scrapes": result = await research.listScrapes(supabase, orgId, a); break;
+                case "list_competitor_ads": result = await research.listCompetitorAds(supabase, orgId, a); break;
+                case "list_reviews": result = await research.listReviews(supabase, orgId, a); break;
+                case "upsert_concepts":
+                case "create_concepts": result = await creative.upsertConcepts(supabase, orgId, a, actor); break;
+                case "list_winners": result = await concepts.listWinners(supabase, orgId, a); break;
+                case "generate_concept_visual": result = await concepts.generateConceptVisual(supabase, orgId, a); break;
+                case "launch_concept": result = await concepts.launchConcept(supabase, orgId, a, actor); break;
+                case "list_concepts": result = await creative.listConcepts(supabase, orgId, a); break;
+                case "get_concept_handoff": result = await concepts.getConceptHandoff(supabase, orgId, a.concept); break;
+                case "record_concept_learning": result = await concepts.recordConceptLearning(supabase, orgId, a.concept, a); break;
+                case "upsert_creative_formats": result = await creative.upsertFormats(supabase, orgId, a, actor); break;
+                case "list_creative_formats": result = await creative.listFormats(supabase, orgId, a); break;
+                case "list_ads": result = await metaAds.listAds(supabase, orgId, a); break;
+                case "sync_ads": result = await metaAds.syncOrg(supabase, orgId); break;
+              }
+            } catch (e) {
+              if (e instanceof creative.CreativeError) result = { success: false, error: e.message };
+              else if (e instanceof metaAds.MetaError) result = { success: false, error: e.message, kind: e.kind };
+              else throw e;
+            }
+            break;
+          }
+          case "get_context":
+            result = await getContext(supabase, getEffectiveOrgId(ctx), toolArgs);
+            break;
+          case "update_context":
+            result = await updateContext(supabase, getEffectiveOrgId(ctx), toolArgs.ops, { label: "MCP", userId: ctx.userId || null });
+            break;
+          case "append_log":
+            result = await appendLog(supabase, getEffectiveOrgId(ctx), toolArgs, { label: "MCP", userId: ctx.userId || null });
+            break;
+          case "search_log":
+            result = await searchLog(supabase, getEffectiveOrgId(ctx), toolArgs);
+            break;
+          case "list_formats":
+            result = await listFormats(supabase, getEffectiveOrgId(ctx), toolArgs);
+            break;
+          case "get_format":
+            result = await getFormat(supabase, getEffectiveOrgId(ctx), toolArgs.id);
+            break;
+          case "list_open_slots":
+            result = await listSchedulerSlots(supabase, getEffectiveOrgId(ctx), toolArgs);
+            break;
+          case "fill_slot":
+            result = await fillSchedulerSlot(supabase, getEffectiveOrgId(ctx), toolArgs.id, toolArgs);
+            break;
+          // Agent work queue (shared with /v1/agent and aca work: _shared/agent-tasks.ts)
+          case "next_tasks":
+          case "get_task":
+          case "complete_task":
+          case "skip_task":
+          case "release_task":
+          case "upload_media": {
+            const orgId = getEffectiveOrgId(ctx);
+            const runner = { label: ctx.runnerLabel || "MCP", userId: ctx.userId || null };
+            try {
+              if (toolName === "next_tasks") result = await nextTasks(supabase, orgId, toolArgs, runner);
+              else if (toolName === "get_task") result = await getTask(supabase, orgId, toolArgs.id);
+              else if (toolName === "complete_task") result = await completeTask(supabase, orgId, toolArgs.id, toolArgs.result, runner);
+              else if (toolName === "skip_task") result = await skipTask(supabase, orgId, toolArgs.id, toolArgs.reason, runner);
+              else if (toolName === "release_task") result = await releaseTask(supabase, orgId, toolArgs.id, runner);
+              else result = await createMediaUpload(supabase, orgId, toolArgs);
+            } catch (e) {
+              if (e instanceof AgentTaskError) result = { success: false, error: e.message, ...(e.details && typeof e.details === "object" ? e.details : {}) };
+              else throw e;
+            }
+            break;
+          }
           case "get_post_stats":
             result = await getSchedulerPostStats(supabase, getEffectiveOrgId(ctx), toolArgs.id, { refresh: toolArgs.refresh === true });
             break;
@@ -14752,6 +15928,28 @@ async function handleMcpRequest(
             break;
           case "push_to_ghl":
             result = await pushToGHL(supabase, ctx, toolArgs);
+            break;
+          // PlusVibe
+          case "list_plusvibe_connections":
+            result = await listPlusVibeConnections(supabase, ctx);
+            break;
+          case "list_plusvibe_campaigns":
+            result = await listPlusVibeCampaigns(supabase, ctx, toolArgs);
+            break;
+          case "create_plusvibe_campaign":
+            result = await createPlusVibeCampaign(supabase, ctx, toolArgs);
+            break;
+          case "update_plusvibe_campaign":
+            result = await updatePlusVibeCampaign(supabase, ctx, toolArgs);
+            break;
+          case "push_leads_to_plusvibe":
+            result = await pushLeadsToPlusVibe(supabase, ctx, toolArgs);
+            break;
+          case "list_plusvibe_mailboxes":
+            result = await listPlusVibeMailboxes(supabase, ctx, toolArgs);
+            break;
+          case "set_plusvibe_warmup":
+            result = await setPlusVibeWarmup(supabase, ctx, toolArgs);
             break;
           case "list_accessible_organizations":
             result = await listAccessibleOrganizations(supabase, ctx);
@@ -14909,6 +16107,18 @@ async function handleMcpRequest(
           case "list_lead_lists":
             result = await listLeadLists(supabase, ctx, toolArgs);
             break;
+          case "list_tables":
+          case "list_table_columns":
+          case "get_table_column":
+          case "create_table_column":
+          case "update_table_column": {
+            const scope = TABLE_COLUMN_TOOLS[toolName].scope;
+            if (!ctx.permissions.some((permission) => [scope, "lead-lists:*", "admin:*", "*"].includes(permission))) {
+              throw new Error(`This API key needs ${scope} to use ${toolName}`);
+            }
+            result = await callTableColumnTool(toolName, supabase, getEffectiveOrgId(ctx), toolArgs);
+            break;
+          }
           case "get_lead_list":
             result = await getLeadList(supabase, ctx, toolArgs);
             break;
@@ -14971,15 +16181,6 @@ async function handleMcpRequest(
           case "cancel_apify_leads_import":
             result = await cancelApifyLeadsImport(supabase, ctx, toolArgs);
             break;
-          case "search_lead_pool":
-            result = await searchLeadPool(supabase, ctx, toolArgs);
-            break;
-          case "build_lead_pool_list":
-            result = await buildLeadPoolList(supabase, ctx, toolArgs);
-            break;
-          case "get_lead_pool_build_job":
-            result = await getLeadPoolBuildJob(supabase, ctx, toolArgs);
-            break;
           // Outreach Campaigns
           case "list_sender_accounts":
             result = await listSenderAccounts(supabase, ctx, toolArgs);
@@ -15001,6 +16202,12 @@ async function handleMcpRequest(
             break;
           case "get_campaign":
             result = await getCampaign(supabase, ctx, toolArgs);
+            break;
+          case "list_trigger_events":
+            result = await listTriggerEvents(supabase, ctx, toolArgs);
+            break;
+          case "review_trigger_events":
+            result = await reviewTriggerEvents(supabase, ctx, toolArgs);
             break;
           case "create_campaign":
             result = await createCampaign(supabase, ctx, toolArgs);
@@ -15211,6 +16418,7 @@ serve(async (req) => {
   }
 
   console.log(`[MCP] Authenticated: org=${authContext.organizationId}, isAgency=${authContext.isAgency}, target=${authContext.targetOrganizationId || "none"}`);
+  authContext.runnerLabel = runnerLabel(req.headers, "MCP");
 
   try {
     const mcpRequest = await req.json() as McpRequest;

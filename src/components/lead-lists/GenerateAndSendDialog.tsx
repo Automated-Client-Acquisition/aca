@@ -84,6 +84,14 @@ interface GenerateAndSendDialogProps {
 
 type WizardStep = 'configure-generation' | 'configure-push';
 
+const EMAIL_TOOL_LABELS: Record<string, string> = {
+  smartlead: 'SmartLead',
+  instantly: 'Instantly',
+  successai: 'Success.ai',
+  plusvibe: 'PlusVibe',
+  internal: 'Internal Email Engine',
+};
+
 export function GenerateAndSendDialog({
   contactIds,
   open,
@@ -102,7 +110,7 @@ export function GenerateAndSendDialog({
   const [expandedCategory, setExpandedCategory] = useState<string | null>('Contact');
 
   // Push config state
-  const [selectedToolType, setSelectedToolType] = useState<'smartlead' | 'instantly' | 'successai' | 'internal' | null>(null);
+  const [selectedToolType, setSelectedToolType] = useState<'smartlead' | 'instantly' | 'successai' | 'plusvibe' | 'internal' | null>(null);
   const [selectedConnectionId, setSelectedConnectionId] = useState<string | undefined>();
   const [selectedCampaignId, setSelectedCampaignId] = useState<string | undefined>();
 
@@ -316,10 +324,7 @@ export function GenerateAndSendDialog({
         notionConfig,
       });
 
-      const toolName = selectedToolType === 'smartlead' ? 'SmartLead'
-        : selectedToolType === 'instantly' ? 'Instantly'
-        : selectedToolType === 'internal' ? 'Internal Email Engine'
-        : 'Success.ai';
+      const toolName = selectedToolType ? EMAIL_TOOL_LABELS[selectedToolType] : 'Success.ai';
 
       const notionSuffix = notionConfig ? ' + Notion previews' : '';
       const isDraftMode = selectedToolType === 'internal' && sequenceMode === 'new' && activationMode === 'draft';
@@ -1040,6 +1045,20 @@ export function GenerateAndSendDialog({
                 <div className="font-medium">Success.ai</div>
                 <div className="text-xs text-muted-foreground">AI-powered outreach</div>
               </button>
+              <button
+                type="button"
+                onClick={() => setSelectedToolType('plusvibe')}
+                className={cn(
+                  "p-4 rounded-lg border text-left transition-all",
+                  selectedToolType === 'plusvibe'
+                    ? "border-primary bg-primary/5 ring-1 ring-primary"
+                    : "border-border hover:border-muted-foreground/30"
+                )}
+              >
+                <EmailToolLogo toolType="plusvibe" size="md" className="mb-2" />
+                <div className="font-medium">PlusVibe</div>
+                <div className="text-xs text-muted-foreground">Cold email + reply sync</div>
+              </button>
             </div>
           </div>
 
@@ -1270,7 +1289,7 @@ export function GenerateAndSendDialog({
                   <div className="flex items-start gap-2 text-amber-700 dark:text-amber-300">
                     <AlertTriangle className="h-4 w-4 mt-0.5 flex-shrink-0" />
                     <div className="text-sm">
-                      <p className="font-medium">No {selectedToolType === 'smartlead' ? 'SmartLead' : selectedToolType === 'instantly' ? 'Instantly' : 'Success.ai'} connections</p>
+                      <p className="font-medium">No {(selectedToolType ? EMAIL_TOOL_LABELS[selectedToolType] : '')} connections</p>
                       <p className="text-amber-600 dark:text-amber-400">Add a connection in Settings first.</p>
                     </div>
                   </div>
@@ -1320,7 +1339,7 @@ export function GenerateAndSendDialog({
                 </div>
               ) : campaigns && campaigns.length === 0 ? (
                 <div className="text-sm text-muted-foreground bg-muted/50 p-3 rounded-lg">
-                  No campaigns found. Create a campaign in {selectedToolType === 'smartlead' ? 'SmartLead' : selectedToolType === 'instantly' ? 'Instantly' : 'Success.ai'} first.
+                  No campaigns found. Create a campaign in {(selectedToolType ? EMAIL_TOOL_LABELS[selectedToolType] : '')} first.
                 </div>
               ) : (
                 <Select value={selectedCampaignId || ""} onValueChange={setSelectedCampaignId}>
@@ -1359,7 +1378,7 @@ export function GenerateAndSendDialog({
                     </p>
                     <p className="text-xs text-blue-700 dark:text-blue-300 leading-relaxed">
                       Each contact's emails are stored as custom {selectedToolType === 'successai' ? 'variables' : 'fields'}. Use them in your{' '}
-                      {selectedToolType === 'smartlead' ? 'SmartLead' : selectedToolType === 'instantly' ? 'Instantly' : 'Success.ai'}{' '}
+                      {(selectedToolType ? EMAIL_TOOL_LABELS[selectedToolType] : '')}{' '}
                       templates:
                     </p>
                     <div className="flex flex-wrap gap-1.5 mt-1">

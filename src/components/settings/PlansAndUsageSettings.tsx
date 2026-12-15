@@ -13,7 +13,7 @@ import {
   HardDrive,
   AlertTriangle,
   TrendingUp,
-  Infinity,
+  Infinity as InfinityIcon,
   CheckCircle2,
   XCircle,
 } from "lucide-react";
@@ -39,7 +39,7 @@ function LimitRow({ label, value, icon, suffix = "" }: LimitRowProps) {
       <span className="font-medium flex items-center gap-1">
         {unlimited ? (
           <>
-            Unlimited <Infinity className="w-4 h-4" />
+            Unlimited <InfinityIcon className="w-4 h-4" />
           </>
         ) : (
           `${formatLimit(value)}${suffix}`
@@ -78,7 +78,7 @@ function UsageRow({ label, used, limit, icon }: UsageRowProps) {
             )}
             {unlimited && (
               <span className="text-muted-foreground flex items-center gap-1 ml-1">
-                <Infinity className="w-3 h-3" />
+                <InfinityIcon className="w-3 h-3" />
               </span>
             )}
           </span>

@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import { useDroppable } from "@dnd-kit/core";
 import { endOfDay, format, isSameDay, isSameMonth, isToday } from "date-fns";
-import { Plus, Zap } from "lucide-react";
+import { Hourglass, Plus } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { SchedulerPost } from "@/lib/scheduler";
 import { PostCard } from "./PostCard";
@@ -70,9 +70,9 @@ function DayCell({
       )}
       {projections.length > 0 && (
         <span className="mt-auto flex items-center gap-1 text-[10.5px] text-muted-foreground" title={projections.map((p) => `${format(p.at, "HH:mm")} ${p.name}`).join("\n")}>
-          <Zap className="h-3 w-3 text-primary/70" />
-          {projections.length} autopilot {projections.length === 1 ? "run" : "runs"}
-          {projections.some((p) => p.stalled) && <span className="text-amber-600">· stuck</span>}
+          <Hourglass className="h-3 w-3" />
+          {projections.length} more to be written
+          {projections.some((p) => p.stalled) && <span className="text-[hsl(var(--status-error))]">· stuck</span>}
         </span>
       )}
     </div>

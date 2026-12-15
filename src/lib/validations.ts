@@ -135,11 +135,11 @@ export const apiKeySchema = z.object({
     // Content generation
     'openrouter', 'ollama', 'alibaba', 'openai', 'replicate', 'elevenlabs', 'fal', 'heygen', 'pexels',
     // Data & scraping
-    'apify', 'youtube',
+    'apify', 'youtube', 'oxylabs',
     // CRM & social
     'leadconnector', 'unipile', 'zernio',
     // Contact enrichment
-    'apollo', 'hunter', 'prospeo', 'moltsets', 'quickenrich',
+    'apollo', 'hunter', 'prospeo', 'moltsets', 'quickenrich', 'blitzapi', 'getleads',
     // Email infrastructure
     'zapmail',
     // Email verification
@@ -175,7 +175,7 @@ export const apiKeySchema = z.object({
     z.number().int().min(1).max(100_000).optional(),
   ),
 }).refine(
-  (data) => data.provider === 'ollama' || data.apiKey.length >= 10,
+  (data) => data.provider === 'ollama' || data.apiKey.length >= (data.provider === 'oxylabs' && data.secondaryKey ? 2 : 10),
   { message: 'API key is too short', path: ['apiKey'] }
 ).refine(
   // Ollama: either a Cloud API key or a self-hosted server URL must be given

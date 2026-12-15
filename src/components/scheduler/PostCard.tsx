@@ -1,15 +1,30 @@
 import { useDraggable } from "@dnd-kit/core";
 import { format } from "date-fns";
-import { AlertTriangle, CheckCircle2, Film, Heart, Loader2, MessageCircle, Sparkles, Zap } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ClipboardCheck, Film, Heart, Hourglass, Loader2, MessageCircle, MinusCircle, Sparkles, Zap } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { formatCount, isEditable, ruleFor, type SchedulerPost } from "@/lib/scheduler";
 import { PlatformStack } from "./PlatformGlyph";
 
+const MISSED_SLOT = "Nobody filled this slot before its time";
+
+/** Why a skipped slot was skipped: missed by the fill routine, or skipped on purpose (with a reason). */
+function skipReason(post: SchedulerPost): { missed: boolean; reason: string } {
+  const reason = post.rows.find((r) => r.last_error)?.last_error ?? MISSED_SLOT;
+  return { missed: reason === MISSED_SLOT, reason };
+}
+
 function statusTone(post: SchedulerPost): string {
   if (post.status === "failed") return "border-[hsl(var(--status-error))]/60 bg-[hsl(var(--status-error-bg))] dark:bg-red-950/40";
-  if (post.status === "draft" && post.origin === "agent") return "border-dashed border-[hsl(var(--status-purple))]/60 bg-[hsl(var(--status-purple-bg))] dark:bg-violet-950/40";
-  if (post.status === "draft") return "border-dashed border-muted-foreground/40 bg-muted/60";
+  // Amber means one thing on the calendar: it's written and waits for your approval.
+  if (post.status === "draft") return "border-amber-500/70 bg-amber-50 dark:bg-amber-950/30";
   if (post.status === "published") return "border-border bg-card/70 opacity-80";
+  // A placeholder, not a problem: neutral and quiet so it never reads as an error.
+  if (post.status === "open") return "border-dashed border-muted-foreground/30 bg-transparent shadow-none";
+  if (post.status === "skipped") {
+    return skipReason(post).missed
+      ? "border-dashed border-[hsl(var(--status-error))]/60 bg-[hsl(var(--status-error-bg))] dark:bg-red-950/40 opacity-80"
+      : "border-dashed border-muted-foreground/25 bg-transparent shadow-none opacity-60";
+  }
   return "border-border bg-card";
 }
 
@@ -17,7 +32,15 @@ export function StatusIcon({ post, className }: { post: SchedulerPost; className
   if (post.status === "failed") return <AlertTriangle className={cn("h-3 w-3 text-[hsl(var(--status-error))]", className)} aria-label="Failed" />;
   if (post.status === "publishing") return <Loader2 className={cn("h-3 w-3 animate-spin text-[hsl(var(--status-info))]", className)} aria-label="Publishing" />;
   if (post.status === "published") return <CheckCircle2 className={cn("h-3 w-3 text-[hsl(var(--status-success))]", className)} aria-label="Published" />;
-  if (post.status === "draft" && post.origin === "agent") return <Sparkles className={cn("h-3 w-3 text-[hsl(var(--status-purple))]", className)} aria-label="Agent proposal" />;
+  if (post.status === "open") return <Hourglass className={cn("h-3 w-3 text-muted-foreground", className)} aria-label="Waiting for Claude" />;
+  if (post.status === "skipped") {
+    const { missed, reason } = skipReason(post);
+    return missed
+      ? <AlertTriangle className={cn("h-3 w-3 text-[hsl(var(--status-error))]", className)} aria-label="Skipped: nobody filled this slot" />
+      : <MinusCircle className={cn("h-3 w-3 text-muted-foreground", className)} aria-label={`Skipped: ${reason}`} />;
+  }
+  if (post.status === "draft" && post.origin === "agent") return <Sparkles className={cn("h-3 w-3 text-amber-600", className)} aria-label="Agent proposal: needs your approval" />;
+  if (post.status === "draft") return <ClipboardCheck className={cn("h-3 w-3 text-amber-600", className)} aria-label="Needs your approval" />;
   if (post.origin === "autopilot") return <Zap className={cn("h-3 w-3 text-primary", className)} aria-label="Autopilot" />;
   return null;
 }
@@ -96,7 +119,7 @@ export function PostCard({ post, variant, onOpen, selected }: PostCardProps) {
         selected && "ring-2 ring-primary",
       )}
     >
-      <span className="absolute inset-y-0 left-0 w-1" style={{ background: accent, opacity: post.status === "draft" ? 0.45 : 1 }} />
+      <span className="absolute inset-y-0 left-0 w-1" style={{ background: accent, opacity: post.status === "open" ? 0.25 : 1 }} />
       <span className="flex items-center gap-1.5">
         <span className="text-[11px] font-semibold tabular-nums">{time}</span>
         <PlatformStack platforms={post.platforms} max={3} />
@@ -105,7 +128,7 @@ export function PostCard({ post, variant, onOpen, selected }: PostCardProps) {
         </span>
       </span>
       <span className="flex min-w-0 items-start gap-1.5">
-        <span className="line-clamp-2 min-w-0 flex-1 text-[11.5px] leading-snug text-foreground/85">{firstLine}</span>
+        <span className={cn("line-clamp-2 min-w-0 flex-1 text-[11.5px] leading-snug", post.status === "open" ? "text-muted-foreground" : "text-foreground/85")}>{firstLine}</span>
         <Thumb post={post} className="h-7 w-7 shrink-0" />
       </span>
       <StatsLine post={post} />

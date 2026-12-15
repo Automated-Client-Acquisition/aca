@@ -30,7 +30,15 @@
  *   ready  + tenant definitively missing Mail.Send -> paused (tenant_mail_send_missing)
  *   paused (tenant_mail_send_missing) + can_send   -> released
  * Only a DEFINITIVE `mail_send === false` benches — an undetermined role check
- * never does. Every other failure is recorded, not acted on.
+ * never does.
+ *
+ * And a second: an M365 user deleted from the tenant (Graph 404 by object id AND
+ * by address). Those also stayed `ready`, failed every cold and warmup send with
+ * "no mailbox associated", and were retried by the warmup tick every 5 minutes.
+ *   ready/warming + user 404 by id and address -> paused (mailbox_user_missing)
+ *   paused (mailbox_user_missing) + can_send   -> released
+ * A user recreated under the same address gets its new object id written back
+ * to metadata.m365_user_id. Every other failure is recorded, not acted on.
  *
  * Body: { limit?: number, offset?: number, mailbox_ids?: uuid[] }
  */
@@ -144,15 +152,42 @@ Deno.serve(async (req: Request): Promise<Response> => {
     }
 
     const auth = { headers: { Authorization: `Bearer ${t.token}` } };
-    const u = encodeURIComponent(userId);
+    const lookupUser = (key: string) =>
+      fetch(`${GRAPH}/users/${encodeURIComponent(key)}?$select=id,accountEnabled,userPrincipalName`, auth);
 
-    const userRes = await fetch(`${GRAPH}/users/${u}?$select=id,accountEnabled,userPrincipalName`, auth);
+    let userRes = await lookupUser(userId);
+    let repairedUserId: string | undefined;
+    if (userRes.status === 404) {
+      // The stored object id is gone. Either the user was deleted, or deleted and
+      // recreated under the same address with a new id. Ask by address before
+      // calling it missing — the live sender addresses Graph by m365_user_id, so a
+      // recreated user needs its new id written back, not a pause.
+      await userRes.body?.cancel();
+      const byAddress = await lookupUser(mb.email_address);
+      if (byAddress.ok) {
+        userRes = byAddress;
+      } else if (byAddress.status === 404) {
+        const txt = (await byAddress.text()).slice(0, 160);
+        Object.assign(result, {
+          user: false, user_missing: true, can_send: false, can_receive: false,
+          reason: `user 404 by id and by address: ${txt}`,
+        });
+        return { id: mb.id, result };
+      } else {
+        userRes = byAddress;
+      }
+    }
     if (!userRes.ok) {
       const txt = (await userRes.text()).slice(0, 160);
       Object.assign(result, { user: false, can_send: false, can_receive: false, reason: `user ${userRes.status}: ${txt}` });
       return { id: mb.id, result };
     }
     const user = await userRes.json();
+    if (typeof user.id === 'string' && user.id !== userId) {
+      repairedUserId = user.id;
+      result.user_id_repaired_from = userId;
+    }
+    const u = encodeURIComponent(repairedUserId ?? userId);
     result.user = true;
     result.account_enabled = user.accountEnabled === true;
 
@@ -174,13 +209,13 @@ Deno.serve(async (req: Request): Promise<Response> => {
         ? 'tenant missing Mail.Send application role'
         : 'mail_send undetermined';
     }
-    return { id: mb.id, result };
+    return { id: mb.id, result, repairedUserId };
   }
 
   const rows = (mailboxes ?? []) as Array<{ id: string; email_address: string; organization_id: string; metadata: Record<string, unknown> | null; status: string }>;
   const statusById = new Map(rows.map((r) => [r.id, r.status]));
   const pausedReasonById = new Map(rows.map((r) => [r.id, (r.metadata ?? {}).paused_reason as string | undefined]));
-  const results: Array<{ id: string; result: Record<string, unknown> }> = [];
+  const results: Array<{ id: string; result: Record<string, unknown>; repairedUserId?: string }> = [];
   for (let i = 0; i < rows.length; i += CONCURRENCY) {
     const settled = await Promise.all(rows.slice(i, i + CONCURRENCY).map((mb) => probe(mb).catch((err) => ({
       id: mb.id,
@@ -191,6 +226,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
   let benched = 0;
   let released = 0;
+  let repaired = 0;
   const releasedMailboxIds: string[] = [];
 
   // Key-scoped writes — never read-modify-write the whole metadata blob.
@@ -198,7 +234,12 @@ Deno.serve(async (req: Request): Promise<Response> => {
     await Promise.all(results.slice(i, i + CONCURRENCY).map(async (r) => {
       const status = statusById.get(r.id);
       const missingMailSend = r.result.mail_send === false;
+      const userMissing = r.result.user_missing === true;
+      const pausedReason = pausedReasonById.get(r.id);
       const now = new Date().toISOString();
+      // A recreated user keeps its address but gets a new object id.
+      const idRepair = r.repairedUserId ? { m365_user_id: r.repairedUserId } : {};
+      if (r.repairedUserId) repaired++;
 
       if (status === 'ready' && missingMailSend) {
         await supabase.rpc('apply_mailbox_metadata_patch', {
@@ -210,18 +251,32 @@ Deno.serve(async (req: Request): Promise<Response> => {
           .update({ status: 'paused', updated_at: now })
           .eq('id', r.id).eq('status', 'ready');
         benched++;
+      } else if ((status === 'ready' || status === 'warming') && userMissing) {
+        // The M365 user is gone (404 by object id AND by address). Every send —
+        // cold or warmup — fails with "no mailbox associated", and nothing else
+        // benches it: warmup failures don't burn quota, so the send tick retried
+        // it every 5 minutes, and the cold sender kept it in rotation.
+        await supabase.rpc('apply_mailbox_metadata_patch', {
+          p_id: r.id,
+          p_set: { capability_probe: r.result, paused_reason: 'mailbox_user_missing', paused_at: now },
+          p_unset: [],
+        });
+        await supabase.from('email_mailboxes')
+          .update({ status: 'paused', last_error: 'M365 user no longer exists in the tenant', updated_at: now })
+          .eq('id', r.id).in('status', ['ready', 'warming']);
+        benched++;
       } else if (
         status === 'paused' &&
         r.result.can_send === true &&
-        // ONLY the pause this probe owns. It now reads every paused mailbox, and a
+        // ONLY the pauses this probe owns. It now reads every paused mailbox, and a
         // config check passing proves nothing about a manual pause, a burned
         // domain, or a tenant Microsoft blocks outbound (that tenant still holds
         // Mail.Send and has a readable inbox).
-        pausedReasonById.get(r.id) === 'tenant_mail_send_missing'
+        (pausedReason === 'tenant_mail_send_missing' || pausedReason === 'mailbox_user_missing')
       ) {
         await supabase.rpc('apply_mailbox_metadata_patch', {
           p_id: r.id,
-          p_set: { capability_probe: r.result, released_at: now, released_from: 'tenant_mail_send_missing' },
+          p_set: { ...idRepair, capability_probe: r.result, released_at: now, released_from: pausedReason },
           p_unset: ['paused_reason', 'paused_at'],
         });
         await supabase.from('email_mailboxes')
@@ -232,7 +287,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
       } else {
         await supabase.rpc('apply_mailbox_metadata_patch', {
           p_id: r.id,
-          p_set: { capability_probe: r.result },
+          p_set: { ...idRepair, capability_probe: r.result },
           p_unset: [],
         });
       }
@@ -264,6 +319,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
     can_receive: results.filter((r) => r.result.can_receive === true).length,
     benched,
     released,
+    repaired,
     next_offset: body.mailbox_ids?.length ? null : (rows.length === limit ? offset + limit : null),
   }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
 });

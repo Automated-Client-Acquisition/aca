@@ -15,7 +15,7 @@ export function useSavedContent(contentType?: SavedContentType) {
   const queryClient = useQueryClient();
   const { user, currentOrganization } = useAuth();
 
-  const { data: savedContent, isLoading, error } = useQuery({
+  const { data: savedContent, isLoading, error, refetch } = useQuery({
     queryKey: contentType
       ? ["library-saved-content", currentOrganization?.id, contentType]
       : ["library-saved-content", currentOrganization?.id],
@@ -168,6 +168,7 @@ export function useSavedContent(contentType?: SavedContentType) {
     savedContent: savedContent || [],
     isLoading,
     error,
+    refetch,
     createSavedContent: (data: CreateSavedContentInput) => createSavedContent.mutateAsync(data),
     updateSavedContent: (id: string, updates: UpdateSavedContentInput) =>
       updateSavedContent.mutate({ id, updates }),

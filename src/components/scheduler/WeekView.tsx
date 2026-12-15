@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useDroppable } from "@dnd-kit/core";
 import { format, isSameDay, isToday } from "date-fns";
-import { AlertTriangle, Plus, Zap } from "lucide-react";
+import { AlertTriangle, Hourglass, Plus } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { multiScore, scoreLabel, type SchedulerPost } from "@/lib/scheduler";
+import { multiScore, ruleFor, scoreLabel, type SchedulerPost } from "@/lib/scheduler";
 import { PostCard } from "./PostCard";
 import { PlatformStack } from "./PlatformGlyph";
 
@@ -34,6 +34,8 @@ interface CellProps {
   hour: number;
   now: Date;
   heat: number;
+  /** Tint the best hours (only while a post is being dragged). */
+  showHeat: boolean;
   posts: SchedulerPost[];
   projections: Projection[];
   onOpen: (post: SchedulerPost) => void;
@@ -42,7 +44,7 @@ interface CellProps {
   selectedKey?: string | null;
 }
 
-function HourCell({ day, hour, now, heat, posts, projections, onOpen, onCreate, onOpenAutopilot, selectedKey }: CellProps) {
+function HourCell({ day, hour, now, heat, showHeat, posts, projections, onOpen, onCreate, onOpenAutopilot, selectedKey }: CellProps) {
   const at = useMemo(() => new Date(day.getFullYear(), day.getMonth(), day.getDate(), hour, 0), [day, hour]);
   const past = at.getTime() + 3600_000 <= now.getTime();
   const { setNodeRef, isOver } = useDroppable({ id: `slot:${at.toISOString()}`, data: { at, granularity: "hour" }, disabled: past });
@@ -57,11 +59,11 @@ function HourCell({ day, hour, now, heat, posts, projections, onOpen, onCreate, 
       className={cn(
         "group relative min-h-[56px] border-b border-l border-border/60 p-1 transition-colors",
         past ? "bg-muted/35" : "cursor-pointer hover:bg-accent/50",
-        !past && heat >= 0.85 && "bg-[hsl(var(--status-success)/0.07)]",
-        !past && heat >= 0.6 && heat < 0.85 && "bg-[hsl(var(--status-success)/0.035)]",
+        showHeat && !past && heat >= 0.85 && "bg-[hsl(var(--status-success)/0.07)]",
+        showHeat && !past && heat >= 0.6 && heat < 0.85 && "bg-[hsl(var(--status-success)/0.035)]",
         isOver && "bg-primary/10 ring-2 ring-inset ring-primary/50",
       )}
-      title={!past && label ? `${label === "Peak time" ? "One of the best times" : "A good time"} this week for your channels` : undefined}
+      title={showHeat && !past && label ? `${label === "Peak time" ? "One of the best times" : "A good time"} this week for your channels` : undefined}
     >
       {isNowCell && (
         <div className="pointer-events-none absolute inset-x-0 z-10" style={{ top: `${(now.getMinutes() / 60) * 100}%` }}>
@@ -82,28 +84,49 @@ function HourCell({ day, hour, now, heat, posts, projections, onOpen, onCreate, 
               e.stopPropagation();
               onOpenAutopilot(pr.autopilotId);
             }}
+            // Looks like an open slot: it's the same thing, just not opened yet (slots open 3 days ahead).
             className={cn(
-              "flex w-full min-w-0 flex-col gap-0.5 rounded-md border border-dashed px-1.5 py-1 text-left text-[10.5px] text-muted-foreground hover:text-foreground",
-              pr.stalled
-                ? "border-amber-500/50 bg-amber-500/[0.06] hover:border-amber-500"
-                : "border-primary/30 bg-primary/[0.03] hover:border-primary/60",
+              "relative flex w-full min-w-0 flex-col gap-1 overflow-hidden rounded-lg border border-dashed bg-transparent py-1.5 pl-2.5 pr-1.5 text-left transition-all hover:-translate-y-px hover:shadow-md",
+              pr.stalled ? "border-[hsl(var(--status-error))]/50" : "border-muted-foreground/30",
             )}
-            title={pr.stalled ? `${pr.name}: ${pr.stalled}. This run won't post.` : `${pr.name} will run here. Its post shows up once it's made.`}
+            title={pr.stalled ? `${pr.name}: ${pr.stalled}. This run won't post.` : `${pr.name} posts here. Claude writes it shortly before.`}
           >
-            <span className="flex items-center gap-1">
-              {pr.stalled ? <AlertTriangle className="h-3 w-3 shrink-0 text-amber-600" /> : <Zap className="h-3 w-3 shrink-0 text-primary/70" />}
-              <span className="tabular-nums">{format(pr.at, "HH:mm")}</span>
-              <PlatformStack platforms={pr.platforms} max={2} className="ml-auto scale-90" />
+            <span className="absolute inset-y-0 left-0 w-1" style={{ background: ruleFor(pr.platforms[0]).color, opacity: 0.25 }} />
+            <span className="flex items-center gap-1.5">
+              <span className="text-[11px] font-semibold tabular-nums">{format(pr.at, "HH:mm")}</span>
+              <PlatformStack platforms={pr.platforms} max={3} />
+              <span className="ml-auto flex items-center">
+                {pr.stalled ? (
+                  <AlertTriangle className="h-3 w-3 text-[hsl(var(--status-error))]" aria-label="Won't post" />
+                ) : (
+                  <Hourglass className="h-3 w-3 text-muted-foreground" aria-label="To be written" />
+                )}
+              </span>
             </span>
-            <span className={cn("truncate", pr.stalled && "text-amber-700 dark:text-amber-400")}>{pr.stalled ? pr.stalled : pr.name.split(" · ")[0]}</span>
+            <span className={cn("line-clamp-2 min-w-0 text-[11.5px] leading-snug", pr.stalled ? "text-[hsl(var(--status-error))]" : "text-muted-foreground")}>
+              {pr.stalled ? pr.stalled : pr.name.split(" · ")[0]}
+            </span>
           </button>
         ))}
       </div>
-      {!past && posts.length === 0 && projections.length === 0 && (
+      {!past && (posts.length === 0 && projections.length === 0 ? (
         <span className="pointer-events-none absolute inset-0 hidden items-center justify-center text-muted-foreground/70 group-hover:flex">
           <Plus className="h-4 w-4" />
         </span>
-      )}
+      ) : (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onCreate(at);
+          }}
+          aria-label={`Schedule post at ${format(at, "HH:mm")}`}
+          title={`Schedule post at ${format(at, "HH:mm")}`}
+          className="absolute right-1 top-1 z-10 grid h-5 w-5 place-items-center rounded bg-card/90 text-muted-foreground opacity-0 shadow-sm ring-1 ring-border transition-opacity hover:text-foreground group-hover:opacity-100"
+        >
+          <Plus className="h-3.5 w-3.5" />
+        </button>
+      ))}
     </div>
   );
 }
@@ -113,13 +136,15 @@ interface WeekViewProps {
   posts: SchedulerPost[];
   projections: Projection[];
   heatPlatforms: string[];
+  /** Tint the best hours; the page turns this on while a post is being dragged. */
+  showHeat?: boolean;
   onOpen: (post: SchedulerPost) => void;
   onCreate: (at: Date) => void;
   onOpenAutopilot: (id: string) => void;
   selectedKey?: string | null;
 }
 
-export function WeekView({ days, posts, projections, heatPlatforms, onOpen, onCreate, onOpenAutopilot, selectedKey }: WeekViewProps) {
+export function WeekView({ days, posts, projections, heatPlatforms, showHeat = false, onOpen, onCreate, onOpenAutopilot, selectedKey }: WeekViewProps) {
   const now = useNow();
   const scrollRef = useRef<HTMLDivElement>(null);
   const firstRowRef = useRef<HTMLDivElement>(null);
@@ -199,6 +224,7 @@ export function WeekView({ days, posts, projections, heatPlatforms, onOpen, onCr
                   hour={h}
                   now={now}
                   heat={multiScore(heatPlatforms, d.getDay(), h) / maxHeat}
+                  showHeat={showHeat}
                   posts={byCell.get(k) ?? []}
                   projections={projByCell.get(k) ?? []}
                   onOpen={onOpen}

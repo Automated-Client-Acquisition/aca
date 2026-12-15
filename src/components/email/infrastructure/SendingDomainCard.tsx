@@ -19,12 +19,13 @@ import {
   Trash2,
   Settings2,
   Users,
+
   AlertTriangle,
   CheckCircle2,
   XCircle,
   Loader2,
   Replace,
-  TrendingDown,
+
   Activity,
   Download,
   Cloud,
@@ -32,6 +33,7 @@ import {
 import type { EmailSendingDomain } from "@/types/email";
 import { useCheckDomainStatus, useVerifyDns, useReplaceBurnedDomain } from "@/hooks/useEmailSendingDomains";
 import { useDnsProvider } from "@/hooks/useDnsProviders";
+import { DomainMonitoringDialog, DomainReputationBadge, DomainSendingBadge } from "./DomainMonitoringPanel";
 import { DomainConfigPanel } from "./DomainConfigPanel";
 import { ProvisionMailboxesDialog } from "./ProvisionMailboxesDialog";
 import { CredentialExportDialog } from "./CredentialExportDialog";
@@ -74,82 +76,6 @@ function DnsStatusBadge({ status }: { status: EmailSendingDomain["dns_status"] }
   };
   const c = config[status] || { variant: "outline" as const, label: status };
   return <Badge variant={c.variant}>{c.label}</Badge>;
-}
-
-/** Observed reputation health; sending is controlled separately at domain level. */
-function DomainHealthBadge({ domain }: { domain: EmailSendingDomain }) {
-  if (!domain) return null;
-
-  const status = domain.health_status;
-
-  if (status === "burned") {
-    return (
-      <Badge variant="destructive" className="flex items-center gap-1">
-        <AlertTriangle className="w-3 h-3" />
-        Reputation warning
-      </Badge>
-    );
-  }
-  if (status === "recovering") {
-    return (
-      <Badge variant="secondary" className="flex items-center gap-1 bg-sky-500/20 text-sky-400 border-sky-500/30">
-        <Activity className="w-3 h-3" />
-        Recovering
-      </Badge>
-    );
-  }
-  if (status === "degrading") {
-    return (
-      <Badge variant="secondary" className="flex items-center gap-1 bg-amber-500/20 text-amber-400 border-amber-500/30">
-        <TrendingDown className="w-3 h-3" />
-        Degrading
-      </Badge>
-    );
-  }
-
-  const health = domain.domain_health;
-  if (!health || health === "no_data") {
-    if (status === "healthy") {
-      return (
-        <Badge variant="outline" className="flex items-center gap-1 text-green-400 border-green-500/30">
-          <CheckCircle2 className="w-3 h-3" />
-          Healthy
-        </Badge>
-      );
-    }
-    return null;
-  }
-
-  if (health === "burned") {
-    return (
-      <Badge variant="destructive" className="flex items-center gap-1">
-        <AlertTriangle className="w-3 h-3" />
-        Reputation warning
-      </Badge>
-    );
-  }
-  if (health === "warning") {
-    return (
-      <Badge variant="secondary" className="flex items-center gap-1 bg-amber-500/20 text-amber-400 border-amber-500/30">
-        <TrendingDown className="w-3 h-3" />
-        Warning
-      </Badge>
-    );
-  }
-  if (health === "resting") {
-    return (
-      <Badge variant="secondary" className="flex items-center gap-1">
-        <Activity className="w-3 h-3" />
-        Historical hold
-      </Badge>
-    );
-  }
-  return (
-    <Badge variant="outline" className="flex items-center gap-1 text-green-400 border-green-500/30">
-      <CheckCircle2 className="w-3 h-3" />
-      Healthy
-    </Badge>
-  );
 }
 
 function ConnectionIndicator({ metadata }: { metadata: Record<string, unknown> }) {
@@ -199,6 +125,7 @@ export function SendingDomainCard({ domain, onDelete }: SendingDomainCardProps) 
   const { data: dnsProviderStatus } = useDnsProvider();
   const cloudflareConnected = !!dnsProviderStatus?.connected;
   const [showMailboxes, setShowMailboxes] = useState(false);
+  const [showMonitoring, setShowMonitoring] = useState(false);
   const [showReplace, setShowReplace] = useState(false);
   const [showExport, setShowExport] = useState(false);
   const [newDomain, setNewDomain] = useState("");
@@ -250,16 +177,18 @@ export function SendingDomainCard({ domain, onDelete }: SendingDomainCardProps) 
             <span className="font-medium text-base">{domain.domain}</span>
             <VMStatusBadge status={domain.vm_status} infraType={domain.infra_type} />
             <DnsStatusBadge status={domain.dns_status} />
-            <DomainHealthBadge domain={domain} />
+            <DomainSendingBadge domain={domain} />
+            <DomainReputationBadge domain={domain} />
             {isReplaced && (
               <Badge variant="secondary" className="text-xs">Replaced</Badge>
             )}
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button size="sm" variant="outline" onClick={() => setShowMonitoring(true)}>Monitor</Button>
             {/* Replace button for burned domains */}
             {isBurned && !isReplaced && (
               <Button
-                variant="cta"
+                variant="outline"
                 size="sm"
                 onClick={() => setShowReplace(true)}
                 title="Replace Domain"
@@ -347,76 +276,7 @@ export function SendingDomainCard({ domain, onDelete }: SendingDomainCardProps) 
           </div>
         </div>
 
-        {/* Burned domain alert */}
-        {isBurned && (
-          <div className="text-sm bg-destructive/10 rounded-md p-3 space-y-1">
-            <div className="flex items-center gap-2 text-destructive font-medium">
-              <AlertTriangle className="w-4 h-4" />
-              Reputation warning{domain.burned_at ? ` on ${new Date(domain.burned_at).toLocaleDateString()}` : ""}
-            </div>
-            <p className="text-muted-foreground text-xs">
-              Bounce rate {bouncePercent}%{spamPercent > 0 ? `, spam rate ${spamPercent}%` : ""}
-              {blacklisted ? ", IP blacklisted" : ""}.
-              Review domain monitoring to pause or resume sending.
-              {!isReplaced && " Click Replace to provision a new domain and migrate mailbox identities."}
-            </p>
-          </div>
-        )}
-
-        {/* Deliverability state — the evidence behind the badge. Shown whenever a
-            domain is out of service or on its way back, so "why is this domain
-            not sending?" is answerable without opening the database. */}
-        {(domain.health_status === "burned" ||
-          domain.health_status === "recovering" ||
-          domain.health_status === "degrading") && (
-          <div
-            className={cn(
-              "text-sm rounded-md p-3 space-y-1",
-              domain.health_status === "burned" ? "bg-destructive/10" : "bg-muted/50"
-            )}
-          >
-            <div
-              className={cn(
-                "flex items-center gap-2 font-medium",
-                domain.health_status === "burned" ? "text-destructive" : "text-foreground"
-              )}
-            >
-              {domain.health_status === "burned" ? (
-                <AlertTriangle className="w-4 h-4" />
-              ) : (
-                <Activity className="w-4 h-4" />
-              )}
-              {domain.health_status === "burned" && "Receiver reputation warning"}
-              {domain.health_status === "recovering" &&
-                `Recovering — ${domain.clean_probe_streak ?? 0}/3 clean probes`}
-              {domain.health_status === "degrading" && "Degrading — probes landing in spam"}
-            </div>
-
-            {domain.last_550_reason && (
-              <p className="text-muted-foreground text-xs font-mono break-words">
-                {domain.last_550_reason}
-              </p>
-            )}
-
-            <p className="text-muted-foreground text-xs">
-              {domain.health_status === "burned" && domain.rest_until && (
-                <>
-                  Historical hold until {new Date(domain.rest_until).toLocaleDateString()}.
-                  Review sending controls in domain monitoring.{" "}
-                </>
-              )}
-              {domain.consecutive_550 ? `${domain.consecutive_550} reputation refusal(s) recorded. ` : ""}
-              {domain.last_probe_at
-                ? `Last probe ${new Date(domain.last_probe_at).toLocaleDateString()}: ${
-                    domain.last_probe_result ?? "unknown"
-                  }.`
-                : "Not probed yet."}
-              {domain.next_probe_at
-                ? ` Next ${new Date(domain.next_probe_at).toLocaleDateString()}.`
-                : ""}
-            </p>
-          </div>
-        )}
+        <DomainMonitoringDialog domain={domain} open={showMonitoring} onOpenChange={setShowMonitoring} />
 
         {/* Error details */}
         {domain.vm_status === "error" && domain.metadata?.provisioning_error && (

@@ -12,7 +12,7 @@ export interface LinkedInImportJob {
   organization_id: string;
   type: LinkedInImportType;
   source_url: string;
-  account_id: string;
+  account_id: string | null;
   target_list_id: string;
   status: ImportStatus;
   progress: number;
@@ -42,7 +42,8 @@ export interface SearchParams {
 interface StartImportParams {
   type: LinkedInImportType;
   sourceUrl: string;
-  accountId: string;
+  /** LinkedIn account for search/event imports. Post imports scrape with Apify and pass null. */
+  accountId: string | null;
   targetListId: string;
   maxLeads?: number;
   // New search configuration fields

@@ -4,8 +4,13 @@
  * Surfaces NEW prospects from your already-authenticated LinkedIn account:
  *   - followers       : people who follow you but you've never DM'd
  *   - relations       : new connections in the lookback window
- *   - post_reactors   : people who reacted to / commented on YOUR posts
  *   - pending_invites : invitation requests sent to you that you haven't responded to
+ *
+ * These are the account's own network (connections, followers, invitations),
+ * which is Unipile's job. `post_reactors` (people who reacted to your posts)
+ * is scraping, so since 2026-11-13 it runs on Apify in
+ * apify-post-engagement/ (unipileInboundPostReactorsModule), registered in
+ * the same pack; this module ignores it.
  *
  * Cost: $0. The Unipile account is already paid for; per-call pulls are
  * included.
@@ -28,7 +33,7 @@ interface UnipileInboundConfig {
   /** unipile_accounts.id (our PK, NOT Unipile's external id). */
   account_id?: string;
   sources?: UnipileSource[];
-  /** Posts to check engagement on. Used only when sources includes 'post_reactors'. */
+  /** Posts whose reactors to pull. Read by the Apify post_reactors module, not this one. */
   post_ids?: string[];
   /** Pagination cursors from previous tick — persisted by pack-refresh. */
   unipile_cursors?: Record<UnipileSource, string | null>;
@@ -185,7 +190,6 @@ async function pullSource(
   account: UnipileAccountRow,
   apiKey: string,
   startCursor: string | null,
-  postIds: string[],
 ): Promise<{ items: UnipilePerson[]; nextCursor: string | null }> {
   const dsnUrl = normalizeDsnUrl(account.dsn_url);
   const accountQuery = account.unipile_account_id
@@ -207,17 +211,9 @@ async function pullSource(
       case 'pending_invites':
         url = `${dsnUrl}/api/v1/users/invite/received?limit=${PAGE_LIMIT}${accountQuery}` + (cursor ? `&cursor=${cursor}` : '');
         break;
-      case 'post_reactors': {
-        // For post_reactors, we iterate posts ourselves. Each post is a
-        // separate cursor-less call (Unipile returns all in one shot for
-        // typical post sizes; for huge posts, the page limit caps us).
-        // We don't try to resume mid-post — the cursor isn't a thing here.
-        if (postIds.length === 0) return { items: [], nextCursor: null };
-        const postIdx = page < postIds.length ? page : postIds.length - 1;
-        const postId = postIds[postIdx];
-        url = `${dsnUrl}/api/v1/posts/${encodeURIComponent(postId)}/reactions?limit=${PAGE_LIMIT}${accountQuery}`;
-        break;
-      }
+      default:
+        // post_reactors is scraped on Apify (unipileInboundPostReactorsModule).
+        return { items: [], nextCursor: null };
     }
 
     const { items, cursor: nextCursor } = await unipileGet(url, apiKey);
@@ -225,7 +221,6 @@ async function pullSource(
 
     cursor = nextCursor;
     if (!cursor) break;
-    if (source === 'post_reactors' && page + 1 >= postIds.length) break;
   }
 
   return { items: collected, nextCursor: cursor };
@@ -298,7 +293,9 @@ export const unipileInboundModule: PackModule = {
       console.warn('[unipile-inbound] no account_id in config — skipping');
       return;
     }
-    const sources = (cfg.sources ?? ['followers', 'relations', 'pending_invites']) as UnipileSource[];
+    // post_reactors is scraped on Apify by unipileInboundPostReactorsModule.
+    const sources = ((cfg.sources ?? ['followers', 'relations', 'pending_invites']) as UnipileSource[])
+      .filter((source) => source !== 'post_reactors');
     if (sources.length === 0) return;
 
     const account = await loadAccount(config.organizationId, cfg.account_id);
@@ -324,7 +321,6 @@ export const unipileInboundModule: PackModule = {
     // We pull each source up to MAX_PAGES_PER_TICK. Cursors carried over
     // ticks via cfg.unipile_cursors.
     const cursors = (cfg.unipile_cursors ?? {}) as Record<UnipileSource, string | null>;
-    const postIds = cfg.post_ids ?? [];
     const newCursors: Record<UnipileSource, string | null> = { ...cursors };
 
     // Recency filter — drop any record we've already sent an outbound message
@@ -346,7 +342,6 @@ export const unipileInboundModule: PackModule = {
         account,
         apiKey,
         cursors[source] ?? null,
-        postIds,
       );
       newCursors[source] = nextCursor;
 

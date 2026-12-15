@@ -72,7 +72,7 @@ interface JobResult {
 }
 
 interface PushConfig {
-  toolType: 'smartlead' | 'instantly' | 'successai' | 'internal';
+  toolType: 'smartlead' | 'instantly' | 'successai' | 'plusvibe' | 'internal';
   connectionId?: string;
   externalCampaignId?: string;
   sequenceName?: string;
@@ -710,6 +710,8 @@ async function pushContact(
     ? 'push-to-smartlead'
     : pushConfig.toolType === 'instantly'
     ? 'push-to-instantly'
+    : pushConfig.toolType === 'plusvibe'
+    ? 'push-to-plusvibe'
     : pushConfig.toolType === 'internal'
     ? 'push-to-zapmail'
     : 'push-to-successai';

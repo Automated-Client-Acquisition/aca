@@ -5,9 +5,15 @@ import reactRefresh from "eslint-plugin-react-refresh";
 import tseslint from "typescript-eslint";
 
 export default tseslint.config(
-  // outbound-sites is a self-contained Next.js app with its own toolchain and
-  // its own Vercel project. Root ESLint must not walk into it.
-  { ignores: ["dist", "outbound-sites"] },
+  {
+    ignores: [
+      ".claude/worktrees/",
+      "**/dist/",
+      "**/dist-ssr/",
+      // This Next.js app has its own toolchain and Vercel project.
+      "outbound-sites/",
+    ],
+  },
   {
     extends: [js.configs.recommended, ...tseslint.configs.recommended],
     files: ["**/*.{ts,tsx}"],
@@ -23,6 +29,16 @@ export default tseslint.config(
       ...reactHooks.configs.recommended.rules,
       "react-refresh/only-export-components": ["warn", { allowConstantExport: true }],
       "@typescript-eslint/no-unused-vars": "off",
+    },
+  },
+  {
+    // Keep the vendored shadcn prop interfaces intact.
+    files: ["src/components/ui/{command,textarea}.tsx"],
+    rules: {
+      "@typescript-eslint/no-empty-object-type": [
+        "error",
+        { allowInterfaces: "with-single-extends" },
+      ],
     },
   },
 );

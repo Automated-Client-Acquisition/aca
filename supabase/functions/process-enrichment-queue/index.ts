@@ -23,16 +23,12 @@ import { createClient, type SupabaseClient } from 'https://esm.sh/@supabase/supa
 
 import {
   EnrichmentRouter,
-  ApolloAdapter,
-  HunterAdapter,
-  ProspeoAdapter,
-  MoltsetsAdapter,
-  QuickenrichAdapter,
   type EnrichmentProvider,
   type EnrichmentType,
   type EnrichmentInput,
 } from '../_shared/enrichment/index.ts';
 import { applyEnrichmentResult } from '../_shared/enrichment/write-back.ts';
+import { DATA_PROVIDER_IDS, enrichmentAdapters } from '../_shared/data-providers/registry.ts';
 import { checkMoltsetsQuota, MOLTSETS_PLAN_LIMITS, type MoltsetsPlanTier } from '../_shared/enrichment/moltsets.ts';
 
 const corsHeaders = {
@@ -155,7 +151,7 @@ serve(async (req) => {
         .from('api_keys')
         .select('provider, key_encrypted, is_valid, metadata')
         .eq('organization_id', orgId)
-        .in('provider', ['apollo', 'hunter', 'clearbit', 'rocketreach', 'prospeo', 'moltsets', 'quickenrich'])
+        .in('provider', DATA_PROVIDER_IDS)
         .eq('is_valid', true);
 
       if (!apiKeys || apiKeys.length === 0) {
@@ -177,11 +173,7 @@ serve(async (req) => {
 
       // Initialize router for this organization
       const router = new EnrichmentRouter(encryptionKey);
-      router.registerAdapter(new ApolloAdapter());
-      router.registerAdapter(new HunterAdapter());
-      router.registerAdapter(new ProspeoAdapter());
-      router.registerAdapter(new MoltsetsAdapter());
-      router.registerAdapter(new QuickenrichAdapter());
+      for (const adapter of enrichmentAdapters()) router.registerAdapter(adapter);
 
       // Configure providers with priority based on user's configured order.
       // MoltSets is quota-capped (BYOK plan tier) — reserve one unit of its

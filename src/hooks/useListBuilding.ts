@@ -1,4 +1,5 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import type { DmFilter } from "@/hooks/useDiscovery";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import { useAuth } from "@/contexts/AuthContext";
@@ -84,6 +85,9 @@ export interface CreateListBuildingJobInput {
     sources: string[];
   };
   target_list_id: string | null;
+  /** ICP match threshold; companies below it are skipped before the DM lookup. */
+  min_icp_score?: number | null;
+  dm_filter?: DmFilter | null;
   worker_config: {
     discovery: number;
     dm: number;
@@ -309,6 +313,10 @@ export interface DiscoveredCompany {
   employee_signal: string | null;
   source: string;
   scraped_at: string;
+  /** Job ICP score (0-100), set when the job filters by ICP. */
+  icp_score: number | null;
+  icp_reasoning: string | null;
+  dm_dead_reason: string | null;
 }
 
 export function useDiscoveredCompanies(jobId: string | undefined) {
@@ -319,7 +327,7 @@ export function useDiscoveredCompanies(jobId: string | undefined) {
       if (!jobId || !currentOrganization) return [];
       const { data, error } = await supabase
         .from("lb_discovered_companies" as never)
-        .select("id, company_name, domain, website_url, linkedin_url, phone, city, state, country, employee_signal, source, scraped_at")
+        .select("id, company_name, domain, website_url, linkedin_url, phone, city, state, country, employee_signal, source, scraped_at, icp_score, icp_reasoning, dm_dead_reason")
         .eq("job_id", jobId)
         .eq("organization_id", currentOrganization.id)
         .order("scraped_at", { ascending: false })
@@ -329,6 +337,36 @@ export function useDiscoveredCompanies(jobId: string | undefined) {
     },
     enabled: !!jobId && !!currentOrganization,
     refetchInterval: 10000,
+  });
+}
+
+// -----------------------------------------------------------------------------
+// Job activity log
+// -----------------------------------------------------------------------------
+export interface ListBuildingJobLog {
+  id: string;
+  stage: string;
+  level: "info" | "warn" | "error";
+  message: string;
+  created_at: string;
+}
+
+export function useListBuildingJobLogs(jobId: string | undefined, live = false) {
+  const { currentOrganization } = useAuth();
+  return useQuery({
+    queryKey: ["list-building-job-logs", jobId, currentOrganization?.id],
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from("lb_job_logs" as never)
+        .select("id, stage, level, message, created_at")
+        .eq("job_id", jobId!)
+        .order("created_at", { ascending: false })
+        .limit(30);
+      if (error) throw error;
+      return (data || []) as unknown as ListBuildingJobLog[];
+    },
+    enabled: !!jobId && !!currentOrganization,
+    refetchInterval: live ? 10000 : false,
   });
 }
 

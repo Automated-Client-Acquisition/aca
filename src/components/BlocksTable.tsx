@@ -8,7 +8,7 @@ import { DataTable, DataTableColumn } from "./DataTable";
 import { BlockDetailsDialog } from "./BlockDetailsDialog";
 import { TablePagination } from "./TablePagination";
 import { BulkActionsToolbar } from "./BulkActionsToolbar";
-import { AssetEmptyState } from "./assets/AssetEmptyState";
+import { AssetAddButton, AssetEmptyState, AssetLoadError } from "./assets/AssetEmptyState";
 import type { SortConfig } from "@/lib/tableUtils";
 import { sortData, loadColumnConfig, saveColumnConfig, formatDate } from "@/lib/tableUtils";
 import { useTablePagination } from "@/hooks/useTablePagination";
@@ -32,7 +32,7 @@ interface BlocksTableProps {
 }
 
 export function BlocksTable({ onAdd }: BlocksTableProps) {
-  const { blocks, isLoading, updateBlock, deleteBlock, deleteBulkBlocks, isUpdating, isDeletingBulk } = useBlocks();
+  const { blocks, isLoading, error, updateBlock, deleteBlock, deleteBulkBlocks, isUpdating, isDeletingBulk } = useBlocks();
   const [searchQuery, setSearchQuery] = useState("");
   const [filters, setFilters] = useState<Record<string, any>>({});
   const [filterDialogOpen, setFilterDialogOpen] = useState(false);
@@ -194,9 +194,14 @@ export function BlocksTable({ onAdd }: BlocksTableProps) {
 
   if (isLoading) return <div className="space-y-4"><Skeleton className="h-12 w-full" /><Skeleton className="h-[600px] w-full" /></div>;
 
+  if (error && !blocks.length) return <AssetLoadError />;
+  if (blocks.length === 0 && onAdd) return <AssetEmptyState type="blocks" onAdd={onAdd} />;
+
   return (
     <>
       <ContentToolbar
+        responsive
+        actions={onAdd && <AssetAddButton type="blocks" onAdd={onAdd} />}
         searchValue={searchQuery}
         onSearchChange={setSearchQuery}
         activeFilters={activeFilters}
@@ -220,7 +225,6 @@ export function BlocksTable({ onAdd }: BlocksTableProps) {
           setDetailsDialogOpen(true);
         }}
         emptyMessage="No blocks found. Create your first block to get started."
-        emptyState={onAdd ? <AssetEmptyState type="blocks" onAdd={onAdd} /> : undefined}
         selectable={true}
         selectedIds={selectedIds}
         onSelectionChange={setSelectedIds}

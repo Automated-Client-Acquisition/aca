@@ -3,6 +3,7 @@ import { createClient , type SupabaseClient } from "https://esm.sh/@supabase/sup
 import { createChannelRouter } from "../_shared/channels/index.ts";
 import type { OutboundMessage, RateLimitConfig } from "../_shared/channels/types.ts";
 import { isServiceRoleRequest } from '../_shared/org-access.ts';
+import { sendThreadedReply } from '../_shared/threaded-send.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -81,6 +82,16 @@ serve(async (req) => {
 
     for (const item of queueItems) {
       try {
+        // Scheduled inbox replies go through the same threaded path as the Send
+        // button: mailbox signature, In-Reply-To/References, SMTP/M365/Unipile/Twilio.
+        if (item.conversation_id && item.source_type === 'manual') {
+          const outcome = await sendScheduledReply(supabase, item);
+          if (outcome === 'sent') messagesSent++;
+          else if (outcome === 'failed') messagesFailed++;
+          else messagesSkipped++;
+          continue;
+        }
+
         // Skip if no channel account configured
         if (!item.channel_account_id) {
           console.log(`[CRM Queue] Skipping ${item.id} - no channel account`);
@@ -384,6 +395,79 @@ serve(async (req) => {
     });
   }
 });
+
+/**
+ * Send one scheduled inbox reply. Claims the row first (pending -> processing) so a
+ * reply-triggered cancel or a user cancel that lands after the fetch wins.
+ */
+async function sendScheduledReply(
+  supabase: SupabaseClient<any>,
+  item: any,
+): Promise<'sent' | 'failed' | 'skipped'> {
+  const { data: claimed } = await supabase
+    .from('crm_message_queue')
+    .update({
+      status: 'processing',
+      last_attempt_at: new Date().toISOString(),
+      attempts: (item.attempts || 0) + 1,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', item.id)
+    .eq('status', 'pending')
+    .select('id')
+    .maybeSingle();
+
+  if (!claimed) {
+    console.log(`[CRM Queue] Scheduled reply ${item.id} no longer pending, skipping`);
+    return 'skipped';
+  }
+
+  const result = await sendThreadedReply(supabase, {
+    organizationId: item.organization_id,
+    conversationId: item.conversation_id,
+    content: item.content,
+    contentType: (item.content_type as 'text' | 'html' | 'markdown') || 'text',
+    subject: item.email_subject || undefined,
+    senderType: (item.sender_type as 'user' | 'ai' | 'automation' | 'system') || 'user',
+    senderUserId: item.sender_user_id || undefined,
+    attachments: item.attachments || [],
+    cc: item.email_cc || undefined,
+    bcc: item.email_bcc || undefined,
+    metadata: { scheduled_send: true, queue_item_id: item.id, scheduled_for: item.scheduled_for },
+  });
+
+  if (!result.success) {
+    console.error(`[CRM Queue] Scheduled reply ${item.id} failed:`, result.error);
+    await supabase
+      .from('crm_message_queue')
+      .update({
+        status: 'failed',
+        error_message: result.error || 'Send failed',
+        error_code: result.errorCode || null,
+        message_id: result.messageId || null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', item.id);
+    await logActivity(supabase, item, 'message_failed', { error: result.error, errorCode: result.errorCode, scheduled: true });
+    return 'failed';
+  }
+
+  await supabase
+    .from('crm_message_queue')
+    .update({
+      status: 'sent',
+      sent_at: new Date().toISOString(),
+      message_id: result.messageId || null,
+      external_message_id: result.externalMessageId || null,
+      error_message: null,
+      error_code: null,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', item.id);
+  await logActivity(supabase, item, 'message_sent', { messageId: result.messageId, scheduled: true });
+  console.log(`[CRM Queue] Scheduled reply ${item.id} sent as ${result.messageId}`);
+  return 'sent';
+}
 
 /**
  * Update queue item status

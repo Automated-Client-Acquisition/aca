@@ -37,7 +37,7 @@ export interface SMTPSendParams {
   socket_timeout_ms?: number;
 }
 
-export type SMTPErrorCategory = 'hard_bounce' | 'soft_bounce' | 'auth_error' | 'rate_limited' | 'network_error' | 'reputation_block' | 'content_block' | 'tenant_block' | 'unknown';
+export type SMTPErrorCategory = 'hard_bounce' | 'soft_bounce' | 'auth_error' | 'rate_limited' | 'network_error' | 'reputation_block' | 'content_block' | 'tenant_block' | 'suppressed' | 'unknown';
 
 export interface SMTPSendResult {
   success: boolean;
@@ -114,6 +114,10 @@ export async function sendEmailViaSMTP(params: SMTPSendParams): Promise<SMTPSend
 export function categorizeSmtpError(errorMessage: string): SMTPErrorCategory {
   const msg = errorMessage.toLowerCase();
 
+  // PostShiba refuses an address on the tenant's suppression list. The cause may
+  // be a bounce, unsubscribe or complaint, so this says nothing about the mailbox.
+  if (/\b550\b.*\bsuppressed\b/.test(msg)) return 'suppressed';
+
   // Keep recipient/reputation/content distinctions aligned with the edge
   // m365-trace classifier. A bare 550 does not prove a dead recipient.
   if (/\b5\.1\.(1|10)\b/.test(msg) ||
@@ -125,6 +129,10 @@ export function categorizeSmtpError(errorMessage: string): SMTPErrorCategory {
       msg.includes('unrouteable address') ||
       // Gmail 550-5.2.1: the account exists but is disabled/abandoned — permanent.
       /account (that )?(you tried to reach )?is (inactive|disabled)/.test(msg) ||
+      // Microsoft's NDR for a recipient domain with no DNS records.
+      /\b5\.4\.310\b|infodomainnonexistent/.test(msg) ||
+      // Gmail's wording, which PostShiba passes on without the 5.1.1 code.
+      /account (that )?(you tried to reach )?does not exist/.test(msg) ||
       /recipient (address )?(not found|unknown)|invalid recipient|resolver\.adr\.recipnotfound/.test(msg) ||
       /mailbox (is )?(unavailable|does not exist)|address (does not exist|not found)/.test(msg)) {
     return 'hard_bounce';

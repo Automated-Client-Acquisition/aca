@@ -34,7 +34,7 @@ export function SaveAsIdeaButton({ onSave, saving, saved, label = "Save as idea"
   if (saved) {
     return (
       <Button asChild variant="outline" size={size} className={cn("gap-1.5", className)}>
-        <Link to="/ideas">
+        <Link to="/strategy/ideas">
           <Check className="h-3.5 w-3.5 text-emerald-600" />
           In your ideas
         </Link>

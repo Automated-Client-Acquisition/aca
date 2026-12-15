@@ -12,6 +12,10 @@
  *     industry: { include: ["Computer Software"], exclude: [] },
  *     country_code: { include: ["US"], exclude: [] },
  *     number_of_employees: { include: ["51-200"], exclude: [] },
+ *     technology: { include: ["HubSpot"], exclude: [] },        // exact, /api/lookups/technologies
+ *     press: { include: ["Funding/Financing"], exclude: [] },   // exact, /api/lookups/press
+ *     hiring_for: { include: ["Account Executive"], exclude: [] }, // job posts, last 3 months
+ *     region_code: { include: ["TX"], exclude: [] },
  *     company_url?: "acme.com",
  *     include_full_text: true, per_page: 10, page: 1, cursor?: "..."
  *   }
@@ -21,6 +25,8 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.81.1';
 import { decryptApiKey } from '../_shared/unipile-client.ts';
+import { assertOrgAccess } from '../_shared/org-access.ts';
+import { unauthorized } from '../_shared/cli-auth.ts';
 import { QuickenrichAdapter } from '../_shared/enrichment/quickenrich.ts';
 
 const corsHeaders = {
@@ -55,6 +61,10 @@ serve(async (req) => {
     if (!organizationId) {
       return new Response(JSON.stringify({ success: false, error: 'organizationId required' }), { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
     }
+    // The org may come from the body, so the caller must be able to act on it
+    // (signed-in member, aca_ token of that org, or the service key).
+    try { await assertOrgAccess(req, supabase, organizationId); }
+    catch (authErr) { return unauthorized(authErr, corsHeaders); }
 
     const filters = body.filters ?? body;
     if (!filters || typeof filters !== 'object') {
@@ -87,6 +97,10 @@ serve(async (req) => {
       country_code: filters.country_code,
       city: filters.city,
       company_name: filters.company_name,
+      region_code: filters.region_code,
+      technology: filters.technology,
+      press: filters.press,
+      hiring_for: filters.hiring_for,
       company_url: filters.company_url,
       include_full_text: filters.include_full_text,
       page: filters.page ?? 1,

@@ -1,3 +1,4 @@
+import type React from "react";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import {
@@ -61,6 +62,8 @@ interface QuickActionsMenuProps {
   className?: string;
   triggerClassName?: string;
   onDeleted?: () => void;
+  /** Items shown first, for actions that moved out of the thread header. */
+  leadingItems?: React.ReactNode;
 }
 
 export function QuickActionsMenu({
@@ -68,6 +71,7 @@ export function QuickActionsMenu({
   className,
   triggerClassName,
   onDeleted,
+  leadingItems,
 }: QuickActionsMenuProps) {
   const [addTagDialogOpen, setAddTagDialogOpen] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
@@ -148,11 +152,13 @@ export function QuickActionsMenu({
             variant="ghost"
             size="icon"
             className={cn("h-8 w-8", triggerClassName)}
+            aria-label="More actions"
           >
             <MoreVertical className="h-4 w-4" />
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className={cn("w-56", className)}>
+          {leadingItems}
           {/* Conversation Status */}
           {conversation.status === "open" ? (
             <DropdownMenuItem
@@ -365,7 +371,7 @@ export function QuickActionsMenu({
           {/* View Contact Profile */}
           {contact && (
             <DropdownMenuItem asChild>
-              <Link to={`/people/${contact.id}`}>
+              <Link to={`/audiences/p/${contact.id}`}>
                 <ExternalLink className="h-4 w-4 mr-2" />
                 View contact profile
               </Link>

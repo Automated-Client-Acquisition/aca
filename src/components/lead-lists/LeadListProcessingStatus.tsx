@@ -1,3 +1,4 @@
+import { PROVIDER_LABELS as DATA_PROVIDER_LABELS } from "@/lib/data-providers";
 import { useEffect, useMemo, useState } from "react";
 import { formatDistanceToNow } from "date-fns";
 import type { ReactNode } from "react";
@@ -237,12 +238,7 @@ const STAGE_NOUNS: Record<string, string> = {
 
 /* ---------- Provider card ---------- */
 
-const PROVIDER_LABELS: Record<string, string> = {
-  apollo: "Apollo",
-  hunter: "Hunter",
-  prospeo: "Prospeo",
-  moltsets: "MoltSets",
-};
+const PROVIDER_LABELS: Record<string, string> = DATA_PROVIDER_LABELS;
 
 function providerState(provider: LeadListProcessingProviderStatus) {
   const quotaReached = provider.dailyCap !== null
@@ -938,7 +934,7 @@ export function LeadListProcessingStatus({ listId, onConfigure, onShowFilter, on
               icon={KeyRound}
               title="ICP analysis is blocked by the OpenRouter key"
               description={llmKeyStatus?.healthMessage || "Contacts are held until the key limit is raised or the key is replaced."}
-              action={<Button variant="outline" size="sm" asChild><a href="/settings?tab=integrations">Manage API keys</a></Button>}
+              action={<Button variant="outline" size="sm" asChild><a href="/settings?tab=api-keys">Manage API keys</a></Button>}
             />
           )}
           {emailProvidersBlockedByKey && (
@@ -978,7 +974,7 @@ export function LeadListProcessingStatus({ listId, onConfigure, onShowFilter, on
             description={verificationFailedJob.error ?? "The verification could not be completed. Please try again."}
             action={isKeyError ? (
               <Button asChild variant="cta" size="sm">
-                <Link to="/settings?tab=integrations"><KeyRound className="mr-1.5 h-4 w-4" />Update key</Link>
+                <Link to="/settings?tab=api-keys"><KeyRound className="mr-1.5 h-4 w-4" />Update key</Link>
               </Button>
             ) : undefined}
           />

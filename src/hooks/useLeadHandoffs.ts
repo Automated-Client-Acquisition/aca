@@ -3,7 +3,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { toast } from "sonner";
 
-export type ToolType = 'smartlead' | 'instantly' | 'successai';
+export type ToolType = 'smartlead' | 'instantly' | 'successai' | 'plusvibe';
 export type HandoffStatus = 'pending' | 'sent' | 'failed';
 export type DeletionStatus = 'pending' | 'deleted' | 'failed' | 'skipped' | null;
 

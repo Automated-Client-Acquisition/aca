@@ -296,8 +296,8 @@ export function BulkEnrollEmailSequenceDialog({
           sequenceId={selectedSequenceId}
           listIds={useFilterPath ? [listId] : undefined}
         />}
-        {startJob.isError && <p role="alert" className="text-sm text-destructive">Couldn't start the enrollment. Please retry. {startJob.error?.message}</p>}
-        {enrollMutation.isError && !result && <p role="alert" className="text-sm text-destructive">Enrollment couldn't finish. Please retry. {enrollMutation.error?.message}</p>}
+        {startJob.isError && <p role="alert" className="text-sm text-destructive">Couldn't start the enrollment. {startJob.error?.message}</p>}
+        {enrollMutation.isError && !result && <p role="alert" className="text-sm text-destructive">Enrollment couldn't finish. {enrollMutation.error?.message}</p>}
         </div>
 
         <DialogFooter>

@@ -82,7 +82,7 @@ function FormattedPrompt({ prompt }: { prompt: string }) {
   // Parse prompt into sections based on common patterns
   const formatPrompt = (text: string) => {
     // Split by common section headers (ALL CAPS followed by colon)
-    const sectionPattern = /([A-Z][A-Z\s&\/]+):\s*/g;
+    const sectionPattern = /([A-Z][A-Z\s&/]+):\s*/g;
     const parts: Array<{ type: 'header' | 'content'; text: string }> = [];
 
     let lastIndex = 0;

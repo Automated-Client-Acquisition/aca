@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Plus, Users, Upload } from "lucide-react";
+import { Plus, Upload } from "lucide-react";
 import { AppLayout } from "@/components/AppLayout";
 import { PageHeader } from "@/components/PageHeader";
 import { UserProfileMenu } from "@/components/UserProfileMenu";
@@ -79,7 +79,7 @@ export default function LeadLists() {
         <div className="max-w-[1400px] mx-auto space-y-6">
           {/* Header */}
           <PageHeader
-            icon={Users}
+            concept="leadLists"
             title="Lead Lists"
             description="Organize and manage your leads with lists"
             actions={

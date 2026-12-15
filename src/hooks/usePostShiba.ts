@@ -32,6 +32,25 @@ export interface PostShibaTenant {
   current: boolean;
 }
 
+/** A cluster the org sends through. Each domain picks one; new domains use the default. */
+export interface PostShibaConnectionCluster {
+  id: string;
+  name: string | null;
+  plan: string | null;
+  classification: PostShibaClassification | null;
+  emails_per_day: number | null;
+  emails_per_hour: number | null;
+  /** "missing": the cluster is no longer in the PostShiba team. */
+  status: "active" | "missing";
+  is_default: boolean;
+  domain_count: number;
+}
+
+/** A team cluster, flagged when the org already sends through it. */
+export interface PostShibaTeamCluster extends PostShibaCluster {
+  added: boolean;
+}
+
 export type PostShibaConnectionStatus =
   | "active"
   | "suspended"
@@ -53,6 +72,8 @@ export interface PostShibaConnection {
   status: PostShibaConnectionStatus;
   last_validated_at: string | null;
   last_error: string | null;
+  /** Every cluster the org sends through, the default first. */
+  clusters?: PostShibaConnectionCluster[];
 }
 
 export type PostShibaErrorCode =
@@ -66,7 +87,10 @@ export type PostShibaErrorCode =
   | "not_connected"
   | "feature_disabled"
   | "tenant_not_found"
-  | "tenant_in_use";
+  | "tenant_in_use"
+  | "cluster_in_use"
+  | "cluster_is_default"
+  | "cluster_not_added";
 
 export type PostShibaStatusResponse =
   | { connected: false }
@@ -224,6 +248,67 @@ export function useDisconnectPostShiba() {
     },
     onError: (error: unknown) => {
       toast.error(`Disconnect failed: ${getPostShibaError(error).message}`);
+    },
+  });
+}
+
+/**
+ * The PostShiba team's clusters (read with the stored key), each flagged when the
+ * org already sends through it. Only fetched while the add-cluster picker is open.
+ */
+export function usePostShibaTeamClusters(enabled: boolean) {
+  const { currentOrganization } = useAuth();
+
+  return useQuery<PostShibaTeamCluster[]>({
+    queryKey: ["postshiba_team_clusters", currentOrganization?.id],
+    queryFn: async () => {
+      if (!currentOrganization) return [];
+      const data = await invokeEdgeFunction<{ ok: true; clusters: PostShibaTeamCluster[] }>(FUNCTION_NAME, {
+        action: "team_clusters",
+        organization_id: currentOrganization.id,
+      });
+      return data?.clusters ?? [];
+    },
+    enabled: enabled && !!currentOrganization,
+    staleTime: 60 * 1000,
+  });
+}
+
+type ClusterAction = "add_cluster" | "remove_cluster" | "set_default_cluster";
+
+const CLUSTER_ACTION_DONE: Record<ClusterAction, string> = {
+  add_cluster: "Cluster added. Pick it when you add a domain, or move a domain to it.",
+  remove_cluster: "Cluster removed",
+  set_default_cluster: "New domains will use this cluster",
+};
+
+/** Add, remove or make default one of the org's PostShiba clusters. */
+export function usePostShibaClusterAction() {
+  const queryClient = useQueryClient();
+  const { currentOrganization } = useAuth();
+
+  return useMutation({
+    mutationFn: async ({ action, clusterId }: { action: ClusterAction; clusterId: string }) => {
+      if (!currentOrganization) throw new Error("No organization selected.");
+      return await invokeEdgeFunction<{ ok: true; connection: PostShibaConnection }>(FUNCTION_NAME, {
+        action,
+        organization_id: currentOrganization.id,
+        cluster_id: clusterId,
+      });
+    },
+    onSuccess: (data, { action }) => {
+      if (data?.connection) {
+        queryClient.setQueryData<PostShibaStatusResponse>(["postshiba_connection", currentOrganization?.id], {
+          connected: true,
+          connection: data.connection,
+        });
+      }
+      queryClient.invalidateQueries({ queryKey: ["postshiba_team_clusters", currentOrganization?.id] });
+      queryClient.invalidateQueries({ queryKey: ["postshiba-domains", currentOrganization?.id] });
+      toast.success(CLUSTER_ACTION_DONE[action]);
+    },
+    onError: (error: unknown) => {
+      toast.error(getPostShibaError(error).message);
     },
   });
 }

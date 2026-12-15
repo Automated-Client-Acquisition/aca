@@ -6,6 +6,9 @@ import { AppLayout } from "@/components/AppLayout";
 import { UserProfileMenu } from "@/components/UserProfileMenu";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { EmptyState } from "@/components/EmptyState";
+import { GlyphTile } from "@/components/glyphs/GlyphTile";
+import { CONCEPTS } from "@/components/glyphs/concepts";
 import { ImportMethodsSidebar } from "@/components/lead-import/ImportMethodsSidebar";
 import { CSVUploader } from "@/components/lead-import/CSVUploader";
 import { CSVFieldMapper, FieldMapping, type PendingCustomField } from "@/components/lead-import/CSVFieldMapper";
@@ -336,7 +339,7 @@ export default function LeadImport() {
   const handleLinkedInImportStart = async (config: {
     type: LinkedInImportType;
     sourceUrl: string;
-    accountId: string;
+    accountId: string | null;
     maxLeads?: number;
     searchMode?: SearchMode;
     apiType?: ApiType;
@@ -381,7 +384,6 @@ export default function LeadImport() {
           await addListSources.mutateAsync({
             listId,
             sources: [{ sourceType: "linkedin_post", url: config.sourceUrl }],
-            accountId: config.accountId,
             includeReactors: config.includeReactors,
             includeCommenters: config.includeCommenters,
             reactionTypes: config.reactionTypes,
@@ -513,7 +515,12 @@ export default function LeadImport() {
     if (step === "importing") {
       return (
         <ImportProgress
-          status={state.error ? "error" : csvImportJob?.status === 'completed' ? "complete" : "importing"}
+          status={
+            state.error ? "error"
+              : csvImportJob?.status === 'completed' ? "complete"
+              : csvImportJob?.status === 'pending' ? "queued"
+              : "importing"
+          }
           progress={state.progress}
           totalRows={state.data.length}
           importedCount={state.importedCount}
@@ -590,18 +597,12 @@ export default function LeadImport() {
     // No source selected - show welcome state
     if (!state.sourceType) {
       return (
-        <div className="flex flex-col items-center justify-center h-full py-16 text-center">
-          <div className="w-20 h-20 rounded-2xl bg-gradient-to-br from-blue-500/20 to-cyan-500/20 flex items-center justify-center mb-6">
-            <img
-              src="https://content.linkedin.com/content/dam/me/business/en-us/amp/brand-site/v2/bg/LI-Bug.svg.original.svg"
-              alt="LinkedIn"
-              className="w-10 h-10"
-            />
-          </div>
-          <h2 className="text-xl font-semibold mb-2">Import from LinkedIn search bar</h2>
-          <p className="text-muted-foreground max-w-md">
-            Start a new search to find unlimited, unique leads on LinkedIn! Search and filter by position, company, industry, location and much more.
-          </p>
+        <div className="flex h-full items-center justify-center">
+          <EmptyState
+            concept="leadLists"
+            title="Pick where your people come from"
+            description="Start with a LinkedIn search to find leads by position, company, industry and location, or pick another source on the left."
+          />
         </div>
       );
     }
@@ -775,6 +776,11 @@ export default function LeadImport() {
             <ArrowLeft className="h-4 w-4 mr-2" />
             {preSelectedList ? preSelectedList.name : "Leads"}
           </Button>
+          <span className="h-5 w-px bg-border" />
+          <div className="flex items-center gap-2.5">
+            <GlyphTile glyph={CONCEPTS.leadLists.glyph} tone={CONCEPTS.leadLists.tone} size="sm" variant="soft" />
+            <h1 className="text-[15px] font-semibold tracking-tight">Import people</h1>
+          </div>
           {preSelectedList && (
             <span className="text-sm text-muted-foreground">
               Adding to list: <strong>{preSelectedList.name}</strong>
@@ -800,8 +806,8 @@ export default function LeadImport() {
                   <div
                     className={`w-12 h-12 rounded-xl flex items-center justify-center shrink-0 ${
                       selectedSource.requiresLinkedIn
-                        ? "bg-blue-100 text-blue-700"
-                        : "bg-green-100 text-green-600"
+                        ? "bg-blue-500/10 text-blue-700 ring-1 ring-inset ring-blue-500/20 dark:text-blue-300"
+                        : "bg-emerald-500/10 text-emerald-700 ring-1 ring-inset ring-emerald-500/20 dark:text-emerald-300"
                     }`}
                   >
                     <selectedSource.icon className="h-6 w-6" />

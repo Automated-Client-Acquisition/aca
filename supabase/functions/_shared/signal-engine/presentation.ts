@@ -35,7 +35,8 @@ function defaultWhy(eventType: string): string | null {
   if (eventType === 'funding') return 'Fresh financing signals available budget and a near-term window for new vendors and growth initiatives.';
   if (eventType === 'acquisition') return 'Acquisition activity creates integration, consolidation, and change-management needs with executive visibility.';
   if (eventType === 'leadership_change') return 'A leadership change often resets priorities, vendors, and operating plans.';
-  if (eventType === 'growth') return 'Verified growth creates new capacity, tooling, and go-to-market needs.';
+  // Growth = GTM hiring (sales, marketing, growth, outbound roles from ATS boards).
+  if (eventType === 'growth') return 'They are hiring for go-to-market right now: new sales, marketing and growth hires need pipeline, tools and outbound support in their first 90 days.';
   return null;
 }
 
@@ -73,7 +74,9 @@ export function buildSignalPresentation(
     };
   }
 
-  if (eventType === 'hiring') {
+  // Growth events from ATS boards carry the same role payload as hiring.
+  if (eventType === 'hiring' || (eventType === 'growth' && Array.isArray(payload.roles))) {
+    const gtm = eventType === 'growth';
     const openRoles = roles(payload.roles);
     const count = positiveInteger(payload.new_role_count) ?? openRoles.length;
     const totalOpenRoles = positiveInteger(payload.total_open_roles);
@@ -83,7 +86,7 @@ export function buildSignalPresentation(
     const departments = payloadDepartments.length
       ? payloadDepartments
       : [...new Set(openRoles.map((role) => role.department).filter((value): value is string => !!value))];
-    const title = explicitTitle ?? `${companyName} opened ${count} new ${count === 1 ? 'role' : 'roles'}`;
+    const title = explicitTitle ?? `${companyName} opened ${count} new ${gtm ? 'GTM ' : ''}${count === 1 ? 'role' : 'roles'}`;
     const roleSummary = openRoles.slice(0, 3).map((role) =>
       role.location ? `${role.title} (${role.location})` : role.title
     ).join('; ');

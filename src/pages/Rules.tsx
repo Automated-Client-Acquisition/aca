@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { AppLayout } from "@/components/AppLayout";
 import { PageHeader } from "@/components/PageHeader";
+import { EmptyState } from "@/components/EmptyState";
 import { UserProfileMenu } from "@/components/UserProfileMenu";
 import { FeatureGate } from "@/components/UpgradePrompt";
 import { Button } from "@/components/ui/button";
@@ -90,9 +91,10 @@ function RulesContent() {
   const [showCreateDialog, setShowCreateDialog] = useState(false);
   const [deleteRuleId, setDeleteRuleId] = useState<string | null>(null);
 
-  const { data: rules, isLoading: rulesLoading } = useRules({
+  const { data: rules, isLoading: rulesLoading, isError, refetch } = useRules({
     triggerType: triggerFilter === "all" ? undefined : triggerFilter,
   });
+  const firstRun = triggerFilter === "all" && rules?.length === 0 && !isError;
 
   const deleteMutation = useDeleteRule();
   const toggleStatusMutation = useToggleRuleStatus();
@@ -116,13 +118,16 @@ function RulesContent() {
         title="Automation Rules"
         description="Automate actions based on events in your conversations and CRM"
         actions={
-          <Button variant="cta" onClick={() => setShowCreateDialog(true)}>
-            <Plus className="h-4 w-4 mr-2" />
-            New Rule
-          </Button>
+          filteredRules?.length ? (
+            <Button variant="outline" onClick={() => setShowCreateDialog(true)}>
+              <Plus className="h-4 w-4 mr-2" />
+              New Rule
+            </Button>
+          ) : undefined
         }
       />
 
+      {!firstRun && !isError && <>
       {/* Stats Cards */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <Card>
@@ -182,6 +187,7 @@ function RulesContent() {
           </SelectContent>
         </Select>
       </div>
+      </>}
 
       {/* Rules List */}
       {rulesLoading ? (
@@ -201,25 +207,26 @@ function RulesContent() {
             </Card>
           ))}
         </div>
+      ) : isError ? (
+        <EmptyState concept="rules" title="Couldn't load automation rules"
+          actions={<Button variant="outline" onClick={() => refetch()}>Try again</Button>} />
+      ) : firstRun ? (
+        <Card>
+          <EmptyState
+            concept="rules"
+            title="Create your first automation rule"
+            description="Choose an event, such as a new message or a stage change, and decide what should happen when it occurs."
+            actions={<Button variant="outline" onClick={() => setShowCreateDialog(true)}><Plus /> Create rule</Button>}
+          />
+        </Card>
       ) : filteredRules?.length === 0 ? (
         <Card>
-          <CardContent className="flex flex-col items-center justify-center py-12">
-            <div className="p-4 rounded-full bg-muted mb-4">
-              <Zap className="h-8 w-8 text-muted-foreground" />
-            </div>
-            <h3 className="text-lg font-semibold mb-2">No rules found</h3>
-            <p className="text-muted-foreground text-center max-w-md mb-4">
-              {search
-                ? "No rules match your search. Try a different term."
-                : "Create your first rule to start automating actions."}
-            </p>
-            {!search && (
-              <Button variant="cta" onClick={() => setShowCreateDialog(true)}>
-                <Plus className="h-4 w-4 mr-2" />
-                Create Rule
-              </Button>
-            )}
-          </CardContent>
+          <EmptyState
+            concept="rules"
+            size="compact"
+            title="No rules match these filters"
+            actions={<Button variant="outline" size="sm" onClick={() => { setSearch(""); setTriggerFilter("all"); }}>Clear filters</Button>}
+          />
         </Card>
       ) : (
         <div className="grid gap-4">

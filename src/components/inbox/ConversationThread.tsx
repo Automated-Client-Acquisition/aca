@@ -15,10 +15,11 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { ChannelIndicator, getChannelLabel } from "@/components/inbox/ChannelIndicator";
-import { MessageComposer } from "@/components/inbox/MessageComposer";
+import { MessageComposer, hasUnsentDraft } from "@/components/inbox/MessageComposer";
+import { ScheduledRepliesStrip } from "@/components/inbox/ScheduledRepliesStrip";
 import { FavoriteToggle } from "@/components/inbox/FavoriteToggle";
 import { QuickActionsMenu } from "@/components/inbox/QuickActionsMenu";
-import { IntentBadge } from "@/components/inbox/IntentBadge";
+import { ReplyIntentPicker } from "@/components/inbox/ReplyIntentPicker";
 import { SequenceEnrollmentBadge } from "@/components/inbox/SequenceEnrollmentBadge";
 import DOMPurify from "dompurify";
 import { useMessages, type CrmMessage } from "@/hooks/crm/useMessages";
@@ -34,21 +35,22 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuPortal,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { LeadStatusPicker } from "@/components/inbox/LeadStatusPicker";
 import {
   ArrowDown,
-  Maximize2,
-  Minimize2,
-  Columns2,
-  Rows2,
   Loader2,
   Bot,
   User,
   PanelRightClose,
   PanelRightOpen,
-  MessageSquare,
   FileText,
   Download,
   Mic,
@@ -56,10 +58,19 @@ import {
   StickyNote,
   Layers,
   UserRoundCheck,
+  Reply,
+  Check,
+  Clock,
+  ChevronDown,
+  RotateCcw,
 } from "lucide-react";
 import { AutopilotApprovalBanner } from "@/components/inbox/AutopilotApprovalBanner";
+import { PhishingBanner } from "@/components/inbox/PhishingWarning";
+import { getPhishingWarning, isFlaggedMessage } from "@/lib/phishing-warning";
 import { UnifiedTimeline } from "@/components/inbox/UnifiedTimeline";
 import { AssignToUserPicker } from "@/components/inbox/AssignToUserPicker";
+import { EmptyState } from "@/components/EmptyState";
+import { stripListItemMarkers } from "@/lib/email-editor-html";
 
 interface ConversationThreadProps {
   conversation: ConversationWithContact | null;
@@ -70,8 +81,27 @@ interface ConversationThreadProps {
   onConversationDeleted?: () => void;
   onToggleAgentPanel?: () => void;
   showAgentPanel?: boolean;
-  isFocused?: boolean;
-  onToggleFocus?: () => void;
+  /** Closes (or reopens) the conversation and moves on to the next one. */
+  onDone?: () => void;
+  /** Snoozes the conversation and moves on to the next one. */
+  onSnooze?: (until: Date) => void;
+}
+
+function snoozeOptions() {
+  const at = (days: number, hour: number) => {
+    const date = new Date();
+    date.setDate(date.getDate() + days);
+    date.setHours(hour, 0, 0, 0);
+    return date;
+  };
+  const now = new Date();
+  const daysToMonday = ((8 - now.getDay()) % 7) || 7;
+  return [
+    { label: "1 hour", until: new Date(now.getTime() + 60 * 60 * 1000) },
+    { label: "3 hours", until: new Date(now.getTime() + 3 * 60 * 60 * 1000) },
+    { label: "Tomorrow, 9:00", until: at(1, 9) },
+    { label: "Monday, 9:00", until: at(daysToMonday, 9) },
+  ];
 }
 
 export function ConversationThread({
@@ -83,34 +113,77 @@ export function ConversationThread({
   onConversationDeleted,
   onToggleAgentPanel,
   showAgentPanel,
-  isFocused = false,
-  onToggleFocus,
+  onDone,
+  onSnooze,
 }: ConversationThreadProps) {
   const [showUnifiedView, setShowUnifiedView] = useState(false);
   const [sentRevision, setSentRevision] = useState(0);
-  const { currentOrganization } = useAuth();
+  const { currentOrganization, user } = useAuth();
   const workspaceRef = useRef<HTMLDivElement>(null);
-  const [replyMinSize, setReplyMinSize] = useState(45);
-  const [focusLayout, setFocusLayout] = useState<"horizontal" | "vertical">("horizontal");
-  const splitDirection = isFocused && onToggleFocus ? focusLayout : "vertical";
-  const defaultReplySize = splitDirection === "horizontal" ? 42 : Math.max(45, replyMinSize);
+  const [replyMinSize, setReplyMinSize] = useState(35);
+  // The reply box stays a one-line bar until it is used, so the message gets the room.
+  // It opens by itself when a draft is waiting for this conversation.
+  const [replyOpen, setReplyOpen] = useState(false);
+  const [replyMaximized, setReplyMaximized] = useState(false);
+  const [replyFocusRequest, setReplyFocusRequest] = useState(false);
+  useLayoutEffect(() => {
+    setReplyOpen(!!conversation && hasUnsentDraft(user?.id, currentOrganization?.id, conversation.id));
+    setReplyMaximized(false);
+    setReplyFocusRequest(false);
+  }, [conversation?.id, user?.id, currentOrganization?.id]);
+  const composerVisible = replyOpen;
+  const openReply = () => { setReplyOpen(true); setReplyFocusRequest(true); };
+  // Emails need room for recipients, subject and formatting; chat replies need a few lines.
+  const isEmailReply = conversation?.channel === "email";
+  const stackedReplySize = (height: number) => {
+    const natural = Math.min(65, Math.max(30, 260 / height * 100));
+    if (replyMaximized) return 85;
+    return isEmailReply ? Math.min(80, Math.max(55, 420 / height * 100)) : natural;
+  };
+  const stackedReplySizeRef = useRef(stackedReplySize);
+  stackedReplySizeRef.current = stackedReplySize;
+  const defaultReplySize = replyMinSize;
   const splitRef = useRef<ImperativePanelGroupHandle>(null);
-  const savedSplits = useRef<Partial<Record<"horizontal" | "vertical", number[]>>>({});
+  // The divider position the user dragged to, kept while the inbox is open.
+  const savedSplit = useRef<number[] | null>(null);
   const hasConversation = !!conversation;
   useLayoutEffect(() => {
-    if (!hasConversation) return;
-    splitRef.current?.setLayout(savedSplits.current[splitDirection] ?? (splitDirection === "horizontal" ? [58, 42] : [55, 45]));
-  }, [splitDirection, hasConversation]);
+    if (!hasConversation || !composerVisible) return;
+    const height = workspaceRef.current?.clientHeight;
+    const reply = height ? stackedReplySizeRef.current(height) : 35;
+    const saved = replyMaximized ? null : savedSplit.current;
+    splitRef.current?.setLayout(saved ?? [100 - reply, reply]);
+  }, [hasConversation, composerVisible, replyMaximized, isEmailReply]);
   useEffect(() => {
     const workspace = workspaceRef.current;
     if (!workspace) return;
     const observer = new ResizeObserver(() => {
       const height = workspace.clientHeight;
-      if (height) setReplyMinSize(Math.min(65, Math.max(30, 260 / height * 100)));
+      if (!height) return;
+      setReplyMinSize(Math.min(65, Math.max(30, 260 / height * 100)));
+      // Until the user drags the divider, keep the stacked editor at its preferred height.
+      if (!savedSplit.current) {
+        const reply = stackedReplySizeRef.current(height);
+        splitRef.current?.setLayout([100 - reply, reply]);
+      }
     });
     observer.observe(workspace);
     return () => observer.disconnect();
   }, [conversation?.id]);
+  // R opens the reply box, like in most mail apps.
+  useEffect(() => {
+    if (!isActive || !conversation || conversation.status === "closed") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "r" || event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target as HTMLElement;
+      if (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable ||
+        target.closest("[role=dialog], [role=menu], [role=listbox]")) return;
+      event.preventDefault();
+      openReply();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isActive, conversation?.id, conversation?.status]);
 
   // Mutations
   const markReadMutation = useMarkConversationRead();
@@ -136,20 +209,18 @@ export function ConversationThread({
   if (!conversation) {
     return (
       <div className="h-full flex items-center justify-center bg-muted/10">
-        <div className="text-center">
-          <MessageSquare className="h-12 w-12 text-muted-foreground/50 mx-auto mb-3" />
-          <h3 className="font-medium text-muted-foreground">
-            Select a conversation
-          </h3>
-          <p className="text-sm text-muted-foreground/70 mt-1">
-            Choose a conversation from the list to view messages
-          </p>
-        </div>
+        <EmptyState
+          concept="inbox"
+          size="compact"
+          title="Pick a conversation to read"
+          description="Choose one from the list to see the whole thread and reply."
+        />
       </div>
     );
   }
 
   const contact = conversation.contact;
+  const phishingWarning = getPhishingWarning(conversation.metadata);
   const initials =
     contact?.display_name
       ?.split(" ")
@@ -179,8 +250,8 @@ export function ConversationThread({
                 channel={conversation.channel}
                 className="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground"
               />
-              {conversation.lead_intent && (
-                <IntentBadge intent={conversation.lead_intent} />
+              {(conversation.lead_intent || conversation.has_inbound_message) && (
+                <ReplyIntentPicker key={conversation.id} conversationId={conversation.id} intent={conversation.lead_intent} />
               )}
               {conversation.status === "closed" && (
                 <Badge variant="outline" className="h-4 text-[9px] px-1.5">
@@ -208,42 +279,36 @@ export function ConversationThread({
           </div>
         </div>
 
-        <div className="ml-auto flex shrink-0 items-center gap-0.5">
-          {isFocused && onToggleFocus && (
-            <Button
-              variant="outline"
-              size="sm"
-              className="mr-2 h-8 gap-1.5"
-              onClick={() => setFocusLayout((layout) => layout === "horizontal" ? "vertical" : "horizontal")}
-              aria-label={splitDirection === "horizontal" ? "Switch to stacked view" : "Switch to side-by-side view"}
-            >
-              {splitDirection === "horizontal" ? <Rows2 className="h-3.5 w-3.5" /> : <Columns2 className="h-3.5 w-3.5" />}
-              {splitDirection === "horizontal" ? "Stacked view" : "Side-by-side view"}
+        <div className="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-1">
+          <LeadStatusPicker key={conversation.contact_id} contactId={conversation.contact_id} />
+          {onDone && (
+            <Button variant="outline" size="sm" className="h-8 gap-1.5 px-2.5 text-xs" onClick={onDone}
+              title={conversation.status === "closed" ? "Reopen this conversation" : "Mark done and open the next one (E)"}>
+              {conversation.status === "closed" ? <RotateCcw className="h-3.5 w-3.5" /> : <Check className="h-3.5 w-3.5" />}
+              {conversation.status === "closed" ? "Reopen" : "Done"}
             </Button>
           )}
-          {onToggleFocus && (
-            <Button variant="outline" size="sm" className="mr-2 h-8 gap-1.5" onClick={onToggleFocus} aria-pressed={isFocused}>
-              {isFocused ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
-              {isFocused ? "Show inbox" : "Focus"}
-            </Button>
+          {onSnooze && conversation.status !== "closed" && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="outline" size="sm" className="h-8 gap-1 px-2.5 text-xs" title="Snooze and open the next one (S = until tomorrow)">
+                  <Clock className="h-3.5 w-3.5" />
+                  Snooze
+                  <ChevronDown className="h-3 w-3 opacity-60" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-44">
+                <DropdownMenuLabel className="text-xs text-muted-foreground">Bring back in</DropdownMenuLabel>
+                {snoozeOptions().map((option) => (
+                  <DropdownMenuItem key={option.label} onClick={() => onSnooze(option.until)}>
+                    {option.label}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
           )}
-          {/* Unified View Toggle */}
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                variant={showUnifiedView ? "secondary" : "ghost"}
-                size="icon"
-                className="h-7 w-7"
-                onClick={() => setShowUnifiedView(!showUnifiedView)}
-                aria-label={showUnifiedView ? "Show channel thread" : "Show unified cross-channel view"}
-              >
-                <Layers className="h-3.5 w-3.5" />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>
-              {showUnifiedView ? "Show channel thread" : "Unified cross-channel view"}
-            </TooltipContent>
-          </Tooltip>
+
+          <div className="mx-0.5 hidden h-5 w-px bg-border sm:block" />
 
           {/* Assign to User */}
           <AssignToUserPicker
@@ -255,109 +320,48 @@ export function ConversationThread({
           {/* Favorite Toggle */}
           <FavoriteToggle conversationId={conversation.id} />
 
-          {/* AI Agent Button */}
+          {/* AI Agent: always opens the agent view; turning it on here opens it too. */}
           <Tooltip>
             <TooltipTrigger asChild>
-              {conversation.ai_enabled ? (
-                <Button
-                  variant={showAgentPanel ? "secondary" : "ghost"}
-                  size="icon"
-                  className="h-7 w-7"
-                  onClick={onToggleAgentPanel}
-                  aria-label="Open AI agent"
-                >
+              <Button
+                variant={showAgentPanel ? "secondary" : "ghost"}
+                size="icon"
+                className="h-7 w-7"
+                onClick={() => {
+                  if (!conversation.ai_enabled) {
+                    toggleAIMutation.mutate({ conversationId: conversation.id, enabled: true });
+                  }
+                  onToggleAgentPanel?.();
+                }}
+                disabled={toggleAIMutation.isPending}
+                aria-label={conversation.ai_enabled ? "Open AI agent" : "Enable AI agent"}
+                aria-pressed={!!showAgentPanel}
+              >
+                {conversation.ai_enabled ? (
                   <div className="relative">
                     <Bot className="h-3.5 w-3.5 text-primary" />
                     <div className="absolute -top-0.5 -right-0.5 h-1.5 w-1.5 rounded-full bg-emerald-500" />
                   </div>
-                </Button>
-              ) : (
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="h-7 w-7"
-                  onClick={() => {
-                    toggleAIMutation.mutate({
-                      conversationId: conversation.id,
-                      enabled: true,
-                    });
-                    onToggleAgentPanel?.();
-                  }}
-                  disabled={toggleAIMutation.isPending}
-                  aria-label="Enable AI agent"
-                >
+                ) : (
                   <Bot className="h-3.5 w-3.5" />
-                </Button>
-              )}
+                )}
+              </Button>
             </TooltipTrigger>
             <TooltipContent>
-              {conversation.ai_enabled ? "AI Agent" : "Enable AI agent"}
+              {conversation.ai_enabled ? "AI agent" : "Enable AI agent"}
             </TooltipContent>
           </Tooltip>
-
-          {/* Handoff to Human */}
-          {conversation.ai_enabled && conversation.contact_id && (
-            <DropdownMenu>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <DropdownMenuTrigger asChild>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="h-7 w-7"
-                      disabled={handoffMutation.isPending}
-                      aria-label="Handoff to human"
-                    >
-                      <UserRoundCheck className="h-3.5 w-3.5" />
-                    </Button>
-                  </DropdownMenuTrigger>
-                </TooltipTrigger>
-                <TooltipContent>Handoff to human</TooltipContent>
-              </Tooltip>
-              <DropdownMenuContent align="end">
-                {handoffTriggers?.filter((t) => t.is_active).map((trigger) => (
-                  <DropdownMenuItem
-                    key={trigger.id}
-                    onClick={() =>
-                      handoffMutation.mutate({
-                        conversationId: conversation.id,
-                        contactId: conversation.contact_id!,
-                        triggerId: trigger.id,
-                      })
-                    }
-                  >
-                    {trigger.name}
-                  </DropdownMenuItem>
-                ))}
-                {handoffTriggers?.some((t) => t.is_active) && (
-                  <DropdownMenuSeparator />
-                )}
-                <DropdownMenuItem
-                  onClick={() =>
-                    handoffMutation.mutate({
-                      conversationId: conversation.id,
-                      contactId: conversation.contact_id!,
-                    })
-                  }
-                >
-                  Manual handoff (no trigger)
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          )}
-
-          {/* Quick Actions Menu */}
-          <QuickActionsMenu conversation={conversation} onDeleted={onConversationDeleted} />
 
           {/* Toggle Contact Details */}
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
-                variant="ghost"
+                variant={showContactDetails ? "secondary" : "ghost"}
                 size="icon"
                 className="h-7 w-7"
                 onClick={onToggleContactDetails}
-                aria-label={showContactDetails ? "Hide contact details" : "Show contact details"}
+                aria-label={showContactDetails ? "Hide lead details" : "Show lead details"}
+                aria-pressed={showContactDetails}
               >
                 {showContactDetails ? (
                   <PanelRightClose className="h-3.5 w-3.5" />
@@ -367,23 +371,99 @@ export function ConversationThread({
               </Button>
             </TooltipTrigger>
             <TooltipContent>
-              {showContactDetails ? "Hide contact details" : "Show contact details"}
+              {showContactDetails ? "Hide lead details" : "Lead details (I)"}
             </TooltipContent>
           </Tooltip>
+
+          {/* Everything else lives in the menu */}
+          <QuickActionsMenu
+            conversation={conversation}
+            onDeleted={onConversationDeleted}
+            triggerClassName="h-7 w-7"
+            leadingItems={
+              <>
+                {conversation.contact_id && (
+                  <DropdownMenuItem onClick={() => setShowUnifiedView(!showUnifiedView)}>
+                    <Layers className="h-4 w-4 mr-2" />
+                    {showUnifiedView ? "Show this channel only" : "Show all channels together"}
+                  </DropdownMenuItem>
+                )}
+                {conversation.ai_enabled && conversation.contact_id && (
+                  <DropdownMenuSub>
+                    <DropdownMenuSubTrigger disabled={handoffMutation.isPending}>
+                      <UserRoundCheck className="h-4 w-4 mr-2" />
+                      Hand off to a human
+                    </DropdownMenuSubTrigger>
+                    <DropdownMenuPortal>
+                      <DropdownMenuSubContent>
+                        {handoffTriggers?.filter((t) => t.is_active).map((trigger) => (
+                          <DropdownMenuItem
+                            key={trigger.id}
+                            onClick={() => handoffMutation.mutate({ conversationId: conversation.id, contactId: conversation.contact_id!, triggerId: trigger.id })}
+                          >
+                            {trigger.name}
+                          </DropdownMenuItem>
+                        ))}
+                        {handoffTriggers?.some((t) => t.is_active) && <DropdownMenuSeparator />}
+                        <DropdownMenuItem onClick={() => handoffMutation.mutate({ conversationId: conversation.id, contactId: conversation.contact_id! })}>
+                          Manual handoff (no trigger)
+                        </DropdownMenuItem>
+                      </DropdownMenuSubContent>
+                    </DropdownMenuPortal>
+                  </DropdownMenuSub>
+                )}
+                <DropdownMenuSeparator />
+              </>
+            }
+          />
         </div>
       </div>
+
+      {phishingWarning && (
+        <PhishingBanner warning={phishingWarning} conversationId={conversation.id} contactId={conversation.contact_id} />
+      )}
 
       {/* Autopilot Approval Banner — shown inline when agent panel is hidden */}
       {!showAgentPanel && (
         <AutopilotApprovalBanner
           conversationId={conversation.id}
+          replyIntent={conversation.lead_intent}
+          replyIntentManuallySetAt={conversation.lead_intent_manually_set_at}
           onOpenAgentPanel={onToggleAgentPanel}
         />
       )}
 
-      <div ref={workspaceRef} className="min-h-0 min-w-0 flex-1">
-      <PanelGroup ref={splitRef} direction={splitDirection} className="flex h-full w-full min-h-0 min-w-0 data-[panel-group-direction=vertical]:flex-col">
-        <ResizablePanel id="history" order={1} defaultSize={100 - defaultReplySize} minSize={splitDirection === "horizontal" ? 35 : 25} className="min-h-0 min-w-0">
+      <div ref={workspaceRef} className="flex min-h-0 min-w-0 flex-1 flex-col">
+      {!composerVisible ? (
+        <>
+          <div className="min-h-0 flex-1">
+            {showUnifiedView && conversation.contact_id ? (
+              <UnifiedTimeline contactId={conversation.contact_id} currentConversationId={conversation.id} />
+            ) : (
+              <MessageHistory key={`${currentOrganization?.id}:${conversation.id}`} conversation={conversation} isActive={isActive} sentRevision={sentRevision} />
+            )}
+          </div>
+          <div className="shrink-0 border-t bg-background px-3 py-2.5 sm:px-4">
+            <ScheduledRepliesStrip conversationId={conversation.id} />
+            <button
+              type="button"
+              onClick={openReply}
+              disabled={conversation.status === "closed"}
+              className="flex h-11 w-full items-center gap-2.5 rounded-lg border bg-background px-3 text-left text-sm text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              <Reply className="h-4 w-4 shrink-0" />
+              <span className="min-w-0 flex-1 truncate">
+                {conversation.status === "closed" ? "This conversation is closed" : `Reply to ${contact?.display_name || "contact"}…`}
+              </span>
+              <span className="hidden shrink-0 text-xs sm:inline">
+                {getChannelLabel(conversation.channel)} · <kbd className="rounded bg-muted px-1 py-0.5 text-[10px]">R</kbd>
+              </span>
+            </button>
+          </div>
+        </>
+      ) : (
+      <PanelGroup ref={splitRef} direction="vertical" className="flex h-full w-full min-h-0 min-w-0 flex-col">
+        <ResizablePanel id="history" order={1} defaultSize={100 - defaultReplySize} minSize={15} className="min-h-0 min-w-0">
           {showUnifiedView && conversation.contact_id ? (
             <UnifiedTimeline contactId={conversation.contact_id} currentConversationId={conversation.id} />
           ) : (
@@ -392,18 +472,23 @@ export function ConversationThread({
         </ResizablePanel>
         <ResizableHandle
           withHandle
-          aria-label={splitDirection === "horizontal" ? "Resize conversation history and reply editor widths" : "Resize conversation history and reply editor heights"}
+          aria-label="Resize conversation history and reply editor heights"
           className="bg-muted/60 data-[panel-group-direction=horizontal]:w-2 data-[panel-group-direction=vertical]:h-2"
           onDragging={(dragging) => {
-            if (!dragging && splitRef.current) savedSplits.current[splitDirection] = splitRef.current.getLayout();
+            if (!dragging && splitRef.current) savedSplit.current = splitRef.current.getLayout();
           }}
         />
-        <ResizablePanel id="reply" order={2} defaultSize={defaultReplySize} minSize={splitDirection === "horizontal" ? 35 : replyMinSize} className="min-h-0 min-w-0">
+        <ResizablePanel id="reply" order={2} defaultSize={defaultReplySize} minSize={replyMinSize} className="min-h-0 min-w-0">
           <div className={cn("h-full min-h-0 px-3 py-2 sm:px-4", conversation.status === "closed" && "bg-muted/50")}>
-            <MessageComposer conversation={conversation} disabled={conversation.status === "closed"} onSwitchConversation={onSwitchConversation} fillHeight onMessageSent={() => setSentRevision((revision) => revision + 1)} />
+            <MessageComposer conversation={conversation} disabled={conversation.status === "closed"} onSwitchConversation={onSwitchConversation} fillHeight onMessageSent={() => setSentRevision((revision) => revision + 1)}
+              autoFocus={replyFocusRequest}
+              onCollapse={() => { setReplyOpen(false); setReplyMaximized(false); setReplyFocusRequest(false); }}
+              onToggleMaximize={() => setReplyMaximized((maximized) => !maximized)}
+              maximized={replyMaximized} />
           </div>
         </ResizablePanel>
       </PanelGroup>
+      )}
       </div>
     </div>
   );
@@ -419,6 +504,7 @@ function MessageHistory({ conversation, isActive, sentRevision }: {
   if (query.data) lastData.current = query.data;
   const data = query.data ?? lastData.current;
   const messages = useMemo(() => [...(data?.messages ?? [])].reverse(), [data?.messages]);
+  const isPhishing = getPhishingWarning(conversation.metadata) !== null;
   const viewportRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const followLatest = useRef(true);
@@ -533,10 +619,10 @@ function MessageHistory({ conversation, isActive, sentRevision }: {
                 const showDate = !previous || format(new Date(message.created_at), "yyyy-MM-dd") !== format(new Date(previous.created_at), "yyyy-MM-dd");
                 return <div key={message.id} data-message-id={message.id}>
                   {showDate && <DateDivider date={new Date(message.created_at)} />}
-                  <MessageBubble message={message} contact={conversation.contact} channel={conversation.channel} />
+                  <MessageBubble message={message} contact={conversation.contact} channel={conversation.channel} disableLinks={isPhishing && message.direction === "inbound"} />
                 </div>;
               })}
-              {!query.isError && !messages.length && <div className="py-12 text-center text-sm text-muted-foreground">No messages yet. Write a message below to start the conversation.</div>}
+              {!query.isError && !messages.length && <EmptyState concept="inbox" size="compact" title="Start the conversation" description="Write the first message below." />}
             </>
           )}
         </div>
@@ -552,14 +638,17 @@ interface MessageBubbleProps {
   message: CrmMessage;
   contact: ConversationWithContact["contact"];
   channel: ConversationWithContact["channel"];
+  /** Conversation flagged as phishing: render this message's links as inert text. */
+  disableLinks?: boolean;
 }
 
-function MessageBubble({ message, contact, channel }: MessageBubbleProps) {
+function MessageBubble({ message, contact, channel, disableLinks = false }: MessageBubbleProps) {
   const isOutbound = message.direction === "outbound";
   const isAI = message.sender_type === "ai";
 
   // Detect internal notes
   const meta = (message.metadata as Record<string, any>) ?? {};
+  const linksDisabled = disableLinks || isFlaggedMessage(meta);
   const isNote = message.sender_type === "system" && meta.note === true;
 
   // Email metadata from message fields or metadata
@@ -655,6 +744,15 @@ function MessageBubble({ message, contact, channel }: MessageBubbleProps) {
           <div className="text-xs text-muted-foreground px-0.5">{emailSubject}</div>
         )}
 
+        {/* Cc / Bcc recipients, when the email had any */}
+        {(message.email_cc?.length || message.email_bcc?.length) ? (
+          <div className="text-[11px] text-muted-foreground px-0.5 break-all">
+            {message.email_cc?.length ? <span>Cc: {message.email_cc.join(", ")}</span> : null}
+            {message.email_cc?.length && message.email_bcc?.length ? <span> · </span> : null}
+            {message.email_bcc?.length ? <span>Bcc: {message.email_bcc.join(", ")}</span> : null}
+          </div>
+        ) : null}
+
         {/* Attachments */}
         {message.attachments && message.attachments.length > 0 && (
           <div className="flex flex-col gap-1.5">
@@ -670,6 +768,7 @@ function MessageBubble({ message, contact, channel }: MessageBubbleProps) {
             content={message.content}
             isHtml={isEmailHtml}
             isOutbound={isOutbound}
+            disableLinks={linksDisabled}
             // Some replies put the whole message in the subject and only quote us
             // in the body. Show that subject as the message ("Re: …" says nothing).
             subjectAsMessage={emailSubject && !/^\s*(re|fwd?|aw|tr|sv)\s*:/i.test(emailSubject) ? emailSubject : undefined}
@@ -774,13 +873,40 @@ function MessageBubble({ message, contact, channel }: MessageBubbleProps) {
   );
 }
 
-function EmailMessageBody({ content, isHtml, isOutbound, subjectAsMessage }: { content: string; isHtml: boolean; isOutbound: boolean; subjectAsMessage?: string }) {
+function EmailMessageBody({ content, isHtml, isOutbound, subjectAsMessage, disableLinks = false }: { content: string; isHtml: boolean; isOutbound: boolean; subjectAsMessage?: string; disableLinks?: boolean }) {
   const body = useMemo(() => {
     const resolved = stripMimeEnvelope(content);
-    const html = isHtml || /<[a-zA-Z]/.test(resolved);
+    // Real markup only: plain-text replies quote "From: Name <addr@x.com>", which is not a tag.
+    // Treating it as HTML collapsed every line break and swallowed the address.
+    const html = isHtml || /<\/?(?:html|head|body|div|p|br|span|a|table|tbody|tr|td|th|blockquote|b|strong|em|i|u|ul|ol|li|h[1-6]|img|font|style|meta|center|hr)(?:\s[^>]*)?\/?>/i.test(resolved);
     if (html) {
       const container = document.createElement("div");
       container.innerHTML = DOMPurify.sanitize(resolved.replace(/ src=["']cid:[^"']*["']/gi, ''));
+      // Flagged as phishing: keep the link text readable, drop the click target.
+      if (disableLinks) {
+        container.querySelectorAll("a").forEach((a) => {
+          const span = document.createElement("span");
+          span.className = "cursor-not-allowed text-red-700 line-through decoration-red-400/70 dark:text-red-400";
+          const href = a.getAttribute("href");
+          if (href) span.title = `Link disabled (likely phishing): ${href}`;
+          span.append(...Array.from(a.childNodes));
+          a.replaceWith(span);
+        });
+      }
+      // Mail clients (Outlook, our own composer) zero paragraph margins inline and space lines with
+      // empty &nbsp; paragraphs, plus pin 10pt fonts and dark colors. Render with the app's typography instead.
+      container.querySelectorAll("style, title, meta, link").forEach((el) => el.remove());
+      container.querySelectorAll<HTMLElement>("[style]").forEach((el) => {
+        ["margin", "margin-top", "margin-bottom", "padding-top", "padding-bottom", "font-size", "font-family", "line-height", "color", "background", "background-color"]
+          .forEach((prop) => el.style.removeProperty(prop));
+        if (!el.getAttribute("style")?.trim()) el.removeAttribute("style");
+      });
+      container.querySelectorAll("font").forEach((el) => { el.removeAttribute("size"); el.removeAttribute("face"); el.removeAttribute("color"); });
+      stripListItemMarkers(container);
+      container.querySelectorAll("p").forEach((p) => {
+        if (!(p.textContent || "").replace(/\s/g, "") && !p.querySelector("img, table")) p.remove();
+      });
+      while (container.firstChild && (container.firstChild.nodeName === "BR" || (container.firstChild.nodeType === Node.TEXT_NODE && !container.firstChild.textContent?.trim()))) container.firstChild.remove();
       const wrapDetails = (contents: Node, label: string) => {
         const details = document.createElement("details");
         details.className = "mt-3 border-t pt-2";
@@ -791,16 +917,19 @@ function EmailMessageBody({ content, isHtml, isOutbound, subjectAsMessage }: { c
         return details;
       };
       // Outlook puts the reply header before the quoted body instead of wrapping it.
-      const outlookQuote = container.querySelector('#divRplyFwdMsg');
+      // Exchange prefixes ids and classes with "x_" when it re-renders a message, so match the suffix.
+      const outlookQuote = container.querySelector('[id$="divRplyFwdMsg"]');
       if (outlookQuote) {
         const range = document.createRange();
-        range.setStartBefore(outlookQuote);
+        // Take the separator rule Outlook draws above the header along with it.
+        const rule = outlookQuote.previousElementSibling;
+        range.setStartBefore(rule?.nodeName === "HR" ? rule : outlookQuote);
         range.setEnd(container, container.childNodes.length);
         const quoted = range.extractContents();
         container.append(wrapDetails(quoted, "Show quoted messages"));
       }
       // Keep repeated quoted replies available without making each email a copy of the entire thread.
-      const quotes = Array.from(container.querySelectorAll('.gmail_quote, .yahoo_quoted, blockquote[type="cite"]'));
+      const quotes = Array.from(container.querySelectorAll('.gmail_quote, .x_gmail_quote, .yahoo_quoted, .x_yahoo_quoted, blockquote[type="cite"]'));
       quotes.filter((quote) => !quote.closest("details") && !quotes.some((parent) => parent !== quote && parent.contains(quote))).forEach((quote) => {
         const details = document.createElement("details");
         details.className = "mt-3 border-t pt-2";
@@ -822,17 +951,18 @@ function EmailMessageBody({ content, isHtml, isOutbound, subjectAsMessage }: { c
       own.querySelectorAll("details").forEach((d) => d.remove());
       return { html: container.innerHTML, text: "", quoted: "", empty: !(own.textContent || "").trim() };
     }
-    const text = resolved.replace(/\\n/g, '\n');
+    // Normalise CRLF and trailing spaces, and squash signature padding (runs of blank lines) to one gap.
+    const text = resolved.replace(/\\n/g, '\n').replace(/\r\n?/g, '\n').replace(/[ \t]+$/gm, '').replace(/\n{3,}/g, '\n\n');
     // Apple Mail and others prefix every quoted line, the "On … wrote:" header included, with "> ".
     let quoteStart = text.search(/^(?:>\s*)*(?:On .{3,200}wrote:|Le .{3,200}(?:écrit|wrote)\s*:|[-_]{2,}\s*(?:Original Message|Forwarded message))/im);
     if (quoteStart < 0) quoteStart = text.search(/^>/m);
     const own = quoteStart >= 0 ? text.slice(0, quoteStart).trimEnd() : text;
     return { html: "", text: own, quoted: quoteStart >= 0 ? text.slice(quoteStart) : "", empty: !own.trim() };
-  }, [content, isHtml]);
+  }, [content, isHtml, disableLinks]);
 
   return <div className={cn("rounded-xl border px-4 py-3 text-[15px] leading-relaxed overflow-hidden [overflow-wrap:anywhere]", isOutbound ? "bg-amber-50/50 dark:bg-amber-950/15 border-amber-200/60 dark:border-amber-900/50" : "bg-card")}>
     {body.empty && subjectAsMessage && <p className="whitespace-pre-wrap break-words">{subjectAsMessage}</p>}
-    {body.html ? <div className="prose prose-sm max-w-none text-[15px] leading-relaxed break-words [&_*]:max-w-full [&_img]:max-w-full dark:prose-invert" dangerouslySetInnerHTML={{ __html: body.html }} /> : <>
+    {body.html ? <div className="prose prose-sm max-w-none text-[15px] leading-relaxed break-words [&_*]:max-w-full [&_img]:max-w-full [&_p]:my-2.5 [&_ul]:my-2.5 [&_li>p]:my-0 dark:prose-invert" dangerouslySetInnerHTML={{ __html: body.html }} /> : <>
       {!body.empty && <p className="whitespace-pre-wrap break-words">{body.text}</p>}
       {body.quoted && <details className="mt-3 border-t pt-2">
         <summary className="cursor-pointer text-xs text-muted-foreground">Show quoted messages</summary>
@@ -964,6 +1094,10 @@ function tryDecodeQuotedPrintable(content: string): string {
   }
 }
 
+function isNonTextControl(code: number): boolean {
+  return code < 0x09 || (code >= 0x0e && code <= 0x1f);
+}
+
 function tryDecodeBase64(content: string): string {
   const trimmed = content.trim();
   // Quick heuristic: base64 strings are long, have no spaces/html tags, and match the charset
@@ -983,7 +1117,9 @@ function tryDecodeBase64(content: string): string {
     }
     const decoded = new TextDecoder('utf-8').decode(bytes);
     // Verify the decoded content looks like text/HTML (not binary garbage)
-    if (/[\x00-\x08\x0E-\x1F]/.test(decoded.substring(0, 200))) return content;
+    for (let i = 0; i < Math.min(decoded.length, 200); i++) {
+      if (isNonTextControl(decoded.charCodeAt(i))) return content;
+    }
     return decoded;
   } catch {
     return content;
@@ -996,9 +1132,13 @@ function tryDecodeBase64(content: string): string {
  */
 function sanitizeGarbledText(text: string | null | undefined): string | null {
   if (!text) return null;
-  let cleaned = text.replace(/\uFFFD/g, '');
-  cleaned = cleaned.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '');
-  cleaned = cleaned.trim();
+  let printable = '';
+  for (const char of text) {
+    const code = char.charCodeAt(0);
+    if (isNonTextControl(code) || code === 0x0b || code === 0x0c || code === 0x7f || code === 0xfffd) continue;
+    printable += char;
+  }
+  const cleaned = printable.trim();
   if (!cleaned) return null;
   // Heuristic 1: if >40% of remaining chars are non-word/non-punctuation/non-space,
   // the content is garbled binary data

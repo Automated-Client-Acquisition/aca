@@ -27,7 +27,9 @@ import {
 } from "@/components/ui/collapsible";
 import { Badge } from "@/components/ui/badge";
 import { ChevronDown } from "lucide-react";
-import { useICPs } from "@/hooks/useICPs";
+import { useLibraryIcps, DM_FILTER_DEFAULT, DM_FILTER_SENIORITY_OPTIONS, type DmFilter } from "@/hooks/useDiscovery";
+import { IcpTargetingFields } from "@/components/signals/IcpTargetingFields";
+import { MATCH_QUALITY, type MatchQuality } from "@/lib/icp-match-quality";
 import { useLeadLists } from "@/hooks/useLeadLists";
 import {
   useCreateListBuildingJob,
@@ -49,11 +51,13 @@ const SOURCES = [
   { id: "linkedin", label: "LinkedIn" },
 ];
 
-const STEPS = ["Basic", "ICP", "Query", "Target", "Workers", "Review"] as const;
+const STEPS = ["Basic", "Audience", "Query", "Target", "Workers", "Review"] as const;
 
 export function JobWizard({ open, onOpenChange }: JobWizardProps) {
   const navigate = useNavigate();
-  const { icps = [] } = useICPs();
+  const { data: icps = [] } = useLibraryIcps();
+  const [matchQuality, setMatchQuality] = useState<MatchQuality>("strong");
+  const [dmFilter, setDmFilter] = useState<DmFilter>({ ...DM_FILTER_DEFAULT });
   const { leadLists } = useLeadLists();
   const createJob = useCreateListBuildingJob();
 
@@ -76,6 +80,8 @@ export function JobWizard({ open, onOpenChange }: JobWizardProps) {
     setDiCountry("");
     setDiState("");
     setDiTechStack([]);
+    setMatchQuality("strong");
+    setDmFilter({ ...DM_FILTER_DEFAULT });
     setForm({
       name: "",
       icp_id: null,
@@ -139,12 +145,21 @@ export function JobWizard({ open, onOpenChange }: JobWizardProps) {
   };
 
   const handleCreate = () => {
-    createJob.mutate(form, {
+    createJob.mutate(
+      {
+        ...form,
+        // Same gate as signals: with an ICP, companies scoring below the
+        // threshold are skipped before the paid decision-maker lookup.
+        min_icp_score: form.icp_id ? MATCH_QUALITY[matchQuality].threshold : null,
+        dm_filter: dmFilter,
+      },
+      {
       onSuccess: (data) => {
         handleClose(false);
         if (data?.job_id) navigate(`/list-building/${data.job_id}`);
       },
-    });
+      },
+    );
   };
 
   const canNext = () => {
@@ -158,7 +173,7 @@ export function JobWizard({ open, onOpenChange }: JobWizardProps) {
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent className="max-w-2xl">
+      <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>New List Building Job</DialogTitle>
           <DialogDescription>
@@ -180,30 +195,34 @@ export function JobWizard({ open, onOpenChange }: JobWizardProps) {
           )}
 
           {step === 1 && (
-            <div className="space-y-2">
-              <Label>ICP (optional)</Label>
-              <Select
-                value={form.icp_id ?? "none"}
-                onValueChange={(v) =>
-                  setForm({ ...form, icp_id: v === "none" ? null : v })
-                }
-              >
-                <SelectTrigger>
-                  <SelectValue placeholder="Select an ICP" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="none">No ICP</SelectItem>
-                  {icps.map((icp) => (
-                    <SelectItem key={icp.id} value={icp.id}>
-                      {icp.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <p className="text-xs text-muted-foreground">
-                ICP is used for scoring and fit labels at the end of the
-                pipeline.
+            <div className="space-y-4">
+              <p className="text-sm text-muted-foreground">
+                Every company the job finds is scored against your ICP before we pay to look up
+                its decision-makers. Companies below your match quality are skipped. Same
+                targeting as signals.
               </p>
+              <IcpTargetingFields
+                context="job"
+                icpId={form.icp_id}
+                onIcpChange={(id) => setForm({ ...form, icp_id: id })}
+                matchQuality={matchQuality}
+                onMatchQualityChange={setMatchQuality}
+                dmFilter={dmFilter}
+                onDmFilterChange={setDmFilter}
+              />
+              {form.icp_id ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setForm({ ...form, icp_id: null })}
+                >
+                  Don't filter by ICP
+                </Button>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  No ICP selected: every company found goes to the decision-maker lookup.
+                </p>
+              )}
             </div>
           )}
 
@@ -483,7 +502,19 @@ export function JobWizard({ open, onOpenChange }: JobWizardProps) {
                 <div>
                   <span className="text-muted-foreground">ICP: </span>
                   <span className="font-medium">
-                    {icps.find((i) => i.id === form.icp_id)?.name ?? "None"}
+                    {form.icp_id
+                      ? `${icps.find((i) => i.id === form.icp_id)?.name ?? "Selected"} · ${MATCH_QUALITY[matchQuality].label} (${MATCH_QUALITY[matchQuality].threshold}+)`
+                      : "None, no ICP filter"}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-muted-foreground">Decision-makers: </span>
+                  <span className="font-medium">
+                    {dmFilter.seniorityLevelIds
+                      .map((id) => DM_FILTER_SENIORITY_OPTIONS.find((o) => o.id === id)?.label ?? id)
+                      .join(", ") || "Any seniority"}
+                    {dmFilter.jobTitles.length > 0 && ` · titles: ${dmFilter.jobTitles.join(", ")}`}
+                    {` · up to ${dmFilter.maxItemsPerCompany} per company`}
                   </span>
                 </div>
                 <div>

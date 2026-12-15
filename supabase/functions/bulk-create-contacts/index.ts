@@ -23,11 +23,19 @@
  *             results: [{ index, contact_id, status, added_to_list }], added_to_list? }
  *           Rows that match an existing contact never fail the request; they
  *           come back as status 'existing' with that contact's id.
+ *
+ * Over 1,000 contacts (up to 50,000): the rows are queued as a background
+ * import (1 running per org, global cap) and the call returns
+ *   202 { success: true, job_id, status: 'pending' | 'running', total_submitted }.
+ * GET /bulk-create-contacts?job_id=<id> returns its status, counts and, when
+ * completed, results_urls (JSONL, one file per 1,000 rows, same row shape).
  */
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.81.1';
 import { authenticateRequest, unauthorized } from '../_shared/cli-auth.ts';
-import { insertContactsBulk, type BulkContactInput } from '../_shared/bulk-contacts.ts';
+import {
+  insertContactsBulk, enqueueContactsImport, getImportJob, ASYNC_IMPORT_MAX, type BulkContactInput,
+} from '../_shared/bulk-contacts.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -64,15 +72,24 @@ Deno.serve(async (req) => {
       return unauthorized(err, corsHeaders);
     }
 
+    // Status of a queued import.
+    if (req.method === 'GET') {
+      const jobId = new URL(req.url).searchParams.get('job_id') ?? '';
+      if (!/^[0-9a-f-]{36}$/i.test(jobId)) return jsonResponse({ success: false, error: 'job_id is required' }, 400);
+      const job = await getImportJob(supabase, caller.organization_id, jobId);
+      if (!job) return jsonResponse({ success: false, error: 'Import not found' }, 404);
+      return jsonResponse({ success: true, ...job });
+    }
+
     // 2. Parse + validate input.
     const body = await req.json().catch(() => ({}));
     const contacts = body.contacts;
     if (!Array.isArray(contacts) || contacts.length === 0) {
       return jsonResponse({ success: false, error: 'contacts[] is required and must be non-empty' }, 400);
     }
-    if (contacts.length > MAX_BATCH) {
+    if (contacts.length > ASYNC_IMPORT_MAX) {
       return jsonResponse(
-        { success: false, error: `Maximum ${MAX_BATCH} contacts per request (received ${contacts.length})` },
+        { success: false, error: `Maximum ${ASYNC_IMPORT_MAX} contacts per request (received ${contacts.length})` },
         400,
       );
     }
@@ -82,6 +99,23 @@ Deno.serve(async (req) => {
     );
 
     const listId = typeof body.list_id === 'string' && body.list_id ? body.list_id : undefined;
+
+    if (contacts.length > MAX_BATCH) {
+      const queued = await enqueueContactsImport(
+        supabase,
+        caller.organization_id,
+        contacts as BulkContactInput[],
+        {
+          dedupeOnEmail: body.dedupe_on_email !== false,
+          logActivity: body.log_activity !== false,
+          defaultSource: typeof body.source === 'string' && body.source ? body.source : 'api',
+          listId,
+          createdBy: caller.user_id ?? null,
+        },
+      );
+      console.log(`[bulk-create-contacts] queued job ${queued.job_id} (${queued.status}) for ${contacts.length} rows`);
+      return jsonResponse({ success: true, ...queued }, 202);
+    }
 
     // 3. Delegate to the shared core (identical to the MCP tool).
     const result = await insertContactsBulk(

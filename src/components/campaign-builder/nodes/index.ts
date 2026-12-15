@@ -25,7 +25,7 @@ export { EmailNode, ConditionEmailOpenedNode, ConditionEmailClickedNode } from "
 export { ScheduleMeetingNode } from "./CalendarNodes";
 
 // Integration/Handoff nodes (email tool handoffs after LinkedIn outreach)
-export { SendToSmartleadNode, SendToInstantlyNode, SendToLeadConnectorNode, SendToZapMailNode, FindEmailNode, AnalyzeContactNode, ConditionEnrichedNode, ConditionAnalyzedNode, VerifyEmailNode, ConditionIcpScoreNode, AddToListNode, HandoffToAgentNode } from "./IntegrationNodes";
+export { SendToSmartleadNode, SendToInstantlyNode, SendToPlusVibeNode, SendToLeadConnectorNode, SendToZapMailNode, FindEmailNode, AnalyzeContactNode, ConditionEnrichedNode, ConditionAnalyzedNode, VerifyEmailNode, ConditionIcpScoreNode, AddToListNode, HandoffToAgentNode } from "./IntegrationNodes";
 
 // Notion nodes
 export { CreateNotionPageNode } from "./NotionNodes";

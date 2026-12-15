@@ -48,7 +48,7 @@ export function DemoModeBanner({ className }: DemoModeBannerProps) {
             variant="ghost"
             size="sm"
             className="h-7 px-2 text-amber-600 hover:text-amber-700 hover:bg-amber-500/10"
-            onClick={() => navigate("/settings?tab=integrations")}
+            onClick={() => navigate("/settings?tab=api-keys")}
           >
             Complete Setup
             <ArrowRight className="h-3.5 w-3.5 ml-1" />

@@ -17,7 +17,7 @@ import { serve } from 'https://deno.land/std@0.208.0/http/server.ts';
 import { createClient } from 'npm:@supabase/supabase-js@^2.39.0';
 import { resolveMailboxPool } from '../_shared/mailbox-pool.ts';
 import { runInBatches, selectInChunks } from '../_shared/chunked-query.ts';
-import { findLeadsActiveInOtherSequences } from '../_shared/enrollment-guards.ts';
+import { findLeadsActiveInOtherSequences, findLeadsExcludedBySequence } from '../_shared/enrollment-guards.ts';
 import { authenticateRequest, unauthorized } from '../_shared/cli-auth.ts';
 import { calculateInitialSendTime, staggerSendTimes } from '../_shared/send-window.ts';
 import { previewEnrollment, sequenceRequiresGeneratedContent, hasEnrollmentContent, enrollmentRequestBody } from '../_shared/enrollment-preview.ts';
@@ -705,9 +705,10 @@ serve(async (req) => {
       : undefined;
     const availableMailboxIds = await getReadyMailboxIds(supabase, organizationId, sequenceId, seqSettings, settingsMailboxIds);
 
-    if (settingsMailboxIds?.length && availableMailboxIds.length === 0) {
-      throw new Error("None of the sequence's configured mailboxes are ready and connected");
-    }
+    // No mailbox can send yet (still warming, or disconnected) is no reason to
+    // refuse the leads. The sender keeps them active and retries until a mailbox
+    // is ready, so enroll now and report that sending will wait.
+    const waitingForMailbox = availableMailboxIds.length === 0 && !continueFromConversationId;
 
     if (availableMailboxIds.length > 0) {
       console.log(`[enroll-leads] Pre-assigning ${availableMailboxIds.length} mailbox(es) via round-robin`);
@@ -767,11 +768,23 @@ serve(async (req) => {
       }
     }
 
+    // ===== 8b. Sequence exclusions (excluded lists, cooldown across sequences) =====
+    let excludedCount = 0;
+    if (dedupedLeadIds.length > 0) {
+      const ex = await findLeadsExcludedBySequence(supabase, organizationId, sequenceId, dedupedLeadIds);
+      if (ex.excluded.size > 0) {
+        const before = dedupedLeadIds.length;
+        dedupedLeadIds = dedupedLeadIds.filter((lid) => !ex.excluded.has(lid));
+        excludedCount = before - dedupedLeadIds.length;
+        console.log(`[enroll-leads] Excluded ${excludedCount} lead(s): ${ex.byList} on an excluded list, ${ex.byCooldown} in cooldown`);
+      }
+    }
+
     if (dedupedLeadIds.length === 0) {
       return new Response(
         JSON.stringify({
           enrolled: 0, skipped: filteredOut + awaitingPipeline, filteredOut, awaitingPipeline, noEmail: noEmailCount,
-          suppressed: suppressedCount, alreadyInAnotherSequence: concurrentSkipped, moved: 0,
+          suppressed: suppressedCount, alreadyInAnotherSequence: concurrentSkipped, excluded: excludedCount, moved: 0,
           missingContent: missingContentSkipped, leadsWithoutContact, sourceCursor,
         }),
         { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
@@ -887,10 +900,13 @@ serve(async (req) => {
         // Distinct from `skipped` (already in THIS sequence): these leads were
         // left alone because another sequence is already working them.
         alreadyInAnotherSequence: concurrentSkipped,
+        excluded: excludedCount,
         moved,
         // Sequence is built on per-contact {{email_subject_N}}/{{email_body_N}}
         // and these contacts arrived without their written emails.
         missingContent: missingContentSkipped,
+        // Enrolled, but their first send waits until a mailbox is ready.
+        awaitingMailbox: waitingForMailbox ? totalEnrolled : 0,
         // sourceSequenceId path only: leads with no crm_contact behind them.
         leadsWithoutContact,
         // sourceSequenceId path only: where the next page starts, and whether

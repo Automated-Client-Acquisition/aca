@@ -55,7 +55,7 @@ export function CommandPalette({
       <DialogTitle className="sr-only">Inbox command palette</DialogTitle>
       <DialogDescription className="sr-only">Search conversations and choose an inbox action.</DialogDescription>
       <CommandInput placeholder="Type a command or search conversations..." />
-      <CommandList>
+      <CommandList className="max-h-[min(300px,calc(100dvh-5rem))]">
         <CommandEmpty>No results found.</CommandEmpty>
 
         {/* Navigation — search conversations */}

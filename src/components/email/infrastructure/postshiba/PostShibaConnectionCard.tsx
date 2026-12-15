@@ -26,6 +26,7 @@ import {
   type PostShibaConnectionStatus,
 } from "@/hooks/usePostShiba";
 import { StatusPill, relativeTime, type Tone } from "./postshiba-shared";
+import { PostShibaClustersSection } from "./PostShibaClustersSection";
 
 const STATUS_DISPLAY: Record<PostShibaConnectionStatus, { label: string; tone: Tone; explanation?: string }> = {
   active: { label: "Connected", tone: "green" },
@@ -72,6 +73,8 @@ export function PostShibaConnectionCard({ connection, onReconnect }: Props) {
   const status = STATUS_DISPLAY[connection.status] ?? { label: connection.status, tone: "neutral" as Tone };
   const isActive = connection.status === "active";
   const transactional = connection.cluster_classification === "transactional";
+  const clusterCount = connection.clusters?.length ?? 1;
+  const totalPerDay = (connection.clusters ?? []).reduce((sum, c) => sum + (c.emails_per_day ?? 0), 0);
 
   return (
     <Card>
@@ -89,8 +92,16 @@ export function PostShibaConnectionCard({ connection, onReconnect }: Props) {
                 </StatusPill>
               </div>
               <p className="text-xs text-muted-foreground">
-                Sending through <span className="font-medium text-foreground">{connection.cluster_name}</span>,
-                up to {connection.emails_per_day.toLocaleString()} emails a day
+                {clusterCount > 1 ? (
+                  <>
+                    Sending through {clusterCount} clusters, up to {totalPerDay.toLocaleString()} emails a day
+                  </>
+                ) : (
+                  <>
+                    Sending through <span className="font-medium text-foreground">{connection.cluster_name}</span>,
+                    up to {connection.emails_per_day.toLocaleString()} emails a day
+                  </>
+                )}
               </p>
             </div>
           </div>
@@ -105,7 +116,7 @@ export function PostShibaConnectionCard({ connection, onReconnect }: Props) {
             <DropdownMenuContent align="end" className="w-56">
               <DropdownMenuItem onSelect={onReconnect}>
                 <RefreshCw className="h-4 w-4" />
-                Change cluster, tenant or API key
+                Reconnect: tenant, API key or reset to one cluster
               </DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem
@@ -161,7 +172,7 @@ export function PostShibaConnectionCard({ connection, onReconnect }: Props) {
             <span className="font-mono text-xs">{connection.team_id}</span>
           </Fact>
           <Fact label="Tenant">{connection.tenant_name || connection.tenant_slug}</Fact>
-          <Fact label="Cluster">
+          <Fact label="Default cluster">
             <span className="capitalize">{connection.cluster_plan}</span> ·{" "}
             {formatPostShibaClassification(connection.cluster_classification)}
           </Fact>
@@ -170,6 +181,8 @@ export function PostShibaConnectionCard({ connection, onReconnect }: Props) {
           </Fact>
           <Fact label="Last checked">{relativeTime(connection.last_validated_at)}</Fact>
         </dl>
+
+        <PostShibaClustersSection connection={connection} />
       </CardContent>
 
       <AlertDialog open={confirmDisconnect} onOpenChange={(open) => !disconnect.isPending && setConfirmDisconnect(open)}>

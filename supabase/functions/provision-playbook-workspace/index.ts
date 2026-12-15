@@ -206,7 +206,26 @@ Deno.serve(async (req) => {
       .maybeSingle();
 
     if (existingUserRow?.id) {
-      // Returning user - reuse account + org
+      // Returning user. The token this function returns can be swapped for a
+      // sign-in link (request-workspace-magic-link), so it must only ever go
+      // to the account's owner. Anyone can type an email into /get-started -
+      // until 2026-11-13 that alone was enough to be signed in as that user.
+      // Only a caller already signed in as this exact user may continue
+      // (the Google path, which builds the workspace after OAuth); everyone
+      // else is told to sign in, and the page emails them a link.
+      const jwt = (req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
+      let callerId: string | null = null;
+      if (jwt) {
+        const { data: caller } = await supabase.auth.getUser(jwt);
+        callerId = caller?.user?.id ?? null;
+      }
+      if (callerId !== existingUserRow.id) {
+        return new Response(
+          JSON.stringify({ returningUser: true, signInRequired: true }),
+          { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
       returningUser = true;
       userId = existingUserRow.id;
       orgId = existingUserRow.organization_id ?? null;
@@ -217,28 +236,6 @@ Deno.serve(async (req) => {
           JSON.stringify({ error: "Your account exists but has no workspace. Please contact support." }),
           { status: 409, headers: { ...corsHeaders, "Content-Type": "application/json" } }
         );
-      }
-
-      // Backfill subscription state for returning users who never got it
-      // (created before the no-card trial flow shipped, or who landed via
-      // /get-started but already had an org).
-      const { data: existingOrg } = await supabase
-        .from("organizations")
-        .select("subscription_status, trial_ends_at")
-        .eq("id", orgId)
-        .maybeSingle();
-      if (!existingOrg?.subscription_status && !existingOrg?.trial_ends_at) {
-        // Same rule as the new-org path: paid traffic buys, everyone else trials.
-        const paidTraffic = (body.attribution as { paid?: boolean } | undefined)?.paid === true;
-        await supabase
-          .from("organizations")
-          .update({
-            subscription_status: "trialing",
-            trial_ends_at: paidTraffic
-              ? new Date().toISOString()
-              : new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString(),
-          })
-          .eq("id", orgId);
       }
     } else {
       // New user - let the handle_new_user trigger create org + users + org_members.
@@ -286,25 +283,16 @@ Deno.serve(async (req) => {
         );
       }
 
-      // Update the new org with a nicer name, source tag, and a trial window.
-      //
-      // Organic and community signups get 3 days to experience the value
-      // before any card ask. Traffic we PAID for gets no trial: the wizard
-      // shows them their ICP, their lead list and their sequence, and then
-      // asks for the card. Setting trial_ends_at to now (rather than leaving
-      // it null) means ProtectedRoute's existing expired-trial gate is the
-      // backstop if they navigate straight into the app without checking out -
-      // a null status would have handed them the product for free.
-      const paidTraffic = (body.attribution as { paid?: boolean } | undefined)?.paid === true;
-      const trialEndsAt = paidTraffic
-        ? new Date().toISOString()
-        : new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString();
+      // Update the new org with a nicer name and source tag. Access starts at
+      // 'pending_checkout': every trial is 3 days with a card, started in
+      // Stripe Checkout (create-trial-checkout). Skool members are flipped to
+      // 'active' just below and never see the card.
       await supabase
         .from("organizations")
         .update({
           name: workspaceName(body),
-          subscription_status: "trialing",
-          trial_ends_at: trialEndsAt,
+          subscription_status: "pending_checkout",
+          trial_ends_at: null,
           settings: {
             provisioned_from_playbook: body.playbookSlug,
             provisioned_at: new Date().toISOString(),
@@ -312,6 +300,26 @@ Deno.serve(async (req) => {
         })
         .eq("id", orgId);
     }
+
+    // Skool community members get free access instead of a trial. They're
+    // recorded by skool-member-webhook, often before they ever sign up here.
+    try {
+      const { data: skool } = await supabase.rpc("apply_skool_membership", { p_email: emailKey });
+      if (skool === "activated") console.log("[provision] Skool member, trial skipped:", orgId);
+    } catch (e) {
+      console.warn("[provision] Skool membership check failed:", e);
+    }
+
+    // Tells the page whether to send them to card checkout or straight in.
+    const { data: accessRow } = await supabase
+      .from("organizations")
+      .select("subscription_status, stripe_subscription_id")
+      .eq("id", orgId)
+      .maybeSingle();
+    const access: "active" | "checkout" =
+      accessRow?.stripe_subscription_id || ["active", "trialing"].includes(accessRow?.subscription_status ?? "")
+        ? "active"
+        : "checkout";
 
     // 5. Insert seed artifact rows. Each is tagged so Batch 2 can replace.
     const tasksDone: Record<string, string> = { account: "done" };
@@ -483,7 +491,9 @@ Deno.serve(async (req) => {
 
     // 6. Insert provisioning_jobs row - first reserve the id so we can sign a token
     const jobId = crypto.randomUUID();
-    const provisioningToken = await signProvisioningToken(jobId, orgId);
+    const tokenTtlSeconds = 7 * 24 * 60 * 60;
+    const provisioningToken = await signProvisioningToken(jobId, orgId, { ttlSeconds: tokenTtlSeconds });
+    const tokenExpiresAt = new Date(Date.now() + tokenTtlSeconds * 1000).toISOString();
 
     // Reset artifact tasks to "pending" - generate-playbook-artifacts will
     // run real LLM generation during the wizard's build step and flip these
@@ -514,6 +524,7 @@ Deno.serve(async (req) => {
       current_task: "queued",
       tasks_done: tasksDone,
       provisioning_token: provisioningToken,
+      token_expires_at: tokenExpiresAt,
     });
 
     if (jobErr) {
@@ -596,6 +607,7 @@ Deno.serve(async (req) => {
         tasksDone,
         returningUser,
         existingProviders,
+        access,
       }),
       { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
     );

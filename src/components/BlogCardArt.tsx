@@ -1,788 +1,715 @@
 import type { BlogPost } from "@/data/blogPosts/blogPosts.types";
+import "@/styles/blog-card-art.css";
 
-type Variant =
-  | "compare"
-  | "sequence"
-  | "studio"
-  | "pipeline"
-  | "agency"
-  | "chart"
-  | "stackswap"
-  | "ranked"
-  | "inbox"
-  | "workflow"
-  | "booking"
-  | "channels";
+export type VisualFamily =
+  | "lavender"
+  | "cobalt"
+  | "slate"
+  | "carbon"
+  | "sage"
+  | "mint"
+  | "blush"
+  | "apricot"
+  | "ivory-mail"
+  | "ivory-diagram";
 
-// Real, factual category each competitor occupies. Used for the Compare variant
-// instead of fabricated pricing. These are positioning facts, not invented stats.
-const COMPETITOR_INFO: Record<string, { name: string; category: string }> = {
-  clay: { name: "Clay", category: "Data enrichment" },
-  expandi: { name: "Expandi", category: "LinkedIn-only" },
-  heyreach: { name: "HeyReach", category: "LinkedIn-only" },
-  instantly: { name: "Instantly", category: "Cold email" },
-  lemlist: { name: "Lemlist", category: "Cold email" },
-  smartlead: { name: "SmartLead", category: "Cold email" },
-  taplio: { name: "Taplio", category: "LinkedIn personal" },
-  apollo: { name: "Apollo", category: "Sales prospecting" },
-  outreach: { name: "Outreach", category: "Email cadence" },
-  hunter: { name: "Hunter", category: "Email finder" },
-  prospeo: { name: "Prospeo", category: "Email finder" },
-};
-
-function parseCompetitor(slug: string) {
-  const m = slug.match(/^aca-vs-([a-z0-9-]+)$/);
-  if (!m) return null;
-  const key = m[1].split("-")[0];
-  const info = COMPETITOR_INFO[key];
-  if (info) return { key, ...info };
-  return { key, name: key.charAt(0).toUpperCase() + key.slice(1), category: "Outreach tool" };
+export interface CoverPlate {
+  id: string;
+  src: string;
+  bg: string;
+  family: VisualFamily;
+  alt: string;
 }
 
-function pickVariant(post: BlogPost): Variant {
-  if (post.previewVariant) return post.previewVariant as Variant;
-  const cat = post.category;
-  const cluster = post.cluster ?? "";
-  const slug = post.slug;
-  const title = post.title.toLowerCase();
+const PLATES = {
+  enrichmentCompare: {
+    id: "enrichment-comparison",
+    src: "/media/blog-covers/enrichment-comparison.jpg?v=2",
+    bg: "#eceaf5",
+    family: "lavender",
+    alt: "Multi-provider B2B waterfall lead enrichment channels converging into verified contact records",
+  },
+  enrichmentWaterfall: {
+    id: "diorama-enrichment",
+    src: "/media/blog-covers/diorama-enrichment.jpg?v=2",
+    bg: "#ebe8f7",
+    family: "lavender",
+    alt: "Waterfall contact enrichment pipeline resolving verified email and phone data",
+  },
+  icpTarget: {
+    id: "icp-targeting",
+    src: "/media/blog-covers/icp-targeting.jpg?v=2",
+    bg: "#f0ece2",
+    family: "ivory-diagram",
+    alt: "Precision B2B Ideal Customer Profile target rings and decision-maker optical lens",
+  },
+  emailTemplate: {
+    id: "email-template",
+    src: "/media/blog-covers/email-template.jpg?v=2",
+    bg: "#f3eee6",
+    family: "ivory-mail",
+    alt: "Structured five-part cold email template letter and precision fountain nib",
+  },
+  sequenceCadence: {
+    id: "sequence-cadence",
+    src: "/media/blog-covers/sequence-cadence.jpg?v=2",
+    bg: "#f3ede1",
+    family: "ivory-mail",
+    alt: "Multi-step outreach follow-up cadence rail advancing to a confirmed reply",
+  },
+  emailInfra: {
+    id: "email-infrastructure",
+    src: "/media/blog-covers/email-infrastructure.jpg?v=2",
+    bg: "#e3e8ef",
+    family: "slate",
+    alt: "Dedicated mail sending servers wired to DNS cryptographic authentication",
+  },
+  mailRouter: {
+    id: "diorama-router",
+    src: "/media/blog-covers/diorama-router.jpg?v=2",
+    bg: "#e4edf5",
+    family: "cobalt",
+    alt: "Multi-inbox rotation passing through a spam and deliverability shield into the primary inbox",
+  },
+  linkedinNetwork: {
+    id: "linkedin-network",
+    src: "/media/blog-covers/linkedin-network.jpg?v=2",
+    bg: "#e3ecf8",
+    family: "cobalt",
+    alt: "LinkedIn multi-profile connection graph with message pulse bridge",
+  },
+  multichannelHub: {
+    id: "multichannel-hub",
+    src: "/media/blog-covers/multichannel-hub.jpg?v=2",
+    bg: "#edf1ee",
+    family: "mint",
+    alt: "Multi-channel outreach dispatch hub linking voice note, direct message, and email",
+  },
+  comparisonScale: {
+    id: "comparison-scale",
+    src: "/media/blog-covers/comparison-scale.jpg?v=2",
+    bg: "#f5e8e2",
+    family: "blush",
+    alt: "Architectural balance scale comparing fragmented point tools against one unified platform",
+  },
+  stackSynthesis: {
+    id: "diorama-synthesis",
+    src: "/media/blog-covers/diorama-synthesis.jpg?v=2",
+    bg: "#f4efe6",
+    family: "ivory-diagram",
+    alt: "Five outbound point tools consolidating through an optical prism into one unified workspace",
+  },
+  aiAgentCore: {
+    id: "ai-agent-core",
+    src: "/media/blog-covers/ai-agent-core.jpg?v=2",
+    bg: "#17191f",
+    family: "carbon",
+    alt: "Autonomous AI sales agent core orchestrating email, messaging, and calendar booking",
+  },
+  agencyWorkspaces: {
+    id: "agency-workspaces",
+    src: "/media/blog-covers/agency-workspaces.jpg?v=2",
+    bg: "#e7ece2",
+    family: "sage",
+    alt: "Modular multi-client agency workspaces docked on a unified command base",
+  },
+  benchmarks: {
+    id: "outbound-benchmarks",
+    src: "/media/blog-covers/outbound-benchmarks.jpg?v=2",
+    bg: "#eceff3",
+    family: "slate",
+    alt: "Ascending B2B outbound performance and ROI benchmark columns with trajectory curve",
+  },
+  meetingBooking: {
+    id: "meeting-booking",
+    src: "/media/blog-covers/meeting-booking.jpg?v=2",
+    bg: "#f6eae1",
+    family: "blush",
+    alt: "Booked B2B discovery call calendar slot connected to confirmation chime",
+  },
+  buyingSignals: {
+    id: "diorama-signals",
+    src: "/media/blog-covers/diorama-signals.jpg?v=2",
+    bg: "#f1dcc6",
+    family: "apricot",
+    alt: "Live B2B buying signal trigger routing into personalized email, DM, and booked call",
+  },
+  contentEngine: {
+    id: "diorama-content",
+    src: "/media/blog-covers/diorama-content.jpg?v=2",
+    bg: "#dcebe4",
+    family: "sage",
+    alt: "AI content engine turning one brand brief into social posts, carousels, video, and inbound leads",
+  },
+} satisfies Record<string, CoverPlate>;
 
-  if (/^aca-vs-/.test(slug)) return "compare";
+const ALL_PLATES: CoverPlate[] = Object.values(PLATES);
+
+function slugHash(input: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i += 1) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return Math.abs(h);
+}
+
+function rotateBySlug(pool: CoverPlate[], slug: string): CoverPlate[] {
+  if (pool.length <= 1) return pool;
+  const offset = slugHash(slug) % pool.length;
+  return [...pool.slice(offset), ...pool.slice(0, offset)];
+}
+
+/**
+ * Returns an ordered list of contextual cover plates spanning multiple distinct
+ * visual color/silhouette families so neighboring grid cards never look alike.
+ */
+export function resolveCoverCandidates(post: BlogPost): CoverPlate[] {
+  const s = post.slug.toLowerCase();
+  const t = post.title.toLowerCase();
+  const cat = (post.category || "").toLowerCase();
+  const cluster = (post.cluster || "").toLowerCase();
+
+  // 1. Lead Enrichment & Contact Data Provider Comparisons (Clay, Apollo data, ZoomInfo, Hunter, Lusha, Cognism, Seamless, Email Finders)
+  if (
+    /clay-alternatives|clay-vs-|hunter-io-alternatives|seamless-ai-alternatives|cognism-alternatives|lusha-alternatives|apollo-vs-zoominfo|best-email-finder-tools/.test(
+      s,
+    )
+  ) {
+    if (s === "clay-alternatives") {
+      return [
+        PLATES.enrichmentCompare,
+        PLATES.comparisonScale,
+        PLATES.stackSynthesis,
+        PLATES.icpTarget,
+      ];
+    }
+    if (s.startsWith("clay-vs-")) {
+      return [
+        PLATES.comparisonScale,
+        PLATES.stackSynthesis,
+        PLATES.enrichmentCompare,
+        PLATES.aiAgentCore,
+      ];
+    }
+    return rotateBySlug(
+      [
+        PLATES.enrichmentCompare,
+        PLATES.icpTarget,
+        PLATES.comparisonScale,
+        PLATES.enrichmentWaterfall,
+        PLATES.stackSynthesis,
+      ],
+      s,
+    );
+  }
+
+  // 2. Apollo / Snov / Sales Nav hybrid data + outreach comparisons
+  if (
+    /apollo-alternatives|snov-io-alternatives|linkedin-sales-navigator-vs-apollo/.test(
+      s,
+    )
+  ) {
+    return rotateBySlug(
+      [
+        PLATES.enrichmentWaterfall,
+        PLATES.stackSynthesis,
+        PLATES.comparisonScale,
+        PLATES.icpTarget,
+        PLATES.multichannelHub,
+      ],
+      s,
+    );
+  }
+
+  // 3. Cold Email Sender Platform Comparisons (Instantly, Smartlead, Mailshake, QuickMail, GMass, Yesware)
+  if (
+    /instantly-alternatives|smartlead-alternatives|instantly-vs-smartlead|mailshake-alternatives|quickmail-alternatives|gmass-alternatives|yesware-alternatives|best-ai-cold-email-tools/.test(
+      s,
+    )
+  ) {
+    return rotateBySlug(
+      [
+        PLATES.comparisonScale,
+        PLATES.mailRouter,
+        PLATES.sequenceCadence,
+        PLATES.emailInfra,
+        PLATES.stackSynthesis,
+      ],
+      s,
+    );
+  }
+
+  // 4. Multichannel Sales Engagement & CRM Comparisons
+  if (
+    /-alternatives$/.test(s) ||
+    /^aca-vs-/.test(s) ||
+    /^[a-z0-9-]+-vs-[a-z0-9-]+/.test(s) ||
+    /best-crm|best-multi-channel|best-white-label/.test(s)
+  ) {
+    if (/white-label|agency/.test(s)) {
+      return [
+        PLATES.agencyWorkspaces,
+        PLATES.comparisonScale,
+        PLATES.stackSynthesis,
+        PLATES.benchmarks,
+      ];
+    }
+    if (/linkedin-outreach-agency-vs-diy/.test(s)) {
+      return [
+        PLATES.comparisonScale,
+        PLATES.linkedinNetwork,
+        PLATES.agencyWorkspaces,
+        PLATES.benchmarks,
+      ];
+    }
+    if (/cold-email-vs-linkedin/.test(s)) {
+      return [
+        PLATES.multichannelHub,
+        PLATES.comparisonScale,
+        PLATES.buyingSignals,
+        PLATES.linkedinNetwork,
+      ];
+    }
+    if (/inbound-vs-outbound/.test(s)) {
+      return [
+        PLATES.comparisonScale,
+        PLATES.buyingSignals,
+        PLATES.contentEngine,
+        PLATES.benchmarks,
+      ];
+    }
+    if (/soft-bounce-vs-hard-bounce/.test(s)) {
+      return [
+        PLATES.mailRouter,
+        PLATES.emailInfra,
+        PLATES.enrichmentCompare,
+        PLATES.benchmarks,
+      ];
+    }
+    if (/sdr-vs-bdr|bdr-vs-ai/.test(s)) {
+      return [
+        PLATES.benchmarks,
+        PLATES.comparisonScale,
+        PLATES.aiAgentCore,
+        PLATES.icpTarget,
+      ];
+    }
+    if (/sales-cadence-vs-sequence/.test(s)) {
+      return [
+        PLATES.sequenceCadence,
+        PLATES.multichannelHub,
+        PLATES.comparisonScale,
+        PLATES.buyingSignals,
+      ];
+    }
+    return rotateBySlug(
+      [
+        PLATES.stackSynthesis,
+        PLATES.comparisonScale,
+        PLATES.multichannelHub,
+        PLATES.aiAgentCore,
+        PLATES.benchmarks,
+      ],
+      s,
+    );
+  }
+
+  // 5. Technical Email Infrastructure, Mailboxes, Domains & DNS
+  if (
+    /infrastructure|google-workspace|microsoft-365|m365|dmarc|spf|dkim|cold-email-domains|sender-requirements/.test(
+      s,
+    )
+  ) {
+    return [
+      PLATES.emailInfra,
+      PLATES.mailRouter,
+      PLATES.stackSynthesis,
+      PLATES.sequenceCadence,
+    ];
+  }
+
+  // 6. Email Deliverability, Warmup, Spam Placement, Bounce Rate & Daily Sending Limits
+  if (
+    /deliverability|warm-up|warmup|spam|bounce|sender-reputation|emails-per-day|list-hygiene/.test(
+      s,
+    ) ||
+    cluster === "deliverability" ||
+    cluster === "email deliverability"
+  ) {
+    if (/emails-per-day/.test(s)) {
+      return [
+        PLATES.sequenceCadence,
+        PLATES.benchmarks,
+        PLATES.mailRouter,
+        PLATES.emailInfra,
+      ];
+    }
+    if (/bounce|list-hygiene/.test(s)) {
+      return [
+        PLATES.enrichmentCompare,
+        PLATES.mailRouter,
+        PLATES.emailInfra,
+        PLATES.benchmarks,
+      ];
+    }
+    return rotateBySlug(
+      [
+        PLATES.mailRouter,
+        PLATES.emailInfra,
+        PLATES.sequenceCadence,
+        PLATES.benchmarks,
+      ],
+      s,
+    );
+  }
+
+  // 7. Direct Messaging, Voice Notes, WhatsApp, Telegram & Multi-Channel Templates
+  if (
+    /voice-note|whatsapp|telegram|instagram-dm|b2b-cold-outreach-templates/.test(
+      s,
+    )
+  ) {
+    return [
+      PLATES.multichannelHub,
+      PLATES.buyingSignals,
+      PLATES.emailTemplate,
+      PLATES.meetingBooking,
+    ];
+  }
+
+  // 8. LinkedIn Newsletters, Post Generators & Personal Brand
+  if (
+    /linkedin-newsletter|linkedin-post-generator|personal-brand-linkedin/.test(s)
+  ) {
+    return [
+      PLATES.contentEngine,
+      PLATES.buyingSignals,
+      PLATES.linkedinNetwork,
+      PLATES.multichannelHub,
+    ];
+  }
+
+  // 9. LinkedIn Outreach, Connection Requests & Agency LinkedIn Automation
+  if (/linkedin/.test(s) || cat === "linkedin") {
+    if (/agencies/.test(s)) {
+      return [
+        PLATES.linkedinNetwork,
+        PLATES.agencyWorkspaces,
+        PLATES.multichannelHub,
+        PLATES.meetingBooking,
+      ];
+    }
+    if (/templates|connection-request/.test(s)) {
+      return rotateBySlug(
+        [
+          PLATES.multichannelHub,
+          PLATES.linkedinNetwork,
+          PLATES.emailTemplate,
+          PLATES.buyingSignals,
+        ],
+        s,
+      );
+    }
+    return rotateBySlug(
+      [
+        PLATES.linkedinNetwork,
+        PLATES.multichannelHub,
+        PLATES.meetingBooking,
+        PLATES.icpTarget,
+      ],
+      s,
+    );
+  }
+
+  // 10. Cold Email Follow-Ups & Multi-Step Sequence Cadences
+  if (/follow-up|sales-sequence|cadence/.test(s)) {
+    return [
+      PLATES.sequenceCadence,
+      PLATES.buyingSignals,
+      PLATES.meetingBooking,
+      PLATES.multichannelHub,
+    ];
+  }
+
+  // 11. Cold Email Templates, Opening Lines, Personalization & A/B Testing
+  if (
+    /tim-ferriss|opening-lines|email-personalization|ab-testing|b2b-email-marketing/.test(
+      s,
+    )
+  ) {
+    if (/ab-testing/.test(s)) {
+      return [
+        PLATES.benchmarks,
+        PLATES.comparisonScale,
+        PLATES.emailTemplate,
+        PLATES.buyingSignals,
+      ];
+    }
+    if (/email-personalization/.test(s)) {
+      return [
+        PLATES.aiAgentCore,
+        PLATES.emailTemplate,
+        PLATES.icpTarget,
+        PLATES.buyingSignals,
+      ];
+    }
+    return [
+      PLATES.emailTemplate,
+      PLATES.buyingSignals,
+      PLATES.meetingBooking,
+      PLATES.multichannelHub,
+    ];
+  }
+
+  // 12. Vertical Cold Email Playbooks ("Cold Email for Ecommerce / Manufacturers / Law Firms / Real Estate / etc.")
+  if (/^cold-email-for-/.test(s)) {
+    if (
+      /staffing|financial-advisors|insurance|law-firms|healthcare|accountants/.test(
+        s,
+      ) &&
+      /calls|meetings|reviews/.test(t)
+    ) {
+      return rotateBySlug(
+        [
+          PLATES.meetingBooking,
+          PLATES.emailTemplate,
+          PLATES.icpTarget,
+          PLATES.buyingSignals,
+        ],
+        s,
+      );
+    }
+    return rotateBySlug(
+      [
+        PLATES.meetingBooking,
+        PLATES.emailTemplate,
+        PLATES.buyingSignals,
+        PLATES.icpTarget,
+        PLATES.multichannelHub,
+      ],
+      s,
+    );
+  }
+
+  // 13. ICP, Finding Decision-Makers, Finding Email Addresses & List Building
+  if (/ideal-customer-profile|\bicp\b|find-decision-makers/.test(s)) {
+    return [
+      PLATES.icpTarget,
+      PLATES.enrichmentCompare,
+      PLATES.buyingSignals,
+      PLATES.meetingBooking,
+    ];
+  }
 
   if (
-    /^best-/.test(slug) ||
-    /\branked\b/.test(title) ||
-    /\(.*compared\)/.test(title) ||
-    /\d+\s+tools\s+compared/i.test(title) ||
-    /\d+\s+(?:methods|strategies|tools|platforms|niches)\b/i.test(title)
+    /find-business-email|email-list-building|build-b2b-cold-email-list|sales-prospecting/.test(
+      s,
+    )
   ) {
-    return "ranked";
+    return rotateBySlug(
+      [
+        PLATES.enrichmentWaterfall,
+        PLATES.icpTarget,
+        PLATES.buyingSignals,
+        PLATES.enrichmentCompare,
+        PLATES.aiAgentCore,
+      ],
+      s,
+    );
   }
 
-  if (/deliverability|list-hygiene|inbox|sender-reputation|spf-dkim|email-bounce|warm-up/.test(slug) || /Deliverability/i.test(cluster)) return "inbox";
-  if (/n8n|outbound-automation|sequence-examples|workflow/.test(slug)) return "workflow";
-  if (/appointment|booking|meeting/.test(slug)) return "booking";
-  if (/multi-channel/.test(slug)) return "channels";
-
-  if (cat === "Comparison") {
-    if (/content|blueprint|studio/.test(slug)) return "studio";
-    if (/linkedin|cold-email|outreach|sequence/.test(slug)) return "sequence";
-    return "stackswap";
+  // 14. AI SDRs, Autonomous Sales Agents & Sales Automation
+  if (
+    /ai-sdr|outbound-ai-sales-agent|ai-for-outbound|ai-sales-automation|free-sales-automation/.test(
+      s,
+    ) ||
+    cluster === "ai sales agents"
+  ) {
+    if (/when-to-hire-an-sdr/.test(s)) {
+      return [
+        PLATES.benchmarks,
+        PLATES.comparisonScale,
+        PLATES.aiAgentCore,
+        PLATES.agencyWorkspaces,
+      ];
+    }
+    return rotateBySlug(
+      [
+        PLATES.aiAgentCore,
+        PLATES.stackSynthesis,
+        PLATES.buyingSignals,
+        PLATES.multichannelHub,
+        PLATES.comparisonScale,
+      ],
+      s,
+    );
   }
-  if (cat === "AI Content" || cluster === "AI Content") return "studio";
-  if (cat === "Sales" || cluster === "AI Sales Agents") return "chart";
-  if (cat === "Tools") return "stackswap";
-  if (cat === "Outreach" || /Cold Email|Outbound/i.test(cluster)) return "sequence";
-  if (cat === "AI Agency" || cat === "AI Business") return "agency";
-  if (cat === "Lead Generation" || cat === "Client Acquisition") return "pipeline";
-  return "pipeline";
-}
 
-// ---------------------------------------------------------------------------
-// Per-slug labels — only structural / categorical, never numeric claims.
-// ---------------------------------------------------------------------------
+  // 15. AI Content Strategy & Content Production
+  if (/content|seo|youtube|carousel/.test(s) || cluster === "ai content") {
+    return [
+      PLATES.contentEngine,
+      PLATES.stackSynthesis,
+      PLATES.buyingSignals,
+      PLATES.aiAgentCore,
+    ];
+  }
 
-function agencyData(post: BlogPost) {
-  const s = post.slug;
-  if (/pricing/.test(s)) return {
-    name: "Retainer tiers",
-    chip: "Tiered",
-    metricLabel: "Pricing structure",
-    metricValue: "Pilot · Retainer · Annual",
-    rows: [
-      { logo: "S", name: "Starter · pilot", tag: "Tier 1", color: "c" },
-      { logo: "G", name: "Growth · monthly", tag: "Tier 2", color: "b" },
-      { logo: "P", name: "Partner · annual", tag: "Tier 3", color: "a" },
-    ],
-  };
-  if (/how-to-start|how-to-create/.test(s)) return {
-    name: "Day 30 · agency",
-    chip: "First clients",
-    metricLabel: "First month",
-    metricValue: "1–3 clients",
-    rows: [
-      { logo: "P", name: "Plenum Labs", tag: "Pilot", color: "b" },
-      { logo: "M", name: "Modulr", tag: "Discovery", color: "c" },
-      { logo: "K", name: "Kinship", tag: "Outreach", color: "a" },
-    ],
-  };
-  if (/marketing-agency|automation-agency|business-model/.test(s)) return {
-    name: "Service mix",
-    chip: "Recurring",
-    metricLabel: "Agency book",
-    metricValue: "Retainer · usage · setup",
-    rows: [
-      { logo: "F", name: "Fairmont Bain", tag: "Retainer", color: "a" },
-      { logo: "P", name: "Plenum Labs", tag: "Retainer", color: "b" },
-      { logo: "N", name: "Northwind", tag: "Pilot", color: "c" },
-    ],
-  };
-  if (/sales-agent-roi|payback/.test(s)) return {
-    name: "Payback · cohort",
-    chip: "ROI",
-    metricLabel: "Replaces",
-    metricValue: "SDR · Tools · Time",
-    rows: [
-      { logo: "S", name: "SDR salary", tag: "Was", color: "c" },
-      { logo: "T", name: "Outbound tools", tag: "Was", color: "b" },
-      { logo: "a", name: "ACA · all-in", tag: "Now", color: "a" },
-    ],
-  };
-  if (/make-money|chatgpt|10-real/.test(s)) return {
-    name: "Method mix",
-    chip: "10 plays",
-    metricLabel: "Highest-ROI play",
-    metricValue: "AI agency",
-    rows: [
-      { logo: "1", name: "AI agency", tag: "Active", color: "a" },
-      { logo: "2", name: "AI services", tag: "Active", color: "b" },
-      { logo: "3", name: "Content + SEO", tag: "Active", color: "c" },
-    ],
-  };
-  if (/ai-sdr/.test(s)) return {
-    name: "Headcount · before / after",
-    chip: "Replaces SDR",
-    metricLabel: "Role",
-    metricValue: "SDR → AI agent",
-    rows: [
-      { logo: "S", name: "SDR base salary", tag: "Was", color: "c" },
-      { logo: "T", name: "Outbound stack", tag: "Was", color: "b" },
-      { logo: "a", name: "ACA replaces", tag: "Now", color: "a" },
-    ],
-  };
-  if (/b2b-lead-generation/.test(s)) return {
-    name: "Strategies",
-    chip: "7 plays",
-    metricLabel: "Top play",
-    metricValue: "Signal-driven outbound",
-    rows: [
-      { logo: "I", name: "ICP scoring", tag: "Active", color: "a" },
-      { logo: "S", name: "Signal triggers", tag: "Active", color: "b" },
-      { logo: "M", name: "Multi-channel", tag: "Active", color: "c" },
-    ],
-  };
-  if (/bdr-vs-ai-sales-agent/.test(s)) return {
-    name: "Role · cost / output",
-    chip: "Side-by-side",
-    metricLabel: "Comparison",
-    metricValue: "BDR vs. AI agent",
-    rows: [
-      { logo: "B", name: "BDR · monthly cost", tag: "Was", color: "c" },
-      { logo: "A", name: "AI agent · all-in", tag: "Now", color: "a" },
-      { logo: "Δ", name: "Delta · output", tag: "Higher", color: "b" },
-    ],
-  };
-  return {
-    name: "Service mix",
-    chip: "Recurring",
-    metricLabel: "Agency book",
-    metricValue: "Retainer · pilot · setup",
-    rows: [
-      { logo: "F", name: "Fairmont Bain", tag: "Retainer", color: "a" },
-      { logo: "P", name: "Plenum Labs", tag: "Retainer", color: "b" },
-      { logo: "N", name: "Northwind", tag: "Pilot", color: "c" },
-    ],
-  };
-}
+  // 16. Agency Services, Niches, Client Reporting, Onboarding & Pricing
+  if (
+    /lead-generation-services-near-me|agency|smma-niches|client-reporting|client-onboarding|outsourced-sdr/.test(
+      s,
+    ) ||
+    cat === "ai agency" ||
+    cluster === "agency building" ||
+    cluster === "agency growth"
+  ) {
+    if (/reporting|roi|ranked|pricing/.test(s)) {
+      return rotateBySlug(
+        [
+          PLATES.benchmarks,
+          PLATES.agencyWorkspaces,
+          PLATES.comparisonScale,
+          PLATES.icpTarget,
+        ],
+        s,
+      );
+    }
+    if (/first-10-agency-clients/.test(s)) {
+      return [
+        PLATES.meetingBooking,
+        PLATES.agencyWorkspaces,
+        PLATES.buyingSignals,
+        PLATES.multichannelHub,
+      ];
+    }
+    return rotateBySlug(
+      [
+        PLATES.agencyWorkspaces,
+        PLATES.comparisonScale,
+        PLATES.stackSynthesis,
+        PLATES.meetingBooking,
+        PLATES.benchmarks,
+      ],
+      s,
+    );
+  }
 
-function pipelineData(post: BlogPost) {
-  const s = post.slug;
-  if (/get-ai-agency-clients|client/.test(s)) return {
-    name: "First clients",
-    chip: "Discovery",
-    rows: [
-      { logo: "F", name: "Fairmont Bain", stage: "booked", trigger: "Replied to LinkedIn DM" },
-      { logo: "M", name: "Modulr", stage: "replied", trigger: "Asked about pricing" },
-      { logo: "K", name: "Kinship", stage: "sent", trigger: "Discovery call set" },
-    ],
-  };
-  if (/ai-lead-generation|lead-generation/.test(s)) return {
-    name: "Enrichment · live",
-    chip: "Signals",
-    rows: [
-      { logo: "F", name: "Fairmont", stage: "booked", trigger: "Hired VP RevOps" },
-      { logo: "P", name: "Plenum", stage: "replied", trigger: "Series B closed" },
-      { logo: "N", name: "Northwind", stage: "sent", trigger: "Posted SDR role" },
-    ],
-  };
-  return {
-    name: "Pipeline",
-    chip: "Live",
-    rows: [
-      { logo: "F", name: "Fairmont", stage: "booked", trigger: "Hired VP RevOps" },
-      { logo: "P", name: "Plenum", stage: "replied", trigger: "Series B closed" },
-      { logo: "N", name: "Northwind", stage: "sent", trigger: "Posted SDR role" },
-    ],
-  };
-}
+  // 17. Economics, Pricing, SDR Roles & Scaling Outbound
+  if (
+    /cost|pricing|what-is-an-sdr|scale-outbound|open-rate|reply-rate|roi/.test(s)
+  ) {
+    return [
+      PLATES.benchmarks,
+      PLATES.comparisonScale,
+      PLATES.aiAgentCore,
+      PLATES.buyingSignals,
+    ];
+  }
 
-function sequenceData(post: BlogPost) {
-  const s = post.slug;
-  if (/linkedin/.test(s)) return {
-    name: "LinkedIn · 4 touch",
-    chip: "Active",
-    steps: [
-      { day: "D0", ch: "in", glyph: "in", label: "Connect" },
-      { day: "D1", ch: "in", glyph: "in", label: "DM 1" },
-      { day: "D4", ch: "in", glyph: "in", label: "Voice" },
-      { day: "D7", ch: "im", glyph: "im", label: "InMail" },
+  // 18. Lead Generation, Organic Pipeline, Demand Gen & Outbound Strategy
+  return rotateBySlug(
+    [
+      PLATES.buyingSignals,
+      PLATES.multichannelHub,
+      PLATES.icpTarget,
+      PLATES.stackSynthesis,
+      PLATES.meetingBooking,
     ],
-    replyAt: 1,
-  };
-  if (/cold-email-ai|cold-email-deliverability|cold-email/.test(s)) return {
-    name: "Cold email · 4 touch",
-    chip: "Active",
-    steps: [
-      { day: "D0", ch: "at", glyph: "@", label: "Email 1" },
-      { day: "D3", ch: "at", glyph: "@", label: "Bump" },
-      { day: "D7", ch: "at", glyph: "@", label: "Value" },
-      { day: "D10", ch: "at", glyph: "@", label: "Break-up" },
-    ],
-    replyAt: 1,
-  };
-  if (/outbound-sales-automation/.test(s)) return {
-    name: "Sequence · 7 days",
-    chip: "Active",
-    steps: [
-      { day: "D0", ch: "in", glyph: "in", label: "LinkedIn" },
-      { day: "D2", ch: "at", glyph: "@", label: "Email" },
-      { day: "D4", ch: "im", glyph: "im", label: "InMail" },
-      { day: "D7", ch: "wa", glyph: "wa", label: "WhatsApp" },
-    ],
-    replyAt: 1,
-  };
-  return {
-    name: "Sequence · 7 days",
-    chip: "Active",
-    steps: [
-      { day: "D0", ch: "in", glyph: "in", label: "LinkedIn" },
-      { day: "D2", ch: "at", glyph: "@", label: "Email" },
-      { day: "D4", ch: "im", glyph: "im", label: "InMail" },
-      { day: "D7", ch: "wa", glyph: "wa", label: "WhatsApp" },
-    ],
-    replyAt: 1,
-  };
-}
-
-function chartData(post: BlogPost) {
-  const s = post.slug;
-  if (/sell-ai-services|selling-ai-services/.test(s)) return {
-    name: "Close rate · by offer",
-    chip: "FIG.",
-    bars: [18, 22, 28, 34, 41, 52, 64, 78],
-    foot: { l: <><b>Productized</b> beats <b>custom</b></>, r: "Trend ↑" },
-  };
-  if (/sales-agent-roi/.test(s)) return {
-    name: "Payback · by cohort",
-    chip: "FIG.",
-    bars: [90, 70, 52, 38, 24, 12, 4, 0],
-    foot: { l: <>Break-even <b>improves</b></>, r: "Trend ↓" },
-  };
-  if (/ai-sdr/.test(s)) return {
-    name: "SDR vs. AI · output",
-    chip: "FIG.",
-    bars: [12, 18, 22, 28, 34, 48, 72, 96],
-    foot: { l: <><b>AI agent</b> beats <b>SDR</b></>, r: "Trend ↑" },
-  };
-  return {
-    name: "Reply rate · by signal age",
-    chip: "FIG.",
-    bars: [22, 30, 28, 42, 38, 50, 78, 92],
-    foot: { l: <><b>0–24h</b> beats <b>30d+</b></>, r: "Trend ↑" },
-  };
-}
-
-function rankedData(post: BlogPost) {
-  const s = post.slug;
-  const t = post.title.toLowerCase();
-  if (/cold-email/.test(s)) return {
-    name: "Cold email · top 5",
-    chip: "Ranked",
-    rows: [
-      { rank: 1, name: "aca.", color: "a", isAca: true, weight: 100 },
-      { rank: 2, name: "Smartlead", color: "b", isAca: false, weight: 80 },
-      { rank: 3, name: "Instantly", color: "c", isAca: false, weight: 70 },
-      { rank: 4, name: "Lemlist", color: "d", isAca: false, weight: 62 },
-    ],
-  };
-  if (/linkedin/.test(s)) return {
-    name: "LinkedIn · top 5",
-    chip: "Ranked",
-    rows: [
-      { rank: 1, name: "aca.", color: "a", isAca: true, weight: 100 },
-      { rank: 2, name: "HeyReach", color: "b", isAca: false, weight: 82 },
-      { rank: 3, name: "Expandi", color: "c", isAca: false, weight: 70 },
-      { rank: 4, name: "Taplio", color: "d", isAca: false, weight: 60 },
-    ],
-  };
-  if (/multi-channel/.test(s)) return {
-    name: "Multi-channel · top 5",
-    chip: "Ranked",
-    rows: [
-      { rank: 1, name: "aca.", color: "a", isAca: true, weight: 100 },
-      { rank: 2, name: "Outreach", color: "b", isAca: false, weight: 75 },
-      { rank: 3, name: "Salesloft", color: "c", isAca: false, weight: 68 },
-      { rank: 4, name: "Apollo", color: "d", isAca: false, weight: 58 },
-    ],
-  };
-  if (/white-label/.test(s)) return {
-    name: "White-label · top 5",
-    chip: "Ranked",
-    rows: [
-      { rank: 1, name: "aca.", color: "a", isAca: true, weight: 100 },
-      { rank: 2, name: "GoHighLevel", color: "b", isAca: false, weight: 78 },
-      { rank: 3, name: "Vendasta", color: "c", isAca: false, weight: 66 },
-      { rank: 4, name: "AgencyHandy", color: "d", isAca: false, weight: 55 },
-    ],
-  };
-  if (/content/.test(s)) return {
-    name: "AI content · top 5",
-    chip: "Ranked",
-    rows: [
-      { rank: 1, name: "aca. Studio", color: "a", isAca: true, weight: 100 },
-      { rank: 2, name: "Jasper", color: "b", isAca: false, weight: 78 },
-      { rank: 3, name: "Copy.ai", color: "c", isAca: false, weight: 70 },
-      { rank: 4, name: "Writer", color: "d", isAca: false, weight: 60 },
-    ],
-  };
-  if (/lead-generation-software/.test(s)) return {
-    name: "Lead gen · top 5",
-    chip: "Ranked",
-    rows: [
-      { rank: 1, name: "aca.", color: "a", isAca: true, weight: 100 },
-      { rank: 2, name: "Apollo", color: "b", isAca: false, weight: 80 },
-      { rank: 3, name: "Clay", color: "c", isAca: false, weight: 72 },
-      { rank: 4, name: "ZoomInfo", color: "d", isAca: false, weight: 62 },
-    ],
-  };
-  if (/agency-niches/.test(s)) return {
-    name: "Niches · by margin",
-    chip: "Ranked",
-    rows: [
-      { rank: 1, name: "B2B SaaS", color: "a", isAca: false, weight: 100 },
-      { rank: 2, name: "PE-backed", color: "b", isAca: false, weight: 88 },
-      { rank: 3, name: "Pro services", color: "c", isAca: false, weight: 76 },
-      { rank: 4, name: "Local svc", color: "d", isAca: false, weight: 60 },
-    ],
-  };
-  if (/agency-tools/.test(s)) return {
-    name: "Agency tools · top",
-    chip: "Ranked",
-    rows: [
-      { rank: 1, name: "aca. (all-in-one)", color: "a", isAca: true, weight: 100 },
-      { rank: 2, name: "GHL + Apollo", color: "b", isAca: false, weight: 76 },
-      { rank: 3, name: "Clay + Smartlead", color: "c", isAca: false, weight: 70 },
-      { rank: 4, name: "Outreach", color: "d", isAca: false, weight: 60 },
-    ],
-  };
-  if (/methods|10-real|make-money/.test(t) || /make-money/.test(s)) return {
-    name: "Methods · ranked",
-    chip: "10 plays",
-    rows: [
-      { rank: 1, name: "AI agency", color: "a", isAca: false, weight: 100 },
-      { rank: 2, name: "AI services", color: "b", isAca: false, weight: 78 },
-      { rank: 3, name: "Productized", color: "c", isAca: false, weight: 66 },
-      { rank: 4, name: "Affiliate", color: "d", isAca: false, weight: 50 },
-    ],
-  };
-  if (/sequence-examples/.test(s)) return {
-    name: "Sequences · ranked",
-    chip: "20 plays",
-    rows: [
-      { rank: 1, name: "Trigger-based", color: "a", isAca: false, weight: 100 },
-      { rank: 2, name: "Multi-thread", color: "b", isAca: false, weight: 88 },
-      { rank: 3, name: "Break-up", color: "c", isAca: false, weight: 76 },
-      { rank: 4, name: "Value-first", color: "d", isAca: false, weight: 64 },
-    ],
-  };
-  return {
-    name: "Top 5 · ranked",
-    chip: "Ranked",
-    rows: [
-      { rank: 1, name: "aca.", color: "a", isAca: true, weight: 100 },
-      { rank: 2, name: "Tool A", color: "b", isAca: false, weight: 76 },
-      { rank: 3, name: "Tool B", color: "c", isAca: false, weight: 66 },
-      { rank: 4, name: "Tool C", color: "d", isAca: false, weight: 56 },
-    ],
-  };
-}
-
-function studioData(post: BlogPost) {
-  const s = post.slug;
-  if (/multi-format/.test(s)) return {
-    name: "One brief · 4 outputs",
-    chip: "AI",
-    tiles: [
-      { k: "post", label: "Post", bg: "linear-gradient(135deg,#FFE7D5,#D4361A)" },
-      { k: "img", label: "Image", bg: "linear-gradient(135deg,#DCE0FF,#4756D8)" },
-      { k: "vid", label: "Video", bg: "linear-gradient(135deg,#C8E6D6,#1F8A5B)" },
-    ],
-  };
-  return {
-    name: "Studio · on-brand",
-    chip: "AI",
-    tiles: [
-      { k: "post", label: "Post", bg: "linear-gradient(135deg,#FFE7D5,#D4361A)" },
-      { k: "img", label: "Image", bg: "linear-gradient(135deg,#DCE0FF,#4756D8)" },
-      { k: "vid", label: "Video", bg: "linear-gradient(135deg,#C8E6D6,#1F8A5B)" },
-    ],
-  };
-}
-
-// ---------------------------------------------------------------------------
-// Variant components — no fabricated stats. Visual hierarchy via bars + chips.
-// ---------------------------------------------------------------------------
-
-function CompareArt({ post }: { post: BlogPost }) {
-  const c = parseCompetitor(post.slug) ?? { name: "Outreach", category: "Email cadence", key: "x" };
-  return (
-    <div className="bcardart bcardart--compare">
-      <div className="bcardart__bar">
-        <div className="bcardart__brand">aca<span className="bcardart__dot">.</span></div>
-        <div className="bcardart__bar__name">Migration · 2026</div>
-        <span className="bcardart__chip bcardart__chip--live">Live</span>
-      </div>
-      <table className="bcardart__table">
-        <thead>
-          <tr><th>Tool</th><th>Category</th><th>Status</th></tr>
-        </thead>
-        <tbody>
-          <tr>
-            <td><span className="bcardart__co"><span className="bcardart__logo bcardart__logo--b">{c.name.charAt(0)}</span><span>{c.name}</span></span></td>
-            <td className="bcardart__cat">{c.category}</td>
-            <td><span className="bcardart__pill bcardart__pill--mark">Replaced</span></td>
-          </tr>
-          <tr>
-            <td><span className="bcardart__co"><span className="bcardart__logo bcardart__logo--c">A</span><span>Apollo</span></span></td>
-            <td className="bcardart__cat">Sales prospecting</td>
-            <td><span className="bcardart__pill bcardart__pill--mark">Replaced</span></td>
-          </tr>
-          <tr className="bcardart__row--aca">
-            <td><span className="bcardart__co"><span className="bcardart__logo bcardart__logo--a">a</span><span>aca.</span></span></td>
-            <td className="bcardart__cat">Multi-channel</td>
-            <td><span className="bcardart__pill bcardart__pill--live">Active</span></td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
+    s,
   );
 }
 
-function SequenceArt({ post }: { post: BlogPost }) {
-  const d = sequenceData(post);
-  return (
-    <div className="bcardart bcardart--sequence">
-      <div className="bcardart__bar">
-        <div className="bcardart__brand">aca<span className="bcardart__dot">.</span></div>
-        <div className="bcardart__bar__name">{d.name}</div>
-        <span className="bcardart__chip bcardart__chip--live">{d.chip}</span>
-      </div>
-      <div className="bcardart__seq">
-        {d.steps.map((s, i) => (
-          <div key={i} className={`bcardart__step ${i === d.replyAt ? "is-replied" : ""}`}>
-            <div className="bcardart__step__day">{s.day}</div>
-            <div className={`bcardart__step__icon bcardart__step__icon--${s.ch}`}>{s.glyph}</div>
-            <div className="bcardart__step__label">{s.label}</div>
-            {i === d.replyAt && <span className="bcardart__step__chip">Reply</span>}
-          </div>
-        ))}
-      </div>
-    </div>
-  );
+/**
+ * Assigns a contextual cover plate to every post in a grid while enforcing BOTH:
+ * 1. No identical plate repeated anywhere within a 6-card sliding window (covers
+ *    entire 3-column and 2-column rows + adjacent rows above/below).
+ * 2. No visually similar color/silhouette `family` placed immediately side-by-side
+ *    (`i - 1`), 2-back (`i - 2`), or directly above (`i - 3`).
+ */
+export function assignContextualCovers(
+  posts: BlogPost[],
+  columns = 3,
+): Map<string, CoverPlate> {
+  const assigned: CoverPlate[] = [];
+  const bySlug = new Map<string, CoverPlate>();
+
+  for (let i = 0; i < posts.length; i += 1) {
+    const post = posts[i];
+    const primary = resolveCoverCandidates(post);
+    // Append remaining plates rotated by slug only as an emergency tiebreaker for ultra-narrow single-topic filters
+    const fullOrder = [
+      ...primary,
+      ...rotateBySlug(
+        ALL_PLATES.filter((p) => !primary.some((c) => c.id === p.id)),
+        post.slug,
+      ),
+    ];
+
+    const recentIds6 = new Set<string>();
+    for (let back = 1; back <= 6; back += 1) {
+      if (i - back >= 0) recentIds6.add(assigned[i - back].id);
+    }
+
+    const adjacentFamilies = new Set<VisualFamily>();
+    if (i >= 1) adjacentFamilies.add(assigned[i - 1].family);
+    if (i >= 2) adjacentFamilies.add(assigned[i - 2].family);
+    if (i >= columns) adjacentFamilies.add(assigned[i - columns].family);
+
+    // Tier 1: Contextual candidate with unique ID across 6 cards AND distinct visual family from neighbors
+    let chosen = primary.find(
+      (c) => !recentIds6.has(c.id) && !adjacentFamilies.has(c.family),
+    );
+
+    // Tier 2: Full pool with unique ID across 6 cards AND distinct visual family from immediate left + vertical neighbor
+    if (!chosen) {
+      const immediateFamilies = new Set<VisualFamily>();
+      if (i >= 1) immediateFamilies.add(assigned[i - 1].family);
+      if (i >= columns) immediateFamilies.add(assigned[i - columns].family);
+      chosen =
+        primary.find(
+          (c) => !recentIds6.has(c.id) && !immediateFamilies.has(c.family),
+        ) ??
+        fullOrder.find(
+          (c) => !recentIds6.has(c.id) && !adjacentFamilies.has(c.family),
+        ) ??
+        fullOrder.find(
+          (c) => !recentIds6.has(c.id) && !immediateFamilies.has(c.family),
+        ) ??
+        fullOrder.find((c) => !recentIds6.has(c.id)) ??
+        primary[0];
+    }
+
+    assigned.push(chosen);
+    bySlug.set(post.slug, chosen);
+  }
+
+  return bySlug;
 }
 
-function StudioArt({ post }: { post: BlogPost }) {
-  const d = studioData(post);
+export function BlogCardArt({
+  post,
+  plate: explicitPlate,
+  eager = false,
+}: {
+  post: BlogPost;
+  plate?: CoverPlate;
+  eager?: boolean;
+}) {
+  const plate = explicitPlate ?? resolveCoverCandidates(post)[0];
+
   return (
-    <div className="bcardart bcardart--studio">
-      <div className="bcardart__bar">
-        <div className="bcardart__brand">aca<span className="bcardart__dot">.</span></div>
-        <div className="bcardart__bar__name">{d.name}</div>
-        <span className="bcardart__chip bcardart__chip--ai">{d.chip}</span>
-      </div>
-      <div className="bcardart__tiles">
-        {d.tiles.map((t) => (
-          <div key={t.k} className="bcardart__tile">
-            <div className="bcardart__tile__art" style={{ background: t.bg }} />
-            <div className="bcardart__tile__row">
-              <span className="bcardart__tile__name">{t.label}</span>
-              <span className="bcardart__tile__chip">Generated</span>
-            </div>
-          </div>
-        ))}
-      </div>
+    <div className="bcard-plate" style={{ backgroundColor: plate.bg }}>
+      <img
+        src={plate.src}
+        alt={plate.alt}
+        loading={eager ? "eager" : "lazy"}
+        decoding="async"
+        className="bcard-plate__img"
+      />
     </div>
   );
-}
-
-function PipelineArt({ post }: { post: BlogPost }) {
-  const d = pipelineData(post);
-  const stageLabel: Record<string, string> = { booked: "Booked", replied: "Replied", sent: "Sent" };
-  return (
-    <div className="bcardart bcardart--pipeline">
-      <div className="bcardart__bar">
-        <div className="bcardart__brand">aca<span className="bcardart__dot">.</span></div>
-        <div className="bcardart__bar__name">{d.name}</div>
-        <span className="bcardart__chip bcardart__chip--live">{d.chip}</span>
-      </div>
-      <table className="bcardart__table">
-        <thead>
-          <tr><th>Account</th><th>Stage</th><th>Trigger</th></tr>
-        </thead>
-        <tbody>
-          {d.rows.map((r, i) => (
-            <tr key={r.name}>
-              <td><span className="bcardart__co"><span className={`bcardart__logo bcardart__logo--${"abc"[i]}`}>{r.logo}</span><span>{r.name}</span></span></td>
-              <td><span className={`bcardart__stage bcardart__stage--${r.stage}`}>{stageLabel[r.stage]}</span></td>
-              <td className="bcardart__trigger">{r.trigger}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-function AgencyArt({ post }: { post: BlogPost }) {
-  const d = agencyData(post);
-  return (
-    <div className="bcardart bcardart--agency">
-      <div className="bcardart__bar">
-        <div className="bcardart__brand">aca<span className="bcardart__dot">.</span></div>
-        <div className="bcardart__bar__name">{d.name}</div>
-        <span className="bcardart__chip bcardart__chip--live">{d.chip}</span>
-      </div>
-      <div className="bcardart__metric">
-        <span className="bcardart__metric__l">{d.metricLabel}</span>
-        <span className="bcardart__metric__n bcardart__metric__n--text"><em>{d.metricValue}</em></span>
-      </div>
-      <div className="bcardart__rows">
-        {d.rows.map((c) => (
-          <div key={c.name} className="bcardart__row">
-            <span className="bcardart__co"><span className={`bcardart__logo bcardart__logo--${c.color}`}>{c.logo}</span><span>{c.name}</span></span>
-            <span className="bcardart__pill bcardart__pill--soft">{c.tag}</span>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function ChartArt({ post }: { post: BlogPost }) {
-  const d = chartData(post);
-  return (
-    <div className="bcardart bcardart--chart">
-      <div className="bcardart__bar">
-        <div className="bcardart__brand">aca<span className="bcardart__dot">.</span></div>
-        <div className="bcardart__bar__name">{d.name}</div>
-        <span className="bcardart__chip bcardart__chip--ai">{d.chip}</span>
-      </div>
-      <div className="bcardart__chart">
-        {d.bars.map((h, i) => (
-          <i key={i} style={{ height: `${h}%`, background: i >= d.bars.length - 2 ? "var(--mark, #D4361A)" : "var(--ink, #15140F)" }} />
-        ))}
-      </div>
-      <div className="bcardart__foot">
-        <span>{d.foot.l}</span>
-        <span>{d.foot.r}</span>
-      </div>
-    </div>
-  );
-}
-
-function StackSwapArt() {
-  return (
-    <div className="bcardart bcardart--stack">
-      <div className="bcardart__bar">
-        <div className="bcardart__brand">aca<span className="bcardart__dot">.</span></div>
-        <div className="bcardart__bar__name">Stack · before / after</div>
-        <span className="bcardart__chip bcardart__chip--live">Consolidated</span>
-      </div>
-      <div className="bcardart__stack">
-        <div className="bcardart__stack__col bcardart__stack__col--was">
-          <span className="bcardart__stack__lab">Was</span>
-          <div className="bcardart__stack__chips">
-            <span className="bcardart__stack__chip">Outreach</span>
-            <span className="bcardart__stack__chip">Apollo</span>
-            <span className="bcardart__stack__chip">Clay</span>
-            <span className="bcardart__stack__chip">Lemlist</span>
-            <span className="bcardart__stack__chip">Phantom</span>
-            <span className="bcardart__stack__chip">Hunter</span>
-          </div>
-          <span className="bcardart__stack__sum">Multi-tool stack</span>
-        </div>
-        <div className="bcardart__stack__arrow">→</div>
-        <div className="bcardart__stack__col bcardart__stack__col--now">
-          <span className="bcardart__stack__lab">Now</span>
-          <div className="bcardart__stack__one">
-            <span className="bcardart__logo bcardart__logo--a" style={{ width: 22, height: 22, fontSize: 12 }}>a</span>
-            <span>aca.</span>
-          </div>
-          <span className="bcardart__stack__sum bcardart__stack__sum--mark">All-in-one</span>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function RankedArt({ post }: { post: BlogPost }) {
-  const d = rankedData(post);
-  return (
-    <div className="bcardart bcardart--ranked">
-      <div className="bcardart__bar">
-        <div className="bcardart__brand">aca<span className="bcardart__dot">.</span></div>
-        <div className="bcardart__bar__name">{d.name}</div>
-        <span className="bcardart__chip bcardart__chip--ai">{d.chip}</span>
-      </div>
-      <ol className="bcardart__rank">
-        {d.rows.map((r) => (
-          <li key={r.rank} className={`bcardart__rank__row ${r.isAca ? "is-aca" : ""}`}>
-            <span className="bcardart__rank__num">{String(r.rank).padStart(2, "0")}</span>
-            <span className={`bcardart__logo bcardart__logo--${r.color}`}>{r.name.charAt(0).toUpperCase()}</span>
-            <span className="bcardart__rank__name">{r.name}</span>
-            <span className="bcardart__rank__bar"><i style={{ width: `${r.weight}%` }} /></span>
-          </li>
-        ))}
-      </ol>
-    </div>
-  );
-}
-
-function InboxArt() {
-  return (
-    <div className="bcardart bcardart--inbox">
-      <div className="bcardart__bar">
-        <div className="bcardart__brand">aca<span className="bcardart__dot">.</span></div>
-        <div className="bcardart__bar__name">Deliverability</div>
-        <span className="bcardart__chip bcardart__chip--live">Healthy</span>
-      </div>
-      <div className="bcardart__deliver">
-        <div className="bcardart__deliver__row bcardart__deliver__row--inbox">
-          <span className="bcardart__deliver__lab">Inbox</span>
-          <span className="bcardart__deliver__bar"><i style={{ width: "98%" }} /></span>
-          <span className="bcardart__deliver__pct">High</span>
-        </div>
-        <div className="bcardart__deliver__row bcardart__deliver__row--spam">
-          <span className="bcardart__deliver__lab">Promo</span>
-          <span className="bcardart__deliver__bar"><i style={{ width: "10%" }} /></span>
-          <span className="bcardart__deliver__pct">Low</span>
-        </div>
-        <div className="bcardart__deliver__row bcardart__deliver__row--bounce">
-          <span className="bcardart__deliver__lab">Bounce</span>
-          <span className="bcardart__deliver__bar"><i style={{ width: "5%" }} /></span>
-          <span className="bcardart__deliver__pct">Low</span>
-        </div>
-      </div>
-      <div className="bcardart__foot">
-        <span><b>SPF · DKIM · DMARC</b></span>
-        <span>Verified</span>
-      </div>
-    </div>
-  );
-}
-
-function WorkflowArt() {
-  return (
-    <div className="bcardart bcardart--workflow">
-      <div className="bcardart__bar">
-        <div className="bcardart__brand">aca<span className="bcardart__dot">.</span></div>
-        <div className="bcardart__bar__name">Workflow</div>
-        <span className="bcardart__chip bcardart__chip--live">Running</span>
-      </div>
-      <div className="bcardart__flow">
-        <div className="bcardart__node bcardart__node--trigger">
-          <span className="bcardart__node__lab">Trigger</span>
-          <span className="bcardart__node__name">Hire signal</span>
-        </div>
-        <span className="bcardart__edge" />
-        <div className="bcardart__node">
-          <span className="bcardart__node__lab">Enrich</span>
-          <span className="bcardart__node__name">Find email</span>
-        </div>
-        <span className="bcardart__edge" />
-        <div className="bcardart__node bcardart__node--out">
-          <span className="bcardart__node__lab">Send</span>
-          <span className="bcardart__node__name">DM + Email</span>
-        </div>
-      </div>
-      <div className="bcardart__foot">
-        <span><b>Trigger → Enrich → Send</b></span>
-        <span>Active</span>
-      </div>
-    </div>
-  );
-}
-
-function BookingArt() {
-  return (
-    <div className="bcardart bcardart--booking">
-      <div className="bcardart__bar">
-        <div className="bcardart__brand">aca<span className="bcardart__dot">.</span></div>
-        <div className="bcardart__bar__name">Booked · this week</div>
-        <span className="bcardart__chip bcardart__chip--live">Active</span>
-      </div>
-      <div className="bcardart__slots">
-        <div className="bcardart__slot is-booked">
-          <span className="bcardart__slot__time">Tue 10:30</span>
-          <span className="bcardart__slot__name">Fairmont Bain · discovery</span>
-          <span className="bcardart__slot__chip">✓</span>
-        </div>
-        <div className="bcardart__slot is-booked">
-          <span className="bcardart__slot__time">Wed 14:00</span>
-          <span className="bcardart__slot__name">Plenum Labs · demo</span>
-          <span className="bcardart__slot__chip">✓</span>
-        </div>
-        <div className="bcardart__slot">
-          <span className="bcardart__slot__time">Thu 09:15</span>
-          <span className="bcardart__slot__name">Northwind · intro</span>
-          <span className="bcardart__slot__chip bcardart__slot__chip--pending">…</span>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function ChannelsArt() {
-  const channels = [
-    { k: "in", label: "LinkedIn", color: "#0A66C2" },
-    { k: "at", label: "Email", color: "var(--ink)" },
-    { k: "wa", label: "WhatsApp", color: "#25D366" },
-    { k: "ig", label: "Instagram", color: "#E4405F" },
-    { k: "tg", label: "Telegram", color: "#229ED9" },
-  ];
-  return (
-    <div className="bcardart bcardart--channels">
-      <div className="bcardart__bar">
-        <div className="bcardart__brand">aca<span className="bcardart__dot">.</span></div>
-        <div className="bcardart__bar__name">Channels · synced</div>
-        <span className="bcardart__chip bcardart__chip--live">All live</span>
-      </div>
-      <div className="bcardart__channels">
-        {channels.map((c) => (
-          <div key={c.k} className="bcardart__chan">
-            <span className="bcardart__chan__icon" style={{ background: c.color }}>{c.k}</span>
-            <span className="bcardart__chan__name">{c.label}</span>
-            <span className="bcardart__chan__status"><span className="bcardart__chan__dot" /> Live</span>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-export function BlogCardArt({ post }: { post: BlogPost }) {
-  const v = pickVariant(post);
-  if (v === "compare") return <CompareArt post={post} />;
-  if (v === "sequence") return <SequenceArt post={post} />;
-  if (v === "studio") return <StudioArt post={post} />;
-  if (v === "agency") return <AgencyArt post={post} />;
-  if (v === "chart") return <ChartArt post={post} />;
-  if (v === "stackswap") return <StackSwapArt />;
-  if (v === "ranked") return <RankedArt post={post} />;
-  if (v === "inbox") return <InboxArt />;
-  if (v === "workflow") return <WorkflowArt />;
-  if (v === "booking") return <BookingArt />;
-  if (v === "channels") return <ChannelsArt />;
-  return <PipelineArt post={post} />;
 }
 
 export default BlogCardArt;

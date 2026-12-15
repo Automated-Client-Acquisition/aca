@@ -119,7 +119,7 @@ export function CreatePromptTemplateDialog({ promptType = 'text' }: CreatePrompt
           {isImagePrompt ? "Save Image Template" : isDirectorPrompt ? "Save Director Template" : "Save Template"}
         </Button>
       </DialogTrigger>
-      <DialogContent className="max-w-3xl max-h-[90vh] overflow-hidden">
+      <DialogContent className="max-h-[90dvh] max-w-3xl overflow-y-auto">
         <DialogHeader>
           <DialogTitle>
             {isImagePrompt ? "Save Image Prompt Template" : isDirectorPrompt ? "Save Director Prompt Template" : "Save Custom Prompt Template"}

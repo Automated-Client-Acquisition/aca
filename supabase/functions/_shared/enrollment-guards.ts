@@ -169,3 +169,60 @@ export async function findSuppressedLeadIds(
 
   return suppressed;
 }
+
+/**
+ * Per-sequence exclusions (Clay's "Configure exclusions"), stored in
+ * email_sequences.settings.exclusions:
+ *   { list_ids?: string[]   -- members of these lists are never enrolled here (e.g. Customers)
+ *     cooldown_days?: number } -- skip leads enrolled in ANY other sequence in the last N days
+ * Both enrollment paths (enroll-leads and the MCP) call this, so the rule can't drift.
+ * Smart lists are resolved through the same membership table as static lists.
+ */
+export async function findLeadsExcludedBySequence(
+  // deno-lint-ignore no-explicit-any
+  supabase: any,
+  organizationId: string,
+  sequenceId: string,
+  leadIds: string[],
+): Promise<{ excluded: Set<string>; byList: number; byCooldown: number }> {
+  const out = { excluded: new Set<string>(), byList: 0, byCooldown: 0 };
+  if (leadIds.length === 0) return out;
+  const { data: seq } = await supabase.from('email_sequences').select('settings')
+    .eq('id', sequenceId).eq('organization_id', organizationId).maybeSingle();
+  const ex = (seq?.settings as { exclusions?: { list_ids?: unknown; cooldown_days?: unknown } } | null)?.exclusions ?? {};
+  const listIds = Array.isArray(ex.list_ids) ? (ex.list_ids as unknown[]).map(String).filter(Boolean).slice(0, 20) : [];
+  const cooldownDays = Math.min(3650, Math.max(0, Math.floor(Number(ex.cooldown_days) || 0)));
+  if (!listIds.length && !cooldownDays) return out;
+
+  if (listIds.length) {
+    const leads = await selectInChunks<{ id: string; source: string | null; source_id: string | null }>(
+      supabase, 'leads', 'id, source, source_id', 'id', leadIds,
+      // deno-lint-ignore no-explicit-any
+      (q: any) => q.eq('organization_id', organizationId),
+    );
+    const contactToLead = new Map<string, string>();
+    for (const l of leads) if (l.source === 'crm_contact' && l.source_id) contactToLead.set(l.source_id, l.id);
+    if (contactToLead.size) {
+      const members = await selectInChunks<{ contact_id: string }>(
+        supabase, 'lead_list_members', 'contact_id', 'contact_id', [...contactToLead.keys()],
+        // deno-lint-ignore no-explicit-any
+        (q: any) => q.in('list_id', listIds),
+      );
+      for (const m of members) {
+        const lid = contactToLead.get(m.contact_id);
+        if (lid && !out.excluded.has(lid)) { out.excluded.add(lid); out.byList++; }
+      }
+    }
+  }
+
+  if (cooldownDays) {
+    const since = new Date(Date.now() - cooldownDays * 86400_000).toISOString();
+    const recent = await selectInChunks<{ lead_id: string }>(
+      supabase, 'email_sequence_enrollments', 'lead_id', 'lead_id', leadIds,
+      // deno-lint-ignore no-explicit-any
+      (q: any) => q.neq('sequence_id', sequenceId).gte('created_at', since),
+    );
+    for (const r of recent) if (!out.excluded.has(r.lead_id)) { out.excluded.add(r.lead_id); out.byCooldown++; }
+  }
+  return out;
+}

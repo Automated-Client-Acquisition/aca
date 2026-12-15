@@ -58,6 +58,7 @@ export type DeliveryErrorCategory =
   | "soft_bounce"
   | "auth_error"
   | "rate_limited"
+  | "suppressed"
   | "unknown";
 
 export interface TraceRow {
@@ -210,13 +211,28 @@ const RECIPIENT_UNKNOWN = [
   /recipient (address )?(not found|rejected|unknown)/i,
   /mailbox (is )?(unavailable|not found|does not exist)/i,
   /address (does not exist|not found)/i,
+  // Microsoft's NDR for a recipient domain with no DNS records.
+  /\b5\.4\.310\b/,
+  /InfoDomainNonexistent/i,
+  // Gmail's wording, which PostShiba passes on without the 5.1.1 code.
+  /account (that )?(you tried to reach )?does not exist/i,
   /resolver\.adr\.recipnotfound/i,
   /invalid recipient/i,
   /no such recipient/i,
   // Gmail 550-5.2.1: the account exists but is disabled/abandoned — permanent.
   /account (that )?(you tried to reach )?is (inactive|disabled)/i,
   /unrouteable address/i,
+  // Exchange Online: the recipient domain still points at Microsoft but its
+  // tenant has no mailbox licences left (lapsed or cancelled M365).
+  /no mail-enabled subscriptions/i,
+  // The recipient domain has no MX/DNS at all.
+  /\bNXDOMAIN\b/,
+  /MX didn't resolve to any hosts/i,
+  /domain not found/i,
+  /unable to verify user/i,
 ];
+
+const RETRY_LATER = /greylist|try again|verification in progress/i;
 
 /**
  * Exchange Online refused to send at all: the user or tenant is restricted for
@@ -317,7 +333,19 @@ export function classifyDeliveryFailure(
     };
   }
 
-  if (matchesAny(diagnostic, RECIPIENT_UNKNOWN)) {
+  // PostShiba refuses an address on the tenant's suppression list.
+  if (/\b550\b.*\bsuppressed\b/i.test(diagnostic)) {
+    return {
+      ...base,
+      category: "suppressed",
+      isReputationBlock: false,
+      isTenantBlock: false,
+    };
+  }
+
+  // "Recipient address rejected: Greylisted ... try again later" names the
+  // recipient but is a retry request, not a dead mailbox.
+  if (matchesAny(diagnostic, RECIPIENT_UNKNOWN) && !RETRY_LATER.test(diagnostic)) {
     return {
       ...base,
       category: "hard_bounce",

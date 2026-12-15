@@ -47,6 +47,9 @@ const OPERATOR_OWNED_PAUSE_REASONS = new Set([
   // Owned by infra-mailbox-capability-probe, which releases it once Microsoft
   // confirms the tenant can send again. Health stats say nothing about consent.
   'tenant_mail_send_missing',
+  // Also owned by infra-mailbox-capability-probe: the M365 user no longer exists
+  // in the tenant. Released by the probe once the user resolves again.
+  'mailbox_user_missing',
   // Microsoft fails ALL outbound mail from the tenant (verified by message trace
   // across every domain on it) while inbound still works. That tenant cannot
   // send again — it gets replaced, not waited out.

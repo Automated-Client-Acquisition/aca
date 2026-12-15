@@ -13,6 +13,10 @@
  *   POST   /v1/scheduler/posts/{id}/retry        failed destinations back in the queue
  *   GET    /v1/scheduler/posts/{id}/stats        reach, likes, comments… (?refresh=true reads the platform now)
  *   POST   /v1/scheduler/plan                    the scheduling agent drafts posts into the best free slots
+ *   GET    /v1/scheduler/slots                   ?autopilot_id&before&limit open slots autopilots ordered, with format, idea, Brand Kit
+ *   POST   /v1/scheduler/slots/{id}/fill         { caption | captions, images | video, first_comment, status } fill an open slot
+ *   GET    /v1/scheduler/formats                 ?kind&search&limit the org's formats (blueprints)
+ *   GET    /v1/scheduler/formats/{id}            one format: prompt, kind, render settings, Brand Kit
  *
  * Vercel rewrites turn the paths into ?resource=…&id=…&action=… (see vercel.json). The logic is
  * _shared/scheduler-api.ts, shared with both MCP servers.
@@ -23,16 +27,19 @@ import {
   connectSchedulerAccount,
   createSchedulerPost,
   deleteSchedulerPost,
+  fillSchedulerSlot,
   getSchedulerPost,
   getSchedulerPostStats,
   listSchedulerAccounts,
   listSchedulerPosts,
+  listSchedulerSlots,
   planSchedulerPosts,
   publishSchedulerPostNow,
   retrySchedulerPost,
   SchedulerError,
   updateSchedulerPost,
 } from '../_shared/scheduler-api.ts';
+import { FormatError, getFormat, listFormats } from '../_shared/formats.ts';
 
 type Ctx = Parameters<Handler>[0];
 
@@ -44,8 +51,9 @@ function route(fn: (ctx: Ctx, orgId: string) => Promise<unknown>, status = 200) 
     try {
       return json({ success: true, data: await fn(ctx, orgId) }, status);
     } catch (error) {
-      if (error instanceof SchedulerError) {
-        return json({ success: false, error: error.message, ...(error.details && typeof error.details === 'object' ? error.details : {}) }, error.status);
+      if (error instanceof SchedulerError || error instanceof FormatError) {
+        const details = error instanceof SchedulerError && error.details && typeof error.details === 'object' ? error.details : {};
+        return json({ success: false, error: error.message, ...details }, error.status);
       }
       throw error;
     }
@@ -62,6 +70,17 @@ Deno.serve(createResource({
     const resource = q(ctx, 'resource') ?? 'posts';
     const id = q(ctx, 'id');
     if (resource === 'accounts') return route((_c, org) => listSchedulerAccounts(ctx.supabase, org))(ctx);
+    if (resource === 'slots') {
+      return route((_c, org) => listSchedulerSlots(ctx.supabase, org, {
+        autopilot_id: q(ctx, 'autopilot_id') ?? undefined,
+        before: q(ctx, 'before') ?? undefined,
+        limit: q(ctx, 'limit') ?? undefined,
+      }))(ctx);
+    }
+    if (resource === 'formats' && id) return route((_c, org) => getFormat(ctx.supabase, org, id))(ctx);
+    if (resource === 'formats') {
+      return route((_c, org) => listFormats(ctx.supabase, org, { kind: q(ctx, 'kind') ?? undefined, search: q(ctx, 'search') ?? undefined, limit: q(ctx, 'limit') ?? undefined }))(ctx);
+    }
     if (resource === 'stats' && id) return route((_c, org) => getSchedulerPostStats(ctx.supabase, org, id, { refresh: q(ctx, 'refresh') === 'true' }))(ctx);
     if (resource === 'posts' && id) return route((_c, org) => getSchedulerPost(ctx.supabase, org, id, { history: q(ctx, 'history') === 'true' }))(ctx);
     if (resource === 'posts') {
@@ -82,6 +101,7 @@ Deno.serve(createResource({
     const action = q(ctx, 'action');
     const userId = (ctx.caller as { user_id?: string | null }).user_id ?? null;
     if (resource === 'accounts' && action === 'connect') return route((_c, org) => connectSchedulerAccount(org, ctx.body.platform))(ctx);
+    if (resource === 'slots' && id && action === 'fill') return route((_c, org) => fillSchedulerSlot(ctx.supabase, org, id, ctx.body))(ctx);
     if (resource === 'plan') return route((_c, org) => planSchedulerPosts(ctx.supabase, org, ctx.body), 201)(ctx);
     if (resource === 'posts' && action === 'approve') return route((_c, org) => approveSchedulerPosts(ctx.supabase, org, ctx.body.ids))(ctx);
     if (resource === 'posts' && id && action === 'publish') return route((_c, org) => publishSchedulerPostNow(ctx.supabase, org, id))(ctx);

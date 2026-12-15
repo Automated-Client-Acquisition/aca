@@ -14,7 +14,7 @@ export default function ListBuildingJobDetailPage() {
         </div>
       }
     >
-      <div className="flex-1 p-8">
+      <div className="flex-1 px-4 py-6 md:p-8">
         <div className="max-w-[1400px] mx-auto">
           {jobId ? (
             <JobDetail jobId={jobId} />

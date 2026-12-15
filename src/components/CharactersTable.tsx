@@ -8,7 +8,7 @@ import { CharacterDetailsDialog } from "./CharacterDetailsDialog";
 import { BulkActionsToolbar } from "./BulkActionsToolbar";
 import { TablePagination } from "./TablePagination";
 import { useTablePagination } from "@/hooks/useTablePagination";
-import { AssetEmptyState } from "./assets/AssetEmptyState";
+import { AssetAddButton, AssetEmptyState, AssetLoadError } from "./assets/AssetEmptyState";
 import type { SortConfig } from "@/lib/tableUtils";
 import { sortData, loadColumnConfig, saveColumnConfig, formatDate } from "@/lib/tableUtils";
 import type { ColumnConfig } from "./ColumnSelector";
@@ -46,7 +46,7 @@ interface CharactersTableProps {
 }
 
 export function CharactersTable({ onAdd }: CharactersTableProps) {
-  const { characters, isLoading, updateCharacter, deleteCharacter, isUpdating, deleteBulkCharacters, isDeletingBulk } = useCharacters();
+  const { characters, isLoading, error, updateCharacter, deleteCharacter, isUpdating, deleteBulkCharacters, isDeletingBulk } = useCharacters();
   const [searchQuery, setSearchQuery] = useState("");
   const [sortConfig, setSortConfig] = useState<SortConfig>({ column: null, direction: null });
   const [visibleColumns, setVisibleColumns] = useState<string[]>(["name", "reference_images", "tags", "description", "visual_style", "gender", "created_at"]);
@@ -202,9 +202,14 @@ export function CharactersTable({ onAdd }: CharactersTableProps) {
 
   if (isLoading) return <div className="space-y-4"><Skeleton className="h-12 w-full" /><Skeleton className="h-[600px] w-full" /></div>;
 
+  if (error && !characters.length) return <AssetLoadError />;
+  if (characters.length === 0 && onAdd) return <AssetEmptyState type="characters" onAdd={onAdd} />;
+
   return (
     <div className="space-y-4">
       <ContentToolbar
+        responsive
+        actions={onAdd && <AssetAddButton type="characters" onAdd={onAdd} />}
         searchValue={searchQuery}
         onSearchChange={setSearchQuery}
         columns={columnConfigs}
@@ -238,7 +243,6 @@ export function CharactersTable({ onAdd }: CharactersTableProps) {
         selectedIds={selectedIds}
         onSelectionChange={setSelectedIds}
         emptyMessage="No characters found. Create your first character to get started."
-        emptyState={onAdd ? <AssetEmptyState type="characters" onAdd={onAdd} /> : undefined}
       />
       <TablePagination
         currentPage={currentPage}

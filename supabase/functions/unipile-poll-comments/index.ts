@@ -1,5 +1,5 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
-import { createClient, SupabaseClient , type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.81.1";
+import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.81.1";
 import {
   decryptApiKey,
   UnipileComment,
@@ -8,18 +8,15 @@ import {
   isInstagramComment,
   normalizeDsnUrl,
 } from '../_shared/unipile-client.ts';
-import {
-  scoreLead,
-  generateInitialAiMessage,
-  buildChatbotSystemPrompt,
-} from '../_shared/icp-scorer.ts';
-import { buildLeadDmMessage, buildLeadMagnetGateUrl } from '../_shared/lead-magnet-link.ts';
-import { isOllamaModel } from '../_shared/llm-client.ts';
-import { DEFAULT_FAST_TEXT_MODEL, chatbotModel } from '../_shared/default-models.ts';
 import { UnipileV2Client } from '../_shared/unipile/v2-client.ts';
 import { isUnipileApiError } from '../_shared/unipile/errors.ts';
 import { v2ApiKeyForAccount } from '../_shared/unipile/v2-accounts.ts';
 import { listPostComments, resolveMessagingId } from '../_shared/unipile/instagram-v2.ts';
+import { commentPagesFor, linkedInV2PollPlan, listLinkedInComments } from '../_shared/unipile/linkedin-comments-v2.ts';
+import { activityKey, getPostCounter, listPlaceCounters, needsCommentRead, placeDue } from '../_shared/unipile/linkedin-comment-counters.ts';
+import { patchAccountMetadata } from '../_shared/linkedin-page-cache.ts';
+import { retryAfterFromMessage } from '../_shared/invoke-error.ts';
+import { isServiceRoleRequest } from '../_shared/org-access.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -42,6 +39,7 @@ interface Campaign {
   comment_reply_templates: string[] | null;
   comment_link_mode: 'gated' | 'direct';
   lead_magnet_url: string | null;
+  landing_page_url?: string | null;
   // ICP scoring
   icp_id: string | null;
   icp_threshold: number;
@@ -60,6 +58,7 @@ interface Campaign {
     status: string;
     unipile_account_id: string;
     api_version?: string | null;
+    metadata?: unknown;
   };
   icp?: {
     id: string;
@@ -90,6 +89,13 @@ serve(async (req) => {
     return new Response('ok', { status: 200, headers: corsHeaders });
   }
 
+  // Internal only: cron, workers and other functions send the service key.
+  if (!isServiceRoleRequest(req)) {
+    return new Response(JSON.stringify({ error: 'Unauthorized' }), {
+      status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    });
+  }
+
   const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
   const supabaseKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
   const supabase = createClient(supabaseUrl, supabaseKey);
@@ -99,11 +105,6 @@ serve(async (req) => {
   let postsProcessed = 0;
   let commentsFound = 0;
   let leadsCreated = 0;
-  let dmsQueued = 0;
-  let commentReplies = 0;
-  let icpScored = 0;
-  let icpFiltered = 0;
-  let aiConversationsStarted = 0;
   const errors: string[] = [];
   const debugPostComments: Record<string, { postUrl: string; keyword: string; comments: unknown[] }> = {};
   // Track accounts confirmed disconnected this run — skip remaining posts for them
@@ -114,6 +115,8 @@ serve(async (req) => {
   const V2_COMMENT_READS_PER_RUN = 8;
   const v2CommentReads = new Map<string, number>();
   const v2RateLimited = new Set<string>();
+  // Several campaigns watch the same LinkedIn post: read its comments once per run, keyed account:post.
+  const v2CommentCache = new Map<string, { comments: UnipileComment[]; lastCursor: string | null }>();
 
   try {
     console.log(`[Poll Comments] Starting job ${jobId}`);
@@ -170,7 +173,25 @@ serve(async (req) => {
       olderPosts = data;
     }
 
-    const posts = [...(recentPosts || []), ...(olderPosts || [])];
+    // LinkedIn on Unipile v2: list each place's post counters first, then read comments only on the
+    // posts whose counter went up (linkedin-comment-counters.ts). Those rows go first, every campaign
+    // row of a post together, so one read serves them all.
+    let v2DueRows: typeof recentPosts = [];
+    try {
+      const duePostIds = await refreshV2LinkedInCounters(supabase);
+      if (duePostIds.length) {
+        const { data } = await supabase
+          .from('unipile_monitored_posts')
+          .select(POST_SELECT)
+          .eq('is_active', true)
+          .in('post_id', duePostIds.slice(0, 10));
+        v2DueRows = (data ?? []).filter((r: { comments_counter_seen?: number | null; comments_count?: number | null }) => needsCommentRead(r));
+      }
+    } catch (counterError) {
+      console.error('[Poll Comments] LinkedIn counter check failed:', counterError instanceof Error ? counterError.message : counterError);
+    }
+    const dueIds = new Set((v2DueRows ?? []).map((r: { id: string }) => r.id));
+    const posts = [...(v2DueRows ?? []), ...[...(recentPosts || []), ...(olderPosts || [])].filter((r: { id: string }) => !dueIds.has(r.id))];
 
     if (!posts || posts.length === 0) {
       console.log('[Poll Comments] No active posts to poll');
@@ -208,19 +229,35 @@ serve(async (req) => {
           continue;
         }
 
-        // v2 accounts run on ACA's platform key and have no stored DSN. Instagram is ported (comments
-        // in, DM out, no public reply); LinkedIn v2 still needs v2 comment replies, so it waits.
+        // v2 accounts run on ACA's platform key and have no stored DSN. Instagram: comments in, DM out,
+        // no public reply. LinkedIn: comments in, threaded reply + DM out, on a decaying cadence because
+        // Unipile rate-limits each account per route (linkedInV2PollPlan).
         const isV2 = account.api_version === 'v2';
-        if (isV2 && post.provider !== 'INSTAGRAM') {
-          console.log(`[Poll Comments] Skipping post ${post.id} - ${post.provider} v2 lead magnets are not supported yet`);
-          await supabase.from('unipile_monitored_posts').update({ last_polled_at: new Date().toISOString() }).eq('id', post.id);
-          continue;
+        const isV2LinkedIn = isV2 && post.provider === 'LINKEDIN';
+        if (isV2LinkedIn) {
+          const plan = linkedInV2PollPlan(post);
+          if (plan === 'expired') {
+            // Past the window keyword comments arrive in: stop polling so it never crowds out new posts.
+            await supabase.from('unipile_monitored_posts').update({ is_active: false, last_polled_at: new Date().toISOString() }).eq('id', post.id);
+            continue;
+          }
+          // Read only when the counter check saw new comments; otherwise step aside so this row
+          // doesn't hold a slot at the front of the queue.
+          if (!needsCommentRead(post)) {
+            await supabase.from('unipile_monitored_posts').update({ last_polled_at: new Date().toISOString() }).eq('id', post.id);
+            continue;
+          }
+          if (v2ReadsPausedUntil(account.metadata) > Date.now()) continue;
         }
 
-        if (isV2 && (v2RateLimited.has(account.id) || (v2CommentReads.get(account.id) ?? 0) >= V2_COMMENT_READS_PER_RUN)) {
-          continue;
+        const commentPostId = post.social_id || post.post_id;
+        const v2CacheKey = `${account.id}:${commentPostId}`;
+        if (isV2 && !v2CommentCache.has(v2CacheKey)) {
+          if (v2RateLimited.has(account.id) || (v2CommentReads.get(account.id) ?? 0) >= V2_COMMENT_READS_PER_RUN) {
+            continue;
+          }
+          v2CommentReads.set(account.id, (v2CommentReads.get(account.id) ?? 0) + 1);
         }
-        if (isV2) v2CommentReads.set(account.id, (v2CommentReads.get(account.id) ?? 0) + 1);
 
         // Get API credentials
         const encryptionKey = Deno.env.get('ENCRYPTION_KEY')!;
@@ -230,37 +267,28 @@ serve(async (req) => {
 
         // SDK client no longer needed — using direct REST API for comment replies
 
-        // Fetch OpenRouter key once (used for ICP scoring + AI comment replies)
-        let openRouterKey: string | null = null;
-        try {
-          const { data: apiKeyData } = await supabase
-            .from('api_keys')
-            .select('key_encrypted')
-            .eq('organization_id', campaign.organization_id)
-            .eq('provider', 'openrouter')
-            .single();
-          if (apiKeyData) {
-            openRouterKey = await decryptApiKey(apiKeyData.key_encrypted, encryptionKey);
-          }
-        } catch (_) { /* non-fatal */ }
-
-        // Use social_id for the comments API (post_id is the activity ID, social_id is what Unipile needs)
-        const commentPostId = post.social_id || post.post_id;
+        // social_id is what the comments API takes (post_id is the activity id); commentPostId is set above.
         const startCursor = post.last_comment_cursor || null;
+        // The account's own comments (first comments, replies) never become leads.
+        const ownUserId = isV2 ? ownV2UserId(account.metadata) : null;
         console.log(`[Poll Comments] Fetching comments for post ${post.post_id} (social_id: ${commentPostId}, cursor: ${startCursor || 'none'})`);
 
         let allComments: UnipileComment[];
         let lastCursor: string | null;
         try {
-          const result = v2Client
-            ? await listPostComments(v2Client, account.unipile_account_id, commentPostId, startCursor)
+          const cached = v2CommentCache.get(v2CacheKey);
+          const result = cached ?? (v2Client
+            ? (isV2LinkedIn
+              ? await listLinkedInComments(v2Client, account.unipile_account_id, commentPostId, commentPagesFor((post.comments_counter_seen ?? 0) - (post.comments_count ?? 0)))
+              : await listPostComments(v2Client, account.unipile_account_id, commentPostId, startCursor))
             : await fetchAllCommentsRest(
               unipileDsn,
               unipileApiKey,
               account.unipile_account_id,
               commentPostId,
               startCursor
-            );
+            ));
+          if (v2Client && !cached) v2CommentCache.set(v2CacheKey, result);
           allComments = result.comments;
           lastCursor = result.lastCursor;
         } catch (fetchError) {
@@ -270,6 +298,14 @@ serve(async (req) => {
           // v2 rate limit: not this post's fault. Leave it unpolled and stop reading this account this run.
           if (isV2 && isUnipileApiError(fetchError) && fetchError.code === 'RATE_LIMITED') {
             v2RateLimited.add(account.id);
+            if (isV2LinkedIn) {
+              // Unipile's window resets hours later: park this account's reads until then instead of
+              // spending one rejected call every run.
+              const waitSeconds = fetchError.retryAfterSeconds ?? retryAfterFromMessage(errMsg) ?? 15 * 60;
+              const until = new Date(Date.now() + waitSeconds * 1000).toISOString();
+              await patchAccountMetadata(supabase, account.id, { v2_comment_reads_paused_until: until });
+              console.warn(`[Poll Comments] Unipile comment reads rate-limited for ${account.id}; paused until ${until}`);
+            }
             continue;
           }
           errors.push(`Post ${post.post_id}: ${errMsg}`);
@@ -344,6 +380,10 @@ serve(async (req) => {
 
           const { commentId, commenterName, commenterHeadline, commenterProfileUrl, commenterPublicIdentifier, commentedAt, networkDistance } = extracted;
           let commenterId = extracted.commenterId;
+          if (ownUserId && commenterId === ownUserId) {
+            console.log(`[Poll Comments] Skipped comment ${commentId} on ${post.post_id}: the account's own`);
+            continue;
+          }
 
           // Check if comment matches trigger keywords
           const matchedKeyword = triggerKeywords.find((keyword: string) =>
@@ -351,6 +391,7 @@ serve(async (req) => {
           );
 
           if (!matchedKeyword) {
+            console.log(`[Poll Comments] No keyword (${triggerKeywords.join('/')}) in comment ${commentId} by ${commenterName}: "${commentText.slice(0, 80)}"`);
             continue;
           }
 
@@ -365,47 +406,6 @@ serve(async (req) => {
             .maybeSingle();
 
           if (existingLead) {
-            if (existingLead.status === 'comment_reply_failed') {
-              // Retry: re-attempt the comment reply for this lead
-              console.log(`[Poll Comments] Retrying failed comment reply for lead ${existingLead.id}`);
-              const retryReplyResult = await replyToCommentAskingToConnect(
-                unipileDsn,
-                unipileApiKey,
-                account.unipile_account_id,
-                commentPostId,
-                commentId,
-                campaign.comment_reply_templates,
-                String(commenterName),
-                String(commenterId),
-                matchedKeyword,
-                comment.text || '',
-                openRouterKey,
-                supabaseUrl,
-                campaign.brand_voice,
-                campaign.ai_chatbot_model,
-              );
-
-              if (retryReplyResult.success) {
-                await supabase
-                  .from('unipile_leads')
-                  .update({
-                    status: 'awaiting_connection',
-                    comment_reply_text: retryReplyResult.replyText,
-                    comment_replied_at: new Date().toISOString(),
-                    dm_error: null,
-                  })
-                  .eq('id', existingLead.id);
-                commentReplies++;
-                console.log(`[Poll Comments] Retry successful — now awaiting connection`);
-              } else {
-                console.error(`[Poll Comments] Retry failed: ${retryReplyResult.error}`);
-                await supabase
-                  .from('unipile_leads')
-                  .update({ dm_error: `Comment reply retry failed: ${retryReplyResult.error}` })
-                  .eq('id', existingLead.id);
-              }
-              continue;
-            }
             console.log(`[Poll Comments] Comment ${commentId} already captured`);
             continue;
           }
@@ -474,6 +474,9 @@ serve(async (req) => {
               matched_keyword: matchedKeyword,
               status: 'pending',
               sender_account_id: account.id,
+              commenter_headline: commenterHeadline || null,
+              // The comment payload says when they're already a 1st-degree connection; delivery trusts it.
+              ...(networkDistance === 'FIRST_DEGREE' || networkDistance === 'DISTANCE_1' ? { is_connected: true, connection_checked_at: new Date().toISOString() } : {}),
             })
             .select()
             .single();
@@ -502,292 +505,8 @@ serve(async (req) => {
             console.error(`[Poll Comments] CRM sync error:`, syncErr);
           }
 
-          // ── ICP Scoring (if configured) ──
-          if (campaign.icp_id && campaign.icp) {
-            try {
-              await supabase.from('unipile_leads').update({ status: 'scoring' }).eq('id', lead.id);
-
-              if (openRouterKey) {
-                const scoreResult = await scoreLead({
-                  commenterName: String(commenterName),
-                  commenterHeadline: commenterHeadline,
-                  commentText: comment.text || '',
-                  commenterProfileUrl: commenterProfileUrl,
-                  icpDefinition: campaign.icp,
-                }, openRouterKey, supabaseUrl);
-
-                await supabase.from('unipile_leads').update({
-                  icp_score: scoreResult.score,
-                  icp_score_reasoning: scoreResult.reasoning,
-                  icp_scored_at: new Date().toISOString(),
-                  status: 'pending',
-                }).eq('id', lead.id);
-
-                icpScored++;
-                console.log(`[Poll Comments] ICP score for ${commenterName}: ${scoreResult.score}/100 — ${scoreResult.reasoning}`);
-
-                // Check threshold
-                if (campaign.icp_threshold > 0 && scoreResult.score < campaign.icp_threshold) {
-                  await supabase.from('unipile_leads').update({ status: 'low_icp' }).eq('id', lead.id);
-                  icpFiltered++;
-                  console.log(`[Poll Comments] Lead ${lead.id} below ICP threshold (${scoreResult.score} < ${campaign.icp_threshold}), skipping`);
-                  continue;
-                }
-              } else {
-                console.warn(`[Poll Comments] No OpenRouter API key configured, skipping ICP scoring`);
-                await supabase.from('unipile_leads').update({ status: 'pending' }).eq('id', lead.id);
-              }
-            } catch (icpError) {
-              console.error(`[Poll Comments] ICP scoring failed, proceeding without score:`, icpError);
-              await supabase.from('unipile_leads').update({ status: 'pending' }).eq('id', lead.id);
-              errors.push(`ICP scoring failed: ${icpError instanceof Error ? icpError.message : 'Unknown error'}`);
-            }
-          }
-
-          // ── Helper: send DM (template first if available, then AI chatbot for follow-ups) ──
-          const sendDmOrStartAi = async (): Promise<boolean> => {
-            if (campaign.ai_chatbot_enabled && campaign.ai_chatbot_instructions) {
-              // When both AI chatbot AND a DM template exist:
-              // 1. Send the template DM first (contains lead magnet link)
-              // 2. Activate AI chatbot to handle follow-up replies
-              if (campaign.dm_template) {
-                const queueResult = await queueDmForLead(
-                  supabase, lead, campaign, String(commenterName), matchedKeyword, supabaseUrl, account.id
-                );
-                if (queueResult.success) {
-                  dmsQueued++;
-                  // Build the resolved template message for conversation seeding
-                  const resolvedMessage = buildLeadDmMessage({
-                    template: campaign.dm_template,
-                    commenterName: String(commenterName),
-                    matchedKeyword,
-                    leadId: lead.id,
-                    leadMagnetUrl: campaign.lead_magnet_url,
-                    supabaseUrl,
-                  });
-                  // Create AI chatbot conversation seeded with the template DM (no AI generation)
-                  const aiResult = await initiateAiChatbot(
-                    supabase, lead, campaign, String(commenterName), commenterHeadline, comment.text || '',
-                    supabaseUrl, account.id, resolvedMessage
-                  );
-                  if (aiResult.success) {
-                    aiConversationsStarted++;
-                    console.log(`[Poll Comments] Template DM queued + AI chatbot activated for follow-ups`);
-                  } else {
-                    console.warn(`[Poll Comments] Template DM sent but AI chatbot setup failed: ${aiResult.error}`);
-                    errors.push(`AI chatbot setup failed: ${aiResult.error}`);
-                  }
-                  return true;
-                }
-                // Template DM failed — fall through to pure AI
-                console.warn(`[Poll Comments] Template DM queue failed, trying pure AI message`);
-              }
-
-              // No template DM — pure AI-generated opening
-              const aiResult = await initiateAiChatbot(
-                supabase, lead, campaign, String(commenterName), commenterHeadline, comment.text || '', supabaseUrl, account.id
-              );
-              if (aiResult.success) {
-                aiConversationsStarted++;
-                return true;
-              }
-              // Fall back to template DM on AI failure
-              console.warn(`[Poll Comments] AI chatbot initiation failed, falling back to template DM: ${aiResult.error}`);
-              errors.push(`AI chatbot failed: ${aiResult.error}`);
-            }
-            const queueResult = await queueDmForLead(
-              supabase,
-              lead,
-              campaign,
-              String(commenterName),
-              matchedKeyword,
-              supabaseUrl,
-              account.id
-            );
-            if (queueResult.success) {
-              dmsQueued++;
-              return true;
-            }
-            errors.push(`DM queue failed: ${queueResult.error}`);
-            return false;
-          };
-
-          // ── Determine platform and handle accordingly ──
-          const isLinkedIn = post.provider === 'LINKEDIN';
-          const isInstagram = post.provider === 'INSTAGRAM';
-          const requiresConnection = isLinkedIn && (campaign.require_connection_for_linkedin !== false);
-
-          // Unipile's live comment/profile payloads use "DISTANCE_1" for first-degree
-          // connections, not the "FIRST_DEGREE" label the SDK types document. Accept
-          // both so the fast, comment-embedded signal is actually trusted instead of
-          // always falling through to the DB lookup / profile-API fallback below.
-          const isFirstDegree = (distance: string | null | undefined): boolean =>
-            distance === 'FIRST_DEGREE' || distance === 'DISTANCE_1';
-
-          // ── Helper: check if LinkedIn user is connected ──
-          const checkIsConnected = async (): Promise<boolean> => {
-            let connected = isFirstDegree(networkDistance);
-            if (!connected) {
-              connected = await checkLinkedInConnection(supabase, campaign.organization_id, String(commenterId));
-            }
-            if (!connected && commenterId) {
-              try {
-                const profileUrl = `${unipileDsn}/api/v1/users/${encodeURIComponent(String(commenterId))}?account_id=${account.unipile_account_id}&notify=false`;
-                const profileResp = await fetch(profileUrl, {
-                  headers: { 'X-API-KEY': unipileApiKey, 'Accept': 'application/json' },
-                });
-                if (profileResp.ok) {
-                  const profileData = await profileResp.json();
-                  if (isFirstDegree(profileData.network_distance)) {
-                    connected = true;
-                    console.log(`[Poll Comments] Unipile profile API confirmed first-degree for ${commenterName}`);
-                  }
-                } else {
-                  console.warn(`[Poll Comments] Profile API returned ${profileResp.status} for ${commenterId} — cannot confirm connection, defaulting to not-connected`);
-                }
-              } catch (profileErr) {
-                console.warn(`[Poll Comments] Profile API check failed for ${commenterId}:`, profileErr);
-              }
-            }
-            return connected;
-          };
-
-          if (isInstagram) {
-            // Instagram: DM directly (no public reply path here)
-            const sent = await sendDmOrStartAi();
-            if (sent) {
-              console.log(`[Poll Comments] Queued DM/AI for lead ${lead.id}`);
-            }
-          } else {
-            // LinkedIn: ALWAYS post a public comment reply, regardless of connection state.
-            // Then, if connected, also DM/start AI chat.
-            const isConnected = await checkIsConnected();
-            console.log(`[Poll Comments] LinkedIn lead — isConnected=${isConnected}, mode=${campaign.comment_link_mode}, requiresConnection=${requiresConnection}`);
-
-            await supabase
-              .from('unipile_leads')
-              .update({ is_connected: isConnected, connection_checked_at: new Date().toISOString() })
-              .eq('id', lead.id);
-
-            // Direct mode delivers the resource link inline; gated mode asks them to DM the keyword.
-            // When the campaign doesn't require connection we treat it as direct delivery.
-            const useDirectMode = !requiresConnection || campaign.comment_link_mode === 'direct';
-
-            let replyResult: { success: boolean; replyText?: string; error?: string };
-            if (useDirectMode) {
-              replyResult = await replyToCommentWithResource(
-                unipileDsn,
-                unipileApiKey,
-                account.unipile_account_id,
-                commentPostId,
-                commentId,
-                String(commenterName),
-                String(commenterId),
-                comment.text || '',
-                lead.id,
-                campaign,
-                supabaseUrl,
-                openRouterKey,
-              );
-            } else if (isConnected) {
-              // Already connected — never claim otherwise. Confirm the DM is on its way instead
-              // of asking them to connect (they already are).
-              replyResult = await replyToCommentConfirmSent(
-                unipileDsn,
-                unipileApiKey,
-                account.unipile_account_id,
-                commentPostId,
-                commentId,
-                String(commenterName),
-                String(commenterId),
-                openRouterKey,
-                supabaseUrl,
-                campaign.brand_voice,
-                campaign.ai_chatbot_model,
-              );
-            } else {
-              replyResult = await replyToCommentAskingToConnect(
-                unipileDsn,
-                unipileApiKey,
-                account.unipile_account_id,
-                commentPostId,
-                commentId,
-                campaign.comment_reply_templates,
-                String(commenterName),
-                String(commenterId),
-                matchedKeyword,
-                comment.text || '',
-                openRouterKey,
-                supabaseUrl,
-                campaign.brand_voice,
-                campaign.ai_chatbot_model,
-              );
-            }
-
-            let publicReplyOk = false;
-            if (replyResult.success) {
-              publicReplyOk = true;
-              commentReplies++;
-              const baseStatus = useDirectMode ? 'resource_delivered' : (isConnected ? 'dm_sent' : 'awaiting_connection');
-              await supabase
-                .from('unipile_leads')
-                .update({
-                  status: baseStatus,
-                  comment_reply_text: replyResult.replyText,
-                  comment_replied_at: new Date().toISOString(),
-                })
-                .eq('id', lead.id);
-              console.log(`[Poll Comments] Public reply posted (${useDirectMode ? 'resource' : (isConnected ? 'confirm-sent' : 'ask-to-DM')})`);
-            } else {
-              console.error(`[Poll Comments] Public reply failed: ${replyResult.error}`);
-              await supabase
-                .from('unipile_leads')
-                .update({
-                  status: 'comment_reply_failed',
-                  dm_error: `Comment reply failed: ${replyResult.error}`,
-                })
-                .eq('id', lead.id);
-              errors.push(`Comment reply failed: ${replyResult.error}`);
-            }
-
-            // If connected, also DM / start AI chat in parallel with the public reply.
-            // The DM step sets its own status (ai_chatting / dm_sent) which supersedes the reply status.
-            if (isConnected) {
-              const sent = await sendDmOrStartAi();
-              if (sent) {
-                console.log(`[Poll Comments] User connected — also queued DM/AI`);
-              } else if (!publicReplyOk) {
-                console.warn(`[Poll Comments] Both public reply and DM failed for lead ${lead.id}`);
-              }
-            }
-          }
-
-          // Notify webhook
-          if (campaign.webhook_url) {
-            try {
-              await fetch(campaign.webhook_url, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  event: 'lead_captured',
-                  lead_id: lead.id,
-                  campaign_id: campaign.id,
-                  campaign_name: campaign.name,
-                  commenter_id: commenterId,
-                  commenter_name: commenterName,
-                  comment_text: comment.text || '',
-                  matched_keyword: matchedKeyword,
-                  post_id: post.post_id,
-                  post_url: post.post_url,
-                  provider: post.provider,
-                  timestamp: new Date().toISOString(),
-                }),
-              });
-              console.log(`[Poll Comments] Webhook notification sent for lead ${lead.id}`);
-            } catch (webhookError) {
-              console.error(`[Poll Comments] Webhook notification failed:`, webhookError);
-            }
-          }
+          // Delivery is the lead magnet's workflow (Automations): the lead's row in the magnet's
+          // table starts it, and its "Deliver lead magnet" step calls _shared/lead-magnet-delivery.ts.
         }
 
         // Update post last_polled_at and cursor for pagination (reset errors on success)
@@ -799,6 +518,8 @@ serve(async (req) => {
             comments_processed: (post.comments_processed || 0) + allComments.length,
             error_message: null,
             error_count: 0,
+            // v2 LinkedIn: the counter this read caught up to (no new read until it rises again).
+            ...(isV2LinkedIn ? { comments_count: post.comments_counter_seen ?? 0 } : {}),
           })
           .eq('id', post.id);
 
@@ -814,15 +535,10 @@ serve(async (req) => {
       postsProcessed,
       commentsFound,
       leadsCreated,
-      dmsQueued,
-      commentReplies,
-      icpScored,
-      icpFiltered,
-      aiConversationsStarted,
       errors: errors.length > 0 ? errors : undefined,
     });
 
-    console.log(`[Poll Comments] Job ${jobId} completed: ${postsProcessed} posts, ${leadsCreated} leads, ${dmsQueued} DMs queued, ${commentReplies} replies, ${icpScored} scored, ${icpFiltered} filtered, ${aiConversationsStarted} AI convos`);
+    console.log(`[Poll Comments] Job ${jobId} completed: ${postsProcessed} posts, ${leadsCreated} leads`);
 
     return new Response(JSON.stringify({
       success: true,
@@ -830,13 +546,7 @@ serve(async (req) => {
       postsProcessed,
       commentsFound,
       leadsCreated,
-      dmsQueued,
-      commentReplies,
-      icpScored,
-      icpFiltered,
-      aiConversationsStarted,
       errors: errors.length > 0 ? errors : undefined,
-      _debug_posts: debugPostComments,
     }), {
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     });
@@ -877,802 +587,112 @@ async function logJob(
     items_created: (result.leadsCreated as number) || 0,
     items_failed: 0,
     error_message: (result.error as string) || null,
-    error_details: result.errors ? { errors: result.errors, commentsFound: result.commentsFound, dmsQueued: result.dmsQueued, commentReplies: result.commentReplies, icpScored: result.icpScored, aiConversationsStarted: result.aiConversationsStarted } : null,
+    error_details: result.errors ? { errors: result.errors, commentsFound: result.commentsFound } : null,
     duration_ms: duration,
   });
 }
 
-/**
- * Check if a LinkedIn user is in our actual LinkedIn connections.
- * Connections live in crm_contacts/crm_contact_identities since the
- * 2026-01-16 "merge network to contacts" migration — is_linkedin_connection
- * distinguishes an actual 1st-degree connection from a contact that merely
- * exists in the CRM for some other reason.
- */
-async function checkLinkedInConnection(
-  supabase: SupabaseClient,
-  organizationId: string,
-  linkedInUserId: string
-): Promise<boolean> {
-  const { data: identity } = await supabase
-    .from('crm_contact_identities')
-    .select('contact_id, crm_contacts!inner(is_linkedin_connection)')
-    .eq('organization_id', organizationId)
-    .eq('channel', 'linkedin')
-    .eq('platform_user_id', linkedInUserId)
-    .eq('crm_contacts.is_linkedin_connection', true)
-    .maybeSingle();
-
-  return !!identity;
-}
 
 /**
- * Get a random comment reply template (fallback when AI is not available).
- * Supports placeholders: {name}, {full_name}, {keyword}.
+ * LinkedIn lead magnets on v2: list the post counters of every place that is due (the member's
+ * feed and each company page with watched posts), one request per place, and record what they
+ * show on the watched rows. Returns the post ids whose counter is ahead of the last read.
+ * A 429 on the listing parks it for the account (metadata.v2_post_list_paused_until).
  */
-function getRandomCommentReply(templates: string[] | null, commenterName: string, matchedKeyword: string): string {
-  const defaultTemplates = [
-    'Hey {name}! We\'re not connected so I can\'t DM you. Send me a DM with "{keyword}" and I\'ll get it to you!',
-    'Hi {name}! Can\'t DM you since we\'re not connected. Just DM me "{keyword}" and I\'ll reply there!',
-    '{name}, shoot me a DM with "{keyword}" and I\'ll send it over! We\'re not connected so I can\'t reach you directly.',
-    'Hey {name}! DM me the word "{keyword}" and I\'ll get that to you right away!',
-    '{name} just DM me "{keyword}" and I\'ll share it with you. Can\'t send it here since we\'re not connected!',
-  ];
+async function refreshV2LinkedInCounters(supabase: SupabaseClient, now = Date.now()): Promise<string[]> {
+  const since = new Date(now - 3 * 24 * 60 * 60 * 1000).toISOString();
+  const { data: rows, error } = await supabase
+    .from('unipile_monitored_posts')
+    .select('id, post_id, social_id, linkedin_page_id, post_created_at, comments_checked_at, comments_counter_seen, comments_count, source_account_id, campaign:unipile_campaigns(account_id, status, is_active)')
+    .eq('is_active', true)
+    .eq('provider', 'LINKEDIN')
+    .gte('post_created_at', since);
+  if (error) throw new Error(error.message);
+  type Row = {
+    id: string; post_id: string; social_id: string | null; linkedin_page_id: string | null; post_created_at: string;
+    comments_checked_at: string | null; comments_counter_seen: number | null; comments_count: number | null;
+    source_account_id: string | null; campaign: { account_id: string; status: string | null; is_active: boolean | null } | null;
+  };
+  const live = ((rows ?? []) as unknown as Row[]).filter((r) => r.campaign && (r.campaign.status === 'active' || r.campaign.is_active));
+  const accountIds = [...new Set(live.map((r) => r.source_account_id ?? r.campaign!.account_id))];
+  if (!accountIds.length) return [];
+  const { data: accounts } = await supabase
+    .from('unipile_accounts')
+    .select('*')
+    .in('id', accountIds)
+    .eq('api_version', 'v2')
+    .eq('status', 'active');
+  const encryptionKey = Deno.env.get('ENCRYPTION_KEY')!;
+  const due = new Set<string>();
 
-  const templatesArray = templates && templates.length > 0 ? templates : defaultTemplates;
-  const template = templatesArray[Math.floor(Math.random() * templatesArray.length)];
-  const firstName = commenterName.split(' ')[0] || 'there';
+  for (const account of accounts ?? []) {
+    const meta = (account.metadata ?? {}) as Record<string, unknown>;
+    const pausedUntil = typeof meta.v2_post_list_paused_until === 'string' ? Date.parse(meta.v2_post_list_paused_until) : 0;
+    const accountRows = live.filter((r) => (r.source_account_id ?? r.campaign!.account_id) === account.id);
+    for (const r of accountRows) if (needsCommentRead(r)) due.add(r.post_id);
+    if (pausedUntil > now) continue;
+    const memberId = ownV2UserId(account.metadata);
+    const client = new UnipileV2Client({ apiKey: await v2ApiKeyForAccount(account, encryptionKey) });
 
-  return template
-    .replace(/\{name\}/gi, firstName)
-    .replace(/\{full_name\}/gi, commenterName)
-    .replace(/\{keyword\}/gi, matchedKeyword);
-}
-
-/**
- * Generate a unique AI comment reply telling the user to DM the keyword.
- * Each reply is different so the post doesn't look robotic when multiple people comment.
- */
-async function generateAiCommentReply(
-  commenterName: string,
-  commentText: string,
-  matchedKeyword: string,
-  openRouterKey: string,
-  supabaseUrl: string,
-  brandVoice?: { tone: string | null; personality: string | null } | null,
-  aiModel?: string | null,
-): Promise<{ reply: string; success: boolean }> {
-  try {
-    const firstName = commenterName.split(' ')[0] || 'there';
-    const voiceGuidance = brandVoice?.tone
-      ? `Match this tone: ${brandVoice.tone}. ${brandVoice.personality || ''}`
-      : 'Be warm, casual, and conversational, like a real person replying on LinkedIn.';
-
-    const prompt = `You are replying to a LinkedIn comment on your post. The commenter wants a resource you offered but you are NOT connected with them, so you can't DM them directly.
-
-Commenter name: ${firstName}
-Their comment: "${commentText}"
-The keyword they should DM you: "${matchedKeyword}"
-
-${voiceGuidance}
-
-Write a SHORT reply (1-2 sentences max, under 200 characters) that:
-- Tells them to DM YOU the keyword "${matchedKeyword}" so you can send it
-- Briefly mentions you can't DM them because you're not connected
-- Feels human and unique, NOT generic or templated
-- Does NOT include any links or URLs
-- Does NOT use hashtags or emojis excessively (1 emoji max)
-- NEVER use em dashes. Use commas, periods, or "so" / "but" instead
-- Vary your sentence structure. Don't always start with "Hey {name}". Mix it up: start with an acknowledgment of their comment, a thank you, the action they need to take, or their name in different positions
-
-Reply ONLY with the comment text, nothing else.`;
-
-    const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${openRouterKey}`,
-        'Content-Type': 'application/json',
-        'HTTP-Referer': supabaseUrl,
-      },
-      body: JSON.stringify({
-        model: aiModel ? chatbotModel(aiModel) : DEFAULT_FAST_TEXT_MODEL,
-        messages: [{ role: 'user', content: prompt }],
-        max_tokens: 150,
-        temperature: 0.9,
-      }),
-    });
-
-    if (!response.ok) {
-      console.warn(`[Poll Comments] AI comment reply failed (${response.status})`);
-      return { reply: '', success: false };
+    const places = new Map<string, Row[]>();
+    for (const r of accountRows) {
+      const place = r.linkedin_page_id || 'profile';
+      places.set(place, [...(places.get(place) ?? []), r]);
     }
-
-    const data = await response.json();
-    const reply = (data.choices?.[0]?.message?.content || '').trim();
-
-    if (!reply || reply.length > 300) {
-      return { reply: '', success: false };
-    }
-
-    return { reply, success: true };
-  } catch (err) {
-    console.warn(`[Poll Comments] AI comment reply error:`, err);
-    return { reply: '', success: false };
-  }
-}
-
-/**
- * Reply to a comment telling the user to DM the keyword.
- * Uses AI to generate unique replies; falls back to templates if AI unavailable.
- */
-async function replyToCommentAskingToConnect(
-  dsnUrl: string,
-  apiKey: string,
-  accountId: string,
-  postId: string,
-  commentId: string,
-  templates: string[] | null,
-  commenterName: string,
-  commenterId: string | null,
-  matchedKeyword: string,
-  commentText?: string,
-  openRouterKey?: string | null,
-  supabaseUrl?: string,
-  brandVoice?: { tone: string | null; personality: string | null } | null,
-  aiModel?: string | null,
-): Promise<{ success: boolean; replyText?: string; error?: string }> {
-  try {
-    let replyText: string;
-
-    // Try AI-generated reply first (unique per commenter)
-    if (openRouterKey && supabaseUrl && commentText) {
-      const aiResult = await generateAiCommentReply(
-        commenterName, commentText, matchedKeyword, openRouterKey, supabaseUrl, brandVoice, aiModel
-      );
-      if (aiResult.success) {
-        replyText = aiResult.reply;
-        console.log(`[Poll Comments] AI-generated comment reply for ${commenterName}`);
-      } else {
-        replyText = getRandomCommentReply(templates, commenterName, matchedKeyword);
-        console.log(`[Poll Comments] AI failed, using template reply for ${commenterName}`);
-      }
-    } else {
-      replyText = getRandomCommentReply(templates, commenterName, matchedKeyword);
-    }
-
-    // Build @mention if we have a commenter profile ID in LinkedIn ACo/ADo URN format.
-    // Numeric-only IDs are company page IDs — Unipile's mentions API rejects them with 422.
-    const mentions: { name: string; profile_id: string }[] = [];
-    let textWithMention = replyText;
-    const isUrnProfileId = commenterId && /^AC[a-zA-Z0-9_-]+$/.test(commenterId);
-    if (isUrnProfileId) {
-      const firstName = commenterName.split(' ')[0] || commenterName;
-      mentions.push({ name: firstName, profile_id: commenterId });
-      // Prepend @mention — {{0}} references the first entry in mentions array
-      textWithMention = `{{0}} ${replyText}`;
-    }
-
-    // Use direct REST API for proper comment threading (SDK doesn't reliably pass comment_id)
-    const url = `${dsnUrl}/api/v1/posts/${encodeURIComponent(postId)}/comments`;
-    const body: Record<string, unknown> = {
-      account_id: accountId,
-      text: textWithMention,
-      comment_id: commentId,
-    };
-    if (mentions.length > 0) {
-      body.mentions = mentions;
-    }
-
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'X-API-KEY': apiKey,
-        'Content-Type': 'application/json',
-        'Accept': 'application/json',
-      },
-      body: JSON.stringify(body),
-    });
-
-    if (!response.ok) {
-      const errorText = await response.text().catch(() => '');
-      throw new Error(`Comment reply API ${response.status}: ${errorText.substring(0, 300)}`);
-    }
-
-    console.log(`[Poll Comments] Successfully replied to comment ${commentId} (threaded, with @mention)`);
-    return { success: true, replyText: textWithMention };
-  } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-    console.error(`[Poll Comments] Error replying to comment: ${errorMessage}`);
-    return { success: false, error: errorMessage };
-  }
-}
-
-/**
- * Reply to a comment from someone who is ALREADY connected (gated mode).
- * Never claims "we're not connected" — confirms the DM is on its way instead.
- */
-async function replyToCommentConfirmSent(
-  dsnUrl: string,
-  apiKey: string,
-  accountId: string,
-  postId: string,
-  commentId: string,
-  commenterName: string,
-  commenterId: string | null,
-  openRouterKey?: string | null,
-  supabaseUrl?: string,
-  brandVoice?: { tone: string | null; personality: string | null } | null,
-  aiModel?: string | null,
-): Promise<{ success: boolean; replyText?: string; error?: string }> {
-  try {
-    const firstName = commenterName.split(' ')[0] || 'there';
-    let replyText: string | null = null;
-
-    if (openRouterKey && supabaseUrl) {
+    for (const [place, placeRows] of places) {
+      const youngest = Math.min(...placeRows.map((r) => now - Date.parse(r.post_created_at)));
+      const lastChecked = placeRows.map((r) => r.comments_checked_at).filter(Boolean).sort().pop() ?? null;
+      if (!placeDue(youngest, lastChecked, now, Math.random() * 5 * 60_000)) continue;
+      const userId = place === 'profile' ? memberId : place;
+      if (!userId) continue;
       try {
-        const voiceGuidance = brandVoice?.tone
-          ? `Match this tone: ${brandVoice.tone}. ${brandVoice.personality || ''}`
-          : 'Be warm, casual, and conversational, like a real person replying on LinkedIn.';
-        const prompt = `You are replying to a LinkedIn comment on your post. The commenter asked for a resource and you are already connected with them, so you just sent it to their DMs.
-
-Commenter name: ${firstName}
-
-${voiceGuidance}
-
-Write a SHORT reply (1 sentence, under 150 characters) that:
-- Confirms you just sent it to their DMs
-- Feels human and unique, NOT generic or templated
-- Does NOT use hashtags or emojis excessively (1 emoji max)
-- NEVER use em dashes. Use commas, periods, or "so" / "but" instead
-
-Reply ONLY with the comment text, nothing else.`;
-
-        const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-          method: 'POST',
-          headers: {
-            'Authorization': `Bearer ${openRouterKey}`,
-            'Content-Type': 'application/json',
-            'HTTP-Referer': supabaseUrl,
-          },
-          body: JSON.stringify({
-            model: aiModel ? chatbotModel(aiModel) : DEFAULT_FAST_TEXT_MODEL,
-            messages: [{ role: 'user', content: prompt }],
-            max_tokens: 100,
-            temperature: 0.9,
-          }),
-        });
-
-        if (response.ok) {
-          const data = await response.json();
-          const aiReply = (data.choices?.[0]?.message?.content || '').trim();
-          if (aiReply && aiReply.length <= 300) {
-            replyText = aiReply;
+        const { counters, items } = await listPlaceCounters(client, account.unipile_account_id, userId);
+        console.log(`[Poll Comments] Counters for ${account.id} ${place}: ${items} posts listed, ${counters.size} ids with counters`);
+        const checkedAt = new Date(now).toISOString();
+        const byPost = new Map<string, Row[]>();
+        for (const r of placeRows) byPost.set(r.post_id, [...(byPost.get(r.post_id) ?? []), r]);
+        for (const [postId, postRows] of byPost) {
+          const key = activityKey(postRows[0].social_id) ?? activityKey(postId);
+          let counter = key ? counters.get(key) : undefined;
+          if (counter === undefined) {
+            // Not in the listing (older than its first page, or an id form we don't match): ask the post.
+            try { counter = (await getPostCounter(client, account.unipile_account_id, postId)) ?? undefined; } catch { /* next check */ }
+          }
+          const patch: Record<string, unknown> = { comments_checked_at: checkedAt };
+          if (counter !== undefined) patch.comments_counter_seen = counter;
+          await supabase.from('unipile_monitored_posts').update(patch).in('id', postRows.map((r) => r.id));
+          if (counter !== undefined && counter > (postRows[0].comments_count ?? 0)) {
+            due.add(postId);
+            console.log(`[Poll Comments] ${postId} has ${counter} comments (read up to ${postRows[0].comments_count ?? 0}): reading`);
           }
         }
-      } catch (_) { /* fall through to template */ }
-    }
-
-    if (!replyText) {
-      replyText = `Just sent it to your DMs, ${firstName}!`;
-    }
-
-    // Build @mention if we have a commenter profile ID in LinkedIn ACo/ADo URN format.
-    const mentions: { name: string; profile_id: string }[] = [];
-    let textWithMention = replyText;
-    const isUrnProfileId = commenterId && /^AC[a-zA-Z0-9_-]+$/.test(commenterId);
-    if (isUrnProfileId) {
-      mentions.push({ name: firstName, profile_id: commenterId });
-      textWithMention = `{{0}} ${replyText}`;
-    }
-
-    const url = `${dsnUrl}/api/v1/posts/${encodeURIComponent(postId)}/comments`;
-    const body: Record<string, unknown> = {
-      account_id: accountId,
-      text: textWithMention,
-      comment_id: commentId,
-    };
-    if (mentions.length > 0) {
-      body.mentions = mentions;
-    }
-
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'X-API-KEY': apiKey,
-        'Content-Type': 'application/json',
-        'Accept': 'application/json',
-      },
-      body: JSON.stringify(body),
-    });
-
-    if (!response.ok) {
-      const errorText = await response.text().catch(() => '');
-      throw new Error(`Comment reply API ${response.status}: ${errorText.substring(0, 300)}`);
-    }
-
-    console.log(`[Poll Comments] Successfully replied (confirm-sent) to comment ${commentId}`);
-    return { success: true, replyText: textWithMention };
-  } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-    console.error(`[Poll Comments] Error replying (confirm-sent) to comment: ${errorMessage}`);
-    return { success: false, error: errorMessage };
-  }
-}
-
-/**
- * Reply to a comment with the resource link directly (no connection required).
- * Uses AI to generate a natural reply that includes the link.
- * Falls back to templates if AI is unavailable.
- */
-async function replyToCommentWithResource(
-  dsnUrl: string,
-  apiKey: string,
-  accountId: string,
-  postId: string,
-  commentId: string,
-  commenterName: string,
-  commenterId: string | null,
-  commentText: string,
-  leadId: string,
-  campaign: {
-    lead_magnet_url: string | null;
-    comment_link_mode: 'gated' | 'direct';
-    brand_voice?: { tone: string | null; personality: string | null } | null;
-    ai_chatbot_model?: string | null;
-  },
-  supabaseUrl: string,
-  openRouterKey?: string | null,
-): Promise<{ success: boolean; replyText?: string; error?: string }> {
-  try {
-    // Build the resource URL based on link mode
-    let resourceUrl: string | null = null;
-    if (campaign.comment_link_mode === 'direct' && campaign.lead_magnet_url) {
-      resourceUrl = campaign.lead_magnet_url;
-    } else if (campaign.lead_magnet_url) {
-      // Gated mode: route through email capture page
-      resourceUrl = buildLeadMagnetGateUrl(leadId, supabaseUrl);
-    }
-
-    if (!resourceUrl) {
-      return { success: false, error: 'No lead_magnet_url configured for direct delivery' };
-    }
-
-    let replyText: string;
-    const firstName = commenterName.split(' ')[0] || 'there';
-
-    // Try AI-generated reply first
-    if (openRouterKey) {
-      const voiceGuidance = campaign.brand_voice?.tone
-        ? `Match this tone: ${campaign.brand_voice.tone}. ${campaign.brand_voice.personality || ''}`
-        : 'Be warm, casual, and conversational, like a real person replying on LinkedIn.';
-
-      const prompt = `You are replying to a LinkedIn comment on your post. The commenter wants a resource you offered. You're sharing it directly in the comment.
-
-Commenter name: ${firstName}
-Their comment: "${commentText}"
-Resource link: ${resourceUrl}
-
-${voiceGuidance}
-
-Write a SHORT reply (1-2 sentences max, under 280 characters) that:
-- Acknowledges them naturally
-- Includes the resource link naturally in your reply
-- Feels human and unique, NOT generic or templated
-- Does NOT use hashtags or emojis excessively (1 emoji max)
-- The link MUST appear exactly as provided, do NOT modify or shorten it
-- NEVER use em dashes. Use commas, periods, or "so" / "but" instead
-- Vary your sentence structure. Don't always start with "Hey {name}"
-
-Reply ONLY with the comment text, nothing else.`;
-
-      try {
-        const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-          method: 'POST',
-          headers: {
-            'Authorization': `Bearer ${openRouterKey}`,
-            'Content-Type': 'application/json',
-            'HTTP-Referer': supabaseUrl,
-          },
-          body: JSON.stringify({
-            model: campaign.ai_chatbot_model ? chatbotModel(campaign.ai_chatbot_model) : DEFAULT_FAST_TEXT_MODEL,
-            messages: [{ role: 'user', content: prompt }],
-            max_tokens: 200,
-            temperature: 0.9,
-          }),
-        });
-
-        if (response.ok) {
-          const data = await response.json();
-          const aiReply = (data.choices?.[0]?.message?.content || '').trim();
-          if (aiReply && aiReply.length <= 500 && aiReply.includes(resourceUrl)) {
-            replyText = aiReply;
-            console.log(`[Poll Comments] AI-generated resource reply for ${commenterName}`);
-          } else {
-            // AI reply missing or doesn't contain the URL — use template
-            replyText = `Hey ${firstName}! Here you go: ${resourceUrl}`;
-            console.log(`[Poll Comments] AI reply missing URL, using template for ${commenterName}`);
-          }
-        } else {
-          replyText = `Hey ${firstName}! Here you go: ${resourceUrl}`;
-          console.warn(`[Poll Comments] AI resource reply failed (${response.status}), using template`);
+      } catch (listError) {
+        const msg = listError instanceof Error ? listError.message : String(listError);
+        console.error(`[Poll Comments] Could not list ${place} posts for ${account.id}: ${msg}`);
+        if (isUnipileApiError(listError) && listError.code === 'RATE_LIMITED') {
+          const waitSeconds = listError.retryAfterSeconds ?? retryAfterFromMessage(msg) ?? 60 * 60;
+          await patchAccountMetadata(supabase, account.id, { v2_post_list_paused_until: new Date(now + waitSeconds * 1000).toISOString() });
+          break;
         }
-      } catch (aiErr) {
-        replyText = `Hey ${firstName}! Here you go: ${resourceUrl}`;
-        console.warn(`[Poll Comments] AI resource reply error, using template:`, aiErr);
       }
-    } else {
-      replyText = `Hey ${firstName}! Here you go: ${resourceUrl}`;
     }
-
-    // Build @mention if we have a commenter profile ID in LinkedIn ACo/ADo URN format.
-    // Numeric-only IDs are company page IDs — Unipile's mentions API rejects them with 422.
-    const mentions: { name: string; profile_id: string }[] = [];
-    let textWithMention = replyText;
-    const isUrnProfileId = commenterId && /^AC[a-zA-Z0-9_-]+$/.test(commenterId);
-    if (isUrnProfileId) {
-      const mentionName = commenterName.split(' ')[0] || commenterName;
-      mentions.push({ name: mentionName, profile_id: commenterId });
-      textWithMention = `{{0}} ${replyText}`;
-    }
-
-    // Use direct REST API for proper comment threading + @mentions
-    const url = `${dsnUrl}/api/v1/posts/${encodeURIComponent(postId)}/comments`;
-    const body: Record<string, unknown> = {
-      account_id: accountId,
-      text: textWithMention,
-      comment_id: commentId,
-    };
-    if (mentions.length > 0) {
-      body.mentions = mentions;
-    }
-
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'X-API-KEY': apiKey,
-        'Content-Type': 'application/json',
-        'Accept': 'application/json',
-      },
-      body: JSON.stringify(body),
-    });
-
-    if (!response.ok) {
-      const errorText = await response.text().catch(() => '');
-      throw new Error(`Comment reply API ${response.status}: ${errorText.substring(0, 300)}`);
-    }
-
-    console.log(`[Poll Comments] Successfully replied with resource to comment ${commentId} (threaded, with @mention)`);
-    return { success: true, replyText: textWithMention };
-  } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-    console.error(`[Poll Comments] Error replying with resource: ${errorMessage}`);
-    return { success: false, error: errorMessage };
   }
+  return [...due];
 }
 
-/**
- * Queue a DM for a lead
- */
-async function queueDmForLead(
-  supabase: SupabaseClient,
-  lead: { id: string; campaign_id: string; commenter_id: string },
-  campaign: Campaign,
-  commenterName: string,
-  matchedKeyword: string,
-  supabaseUrl: string,
-  accountId?: string
-): Promise<{ success: boolean; error?: string }> {
-  try {
-    const dmDelaySeconds = campaign.dm_delay_seconds || 30;
-    const scheduledFor = new Date(Date.now() + dmDelaySeconds * 1000).toISOString();
-
-    const dmMessage = buildLeadDmMessage({
-      template: campaign.dm_template,
-      commenterName,
-      matchedKeyword,
-      leadId: lead.id,
-      leadMagnetUrl: campaign.lead_magnet_url,
-      supabaseUrl,
-    });
-
-    const { error: queueError } = await supabase
-      .from('unipile_message_queue')
-      .insert({
-        campaign_id: campaign.id,
-        lead_id: lead.id,
-        account_id: accountId || campaign.account.id,
-        organization_id: campaign.organization_id,
-        recipient_platform_id: lead.commenter_id,
-        recipient_name: commenterName,
-        message_text: dmMessage,
-        scheduled_for: scheduledFor,
-        status: 'pending',
-      });
-
-    if (queueError) {
-      console.error(`[Poll Comments] Failed to queue DM: ${queueError.message}`);
-      return { success: false, error: queueError.message };
-    }
-
-    return { success: true };
-  } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-    return { success: false, error: errorMessage };
-  }
+/** When a 429 parked this account's comment reads, the time they resume (0 if not parked). */
+function v2ReadsPausedUntil(metadata: unknown): number {
+  const until = (metadata as Record<string, unknown> | null)?.v2_comment_reads_paused_until;
+  const t = typeof until === 'string' ? Date.parse(until) : NaN;
+  return Number.isFinite(t) ? t : 0;
 }
 
-/**
- * Initiate an AI chatbot conversation for a qualifying lead.
- * Generates the initial AI message, queues it, and creates
- * an ai_chatbot_conversations record.
- */
-async function initiateAiChatbot(
-  supabase: SupabaseClient,
-  lead: { id: string; campaign_id: string; commenter_id: string },
-  campaign: Campaign,
-  commenterName: string,
-  commenterHeadline: string | null,
-  commentText: string,
-  supabaseUrl: string,
-  accountId?: string,
-  /** When provided, skip AI generation — use this pre-built message as the opening DM
-   *  and seed the conversation history with it. Useful when the template DM (with lead magnet link)
-   *  should be sent first, with AI handling follow-up replies only. */
-  prebuiltMessage?: string,
-): Promise<{ success: boolean; error?: string }> {
-  try {
-    let initialMessage: string;
-    let inputTokens = 0;
-    let outputTokens = 0;
-
-    if (prebuiltMessage) {
-      // Template DM already queued by caller — just use it for conversation seeding
-      initialMessage = prebuiltMessage;
-    } else {
-      // Get OpenRouter API key
-      const { data: apiKeyData } = await supabase
-        .from('api_keys')
-        .select('key_encrypted')
-        .eq('organization_id', campaign.organization_id)
-        .eq('provider', 'openrouter')
-        .single();
-
-      const chatbotModelIsOllama = isOllamaModel(campaign.ai_chatbot_model as string | undefined);
-      if (!apiKeyData && !chatbotModelIsOllama) {
-        return { success: false, error: 'No OpenRouter API key configured' };
-      }
-
-      const encKey = Deno.env.get('ENCRYPTION_KEY')!;
-      const openRouterKey = apiKeyData ? await decryptApiKey(apiKeyData.key_encrypted, encKey) : '';
-
-      // Fetch ICP score from lead (already scored earlier in the pipeline)
-      const { data: leadData } = await supabase
-        .from('unipile_leads')
-        .select('icp_score, icp_score_reasoning')
-        .eq('id', lead.id)
-        .single();
-
-      const icpScore = leadData?.icp_score ?? 50;
-      const icpReasoning = leadData?.icp_score_reasoning ?? 'No ICP scoring performed';
-
-      // Generate initial AI message
-      const aiModel = chatbotModel(campaign.ai_chatbot_model);
-      const result = await generateInitialAiMessage(
-        {
-          commenterName,
-          commenterHeadline,
-          commentText,
-          icpScore,
-          icpReasoning,
-          chatbotInstructions: campaign.ai_chatbot_instructions || 'Be helpful and guide the conversation.',
-          brandVoice: campaign.brand_voice || null,
-        },
-        openRouterKey,
-        aiModel,
-        supabaseUrl,
-        { supabase, organizationId: campaign.organization_id },
-      );
-      initialMessage = result.message;
-      inputTokens = result.inputTokens;
-      outputTokens = result.outputTokens;
-
-      // Queue the AI-generated message
-      const dmDelaySeconds = campaign.dm_delay_seconds || 30;
-      const scheduledFor = new Date(Date.now() + dmDelaySeconds * 1000).toISOString();
-
-      const { error: queueError } = await supabase
-        .from('unipile_message_queue')
-        .insert({
-          campaign_id: campaign.id,
-          lead_id: lead.id,
-          account_id: accountId || campaign.account.id,
-          organization_id: campaign.organization_id,
-          recipient_platform_id: lead.commenter_id,
-          recipient_name: commenterName,
-          message_text: initialMessage,
-          scheduled_for: scheduledFor,
-          status: 'pending',
-        });
-
-      if (queueError) {
-        return { success: false, error: `Failed to queue AI message: ${queueError.message}` };
-      }
-    }
-
-    // Fetch ICP score for chatbot context
-    const { data: leadData } = await supabase
-      .from('unipile_leads')
-      .select('icp_score, icp_score_reasoning')
-      .eq('id', lead.id)
-      .single();
-
-    const icpScore = leadData?.icp_score ?? 50;
-    const icpReasoning = leadData?.icp_score_reasoning ?? 'No ICP scoring performed';
-
-    // Build chatbot system prompt
-    const systemPrompt = buildChatbotSystemPrompt({
-      commenterName,
-      commenterHeadline,
-      commentText,
-      icpScore,
-      icpReasoning,
-      chatbotInstructions: campaign.ai_chatbot_instructions || 'Be helpful and guide the conversation.',
-      brandVoice: campaign.brand_voice || null,
-    });
-
-    // Create ai_chatbot_conversations record
-    const leadContext = {
-      commenterName,
-      commenterHeadline,
-      commentText,
-      icpScore,
-      icpReasoning,
-    };
-
-    const conversationHistory = [
-      { role: 'assistant', content: initialMessage, timestamp: new Date().toISOString() },
-    ];
-
-    const { error: convError } = await supabase
-      .from('ai_chatbot_conversations')
-      .insert({
-        organization_id: campaign.organization_id,
-        campaign_id: campaign.id,
-        lead_id: lead.id,
-        status: 'active',
-        turn_count: 1,
-        max_turns: campaign.ai_chatbot_max_turns || 10,
-        system_prompt: systemPrompt,
-        conversation_history: conversationHistory,
-        lead_context: leadContext,
-        total_input_tokens: inputTokens,
-        total_output_tokens: outputTokens,
-        last_ai_response_at: new Date().toISOString(),
-      });
-
-    if (convError) {
-      console.error(`[Poll Comments] Failed to create AI conversation record: ${convError.message}`);
-      // Message is already queued, so we still count this as partial success
-    }
-
-    // Update lead status to ai_chatting
-    await supabase.from('unipile_leads').update({
-      status: 'ai_chatting',
-      ai_conversation_active: true,
-      ai_conversation_turn_count: 1,
-    }).eq('id', lead.id);
-
-    // ================================================================
-    // Activate AI agent on CRM conversation (inbox autopilot path)
-    // ================================================================
-    if (campaign.agent_profile_id) {
-      try {
-        // The account the lead commented on decides the inbox channel.
-        const { data: leadAccount } = await supabase
-          .from('unipile_accounts').select('provider').eq('id', accountId || campaign.account?.id || '').maybeSingle();
-        const leadChannel = leadAccount?.provider === 'INSTAGRAM' ? 'instagram' : 'linkedin';
-        // 1. Find or create CRM contact for this lead
-        let crmContactId: string | null = null;
-
-        const { data: existingIdentity } = await supabase
-          .from('crm_contact_identities')
-          .select('contact_id')
-          .eq('organization_id', campaign.organization_id)
-          .eq('platform_user_id', lead.commenter_id)
-          .eq('channel', leadChannel)
-          .maybeSingle();
-
-        if (existingIdentity) {
-          crmContactId = existingIdentity.contact_id;
-        } else {
-          // Create CRM contact + identity
-          const { data: newContact } = await supabase
-            .from('crm_contacts')
-            .insert({
-              organization_id: campaign.organization_id,
-              display_name: commenterName,
-              first_name: commenterName.split(' ')[0] || commenterName,
-              last_name: commenterName.split(' ').slice(1).join(' ') || null,
-              source: leadChannel,
-              status: 'active',
-            })
-            .select('id')
-            .single();
-
-          if (newContact) {
-            crmContactId = newContact.id;
-            await supabase.from('crm_contact_identities').insert({
-              organization_id: campaign.organization_id,
-              contact_id: newContact.id,
-              channel: leadChannel,
-              platform_user_id: lead.commenter_id,
-              platform_username: commenterName,
-            });
-          }
-        }
-
-        if (crmContactId) {
-          // 2. Get or create CRM conversation
-          const { data: crmConversationId } = await supabase.rpc('get_or_create_conversation', {
-            p_org_id: campaign.organization_id,
-            p_contact_id: crmContactId,
-            p_channel: leadChannel,
-            p_channel_account_id: accountId || campaign.account?.id || null,
-            p_external_conversation_id: null,
-            p_external_participant_id: lead.commenter_id,
-            p_mailbox_id: null,
-          });
-
-          if (crmConversationId) {
-            // 3. Activate AI on the conversation
-            await supabase.from('crm_conversations').update({
-              ai_enabled: true,
-              agent_profile_id: campaign.agent_profile_id,
-              metadata: {
-                lead_magnet_campaign_id: campaign.id,
-                lead_id: lead.id,
-              },
-            }).eq('id', crmConversationId);
-
-            // 4. Backfill CRM references on the lead
-            await supabase.from('unipile_leads').update({
-              crm_contact_id: crmContactId,
-              crm_conversation_id: crmConversationId,
-            }).eq('id', lead.id);
-
-            // 5. Log the outbound DM as a CRM message so autopilot has conversation context
-            // Use 'queued' status — the DM is in unipile_message_queue but not yet delivered.
-            // process-dm-queue will update to 'sent' after successful Unipile API delivery.
-            await supabase.from('crm_messages').insert({
-              organization_id: campaign.organization_id,
-              conversation_id: crmConversationId,
-              contact_id: crmContactId,
-              direction: 'outbound',
-              sender_type: 'ai',
-              content: initialMessage,
-              content_type: 'text',
-              status: 'queued',
-              ai_generated: !prebuiltMessage, // template DMs are not AI-generated
-              metadata: { source: 'lead_magnet', campaign_id: campaign.id },
-            });
-
-            console.log(`[Poll Comments] AI activated on CRM conversation ${crmConversationId} with agent profile ${campaign.agent_profile_id}`);
-          }
-        }
-      } catch (crmErr) {
-        // Non-critical — the chatbot record is already created
-        console.error(`[Poll Comments] CRM AI activation error (non-fatal):`, crmErr);
-      }
-    }
-
-    console.log(`[Poll Comments] AI chatbot initiated for lead ${lead.id} — ${prebuiltMessage ? 'template DM + AI follow-up' : 'AI-generated opening'}`);
-    return { success: true };
-  } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-    console.error(`[Poll Comments] AI chatbot initiation error: ${errorMessage}`);
-    return { success: false, error: errorMessage };
-  }
+/** The v2 account's own member id, stored at connect time (metadata.unipile_v2.user_id). */
+function ownV2UserId(metadata: unknown): string | null {
+  const v2 = ((metadata as Record<string, unknown> | null)?.unipile_v2 ?? {}) as Record<string, unknown>;
+  return typeof v2.user_id === 'string' && v2.user_id ? v2.user_id : null;
 }
+
 
 /**
  * Fetch all comments with cursor-based pagination using direct REST API
@@ -1783,7 +803,7 @@ function extractCommentData(comment: UnipileComment, provider: string): {
   }
 
   // Fallback for unexpected formats
-  const anyComment = comment as Record<string, unknown>;
+  const anyComment = comment as unknown as Record<string, unknown>;
   const fallbackId = (anyComment.id || anyComment.provider_id) as string | undefined;
   const authorDetails = anyComment.author_details as Record<string, unknown> | undefined;
   const authorObj = typeof anyComment.author === 'object' ? anyComment.author as Record<string, unknown> : undefined;

@@ -31,6 +31,8 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { useAddApiKey } from "@/hooks/useAddApiKey";
 import { FUNCTIONS_URL } from "@/config/site";
+import { ConnectCloudflareDialog } from "@/components/email/infrastructure/ConnectCloudflareDialog";
+import { DATA_PROVIDER_LINKS } from "@/config/data-provider-links";
 
 interface AddApiKeyDialogProps {
   open: boolean;
@@ -49,6 +51,7 @@ const PROVIDERS = [
   // Data & scraping
   { value: "apify", label: "Apify", description: "For web scraping", category: "Data & Scraping" },
   { value: "youtube", label: "YouTube API", description: "For YouTube content access", category: "Data & Scraping" },
+  { value: "oxylabs", label: "Oxylabs", description: "Web API: reads funding news and VC fund websites for VC referrals", category: "Data & Scraping" },
   // CRM & Social
   { value: "leadconnector", label: "LeadConnector", description: "For social media publishing (requires socialplanner/account.readonly scope)", category: "CRM & Social" },
   { value: "unipile", label: "Unipile", description: "For multi-channel messaging (LinkedIn, WhatsApp, Telegram, etc.)", category: "CRM & Social" },
@@ -59,6 +62,8 @@ const PROVIDERS = [
   { value: "prospeo", label: "Prospeo", description: "Email finder and verification", category: "Contact Enrichment" },
   { value: "moltsets", label: "MoltSets", description: "LinkedIn identity resolution", category: "Contact Enrichment" },
   { value: "quickenrich", label: "QuickEnrich", description: "Email, phone & domain search — similar to MoltSets", category: "Contact Enrichment" },
+  { value: "blitzapi", label: "BlitzAPI", description: "People and company search, verified work emails, US phones, hiring signals", category: "Contact Enrichment" },
+  { value: "getleads", label: "GetLeads", description: "Contact, company and local business search, enrichment, email verification, funding signals", category: "Contact Enrichment" },
   // Email infrastructure
   { value: "zapmail", label: "ZapMail", description: "Mailbox provisioning & domain management", category: "Email Infrastructure" },
   // Email verification
@@ -69,6 +74,8 @@ const PROVIDERS = [
   { value: "pexels", label: "Pexels", description: "Stock video footage for B-roll", category: "Content Generation" },
   // Domain registrars
   { value: "porkbun", label: "Porkbun", description: "Domain registrar — auto DNS & URL forwarding", category: "Domain Registrar" },
+  // Cloudflare is stored in dns_providers, not api_keys: picking it opens the Cloudflare connect flow.
+  { value: "cloudflare", label: "Cloudflare", description: "Managed DNS: publishes sending-domain records for you", category: "Domain Registrar" },
 ];
 
 const PROVIDER_HELP: Record<string, {
@@ -137,7 +144,7 @@ const PROVIDER_HELP: Record<string, {
   apify: {
     description: "Apify is a web scraping and automation platform. Note: Apify API keys expire every 90 days and will need to be refreshed.",
     steps: [
-      { text: "Create an account at", link: { url: "https://apify.com", label: "apify.com" } },
+      { text: "Create an account at", link: { url: DATA_PROVIDER_LINKS.apify.signupUrl, label: DATA_PROVIDER_LINKS.apify.label } },
       { text: "Go to", link: { url: "https://console.apify.com/account/integrations", label: "Account → Integrations" } },
       { text: "Copy your Personal API Token" },
     ],
@@ -209,7 +216,7 @@ const PROVIDER_HELP: Record<string, {
   moltsets: {
     description: "MoltSets resolves LinkedIn profiles to business emails.",
     steps: [
-      { text: "Create an account at", link: { url: "https://tolt.link/aca", label: "moltsets.com" } },
+      { text: "Create an account at", link: { url: DATA_PROVIDER_LINKS.moltsets.signupUrl, label: DATA_PROVIDER_LINKS.moltsets.label } },
       { text: "Go to your dashboard's API section" },
       { text: "Copy your API key" },
       { text: "Pick the plan that matches your subscription below" },
@@ -218,11 +225,29 @@ const PROVIDER_HELP: Record<string, {
   quickenrich: {
     description: "QuickEnrich finds emails, phones and company contacts via LinkedIn URL, company domain, name, or email reverse-lookup. One credit only when a result is returned.",
     steps: [
-      { text: "Create an account at", link: { url: "https://app.quickenrich.io", label: "quickenrich.io" } },
+      { text: "Create an account at", link: { url: DATA_PROVIDER_LINKS.quickenrich.signupUrl, label: DATA_PROVIDER_LINKS.quickenrich.label } },
       { text: "Contact QuickEnrich support to get your API key" },
       { text: "Copy your API key" },
       { text: "API docs:", link: { url: "https://app.quickenrich.io/docs", label: "app.quickenrich.io/docs" } },
       { text: "Pick Standard or GTM Unlimited below to match your subscription" },
+    ],
+  },
+  blitzapi: {
+    description: "BlitzAPI searches people and companies, finds verified work emails and US phones from LinkedIn URLs, and finds companies by the jobs they post. A lookup that finds nothing costs nothing.",
+    steps: [
+      { text: "Create an account at", link: { url: DATA_PROVIDER_LINKS.blitzapi.signupUrl, label: DATA_PROVIDER_LINKS.blitzapi.label } },
+      { text: "Open API keys in your dashboard and create a key" },
+      { text: "Copy your API key" },
+      { text: "API docs:", link: { url: "https://docs.blitz-api.ai", label: "docs.blitz-api.ai" } },
+    ],
+  },
+  getleads: {
+    description: "GetLeads searches 500M+ contacts, companies and US local businesses (Google Maps), enriches from LinkedIn, email or name, verifies emails and lists funding signals. Counts are free; you pay per record returned.",
+    steps: [
+      { text: "Create an account at", link: { url: DATA_PROVIDER_LINKS.getleads.signupUrl, label: DATA_PROVIDER_LINKS.getleads.label } },
+      { text: "Open", link: { url: "https://app.getleads.io/api-keys", label: "API keys" } },
+      { text: "Create a key (it starts with glb_live_) and copy it" },
+      { text: "API docs:", link: { url: "https://www.getleads.io/docs", label: "getleads.io/docs" } },
     ],
   },
   zernio: {
@@ -267,6 +292,14 @@ const PROVIDER_HELP: Record<string, {
       { text: "Copy your API key" },
     ],
   },
+  oxylabs: {
+    description: "Oxylabs Web API. Used to read funding announcements and VC fund websites (portfolio and team pages) when you look up your customers' investors.",
+    steps: [
+      { text: "Sign up at", link: { url: "https://developers.oxylabs.io/products/web-api", label: "oxylabs.io" } },
+      { text: "Copy your Web API key from the Oxylabs dashboard and paste it here" },
+      { text: "Older Web Scraper API account? Paste the API username here and its password below" },
+    ],
+  },
   porkbun: {
     description: "Porkbun domain registrar. Allows automatic DNS record setup and URL forwarding for your email sending domains.",
     steps: [
@@ -281,6 +314,7 @@ const PROVIDER_HELP: Record<string, {
 export function AddApiKeyDialog({ open, onOpenChange, defaultProvider }: AddApiKeyDialogProps) {
   const addApiKey = useAddApiKey();
   const [selectedProvider, setSelectedProvider] = useState<string>("");
+  const [showCloudflare, setShowCloudflare] = useState(false);
   // Alibaba's dsnUrl field triples as: undefined (international default),
   // 'cn' (mainland default), or a literal base URL (dedicated/workspace
   // endpoint, e.g. a private Model Studio deployment). This tracks which of
@@ -322,6 +356,7 @@ export function AddApiKeyDialog({ open, onOpenChange, defaultProvider }: AddApiK
   };
 
   return (
+    <>
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-md">
         <DialogHeader>
@@ -341,6 +376,11 @@ export function AddApiKeyDialog({ open, onOpenChange, defaultProvider }: AddApiK
                   <FormLabel>Provider</FormLabel>
                   <Select
                     onValueChange={(value) => {
+                      if (value === "cloudflare") {
+                        onOpenChange(false);
+                        setShowCloudflare(true);
+                        return;
+                      }
                       field.onChange(value);
                       setSelectedProvider(value);
                       form.setValue("plan", undefined);
@@ -456,12 +496,12 @@ export function AddApiKeyDialog({ open, onOpenChange, defaultProvider }: AddApiK
               render={({ field }) => (
                 <FormItem>
                   <FormLabel>
-                    {selectedProvider === "ollama" ? "API Key (required for Ollama Cloud)" : "API Key"}
+                    {selectedProvider === "ollama" ? "API Key (required for Ollama Cloud)" : selectedProvider === "oxylabs" ? "API key (or Web Scraper API username)" : "API Key"}
                   </FormLabel>
                   <FormControl>
                     <Input
                       type="password"
-                      placeholder={selectedProvider === "ollama" ? "Leave empty for a self-hosted server without auth" : "Enter your API key"}
+                      placeholder={selectedProvider === "ollama" ? "Leave empty for a self-hosted server without auth" : selectedProvider === "oxylabs" ? "Your Oxylabs API key" : "Enter your API key"}
                       {...field}
                     />
                   </FormControl>
@@ -736,6 +776,23 @@ export function AddApiKeyDialog({ open, onOpenChange, defaultProvider }: AddApiK
               />
             )}
 
+            {selectedProvider === "oxylabs" && (
+              <FormField
+                control={form.control}
+                name="secondaryKey"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>Web Scraper API password (optional)</FormLabel>
+                    <FormControl>
+                      <Input type="password" placeholder="Leave empty when you pasted an API key" {...field} />
+                    </FormControl>
+                    <FormDescription>Only for older Web Scraper API accounts. Checking your key makes one small request on your account.</FormDescription>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+            )}
+
             {selectedProvider === "porkbun" && (
               <FormField
                 control={form.control}
@@ -775,5 +832,7 @@ export function AddApiKeyDialog({ open, onOpenChange, defaultProvider }: AddApiK
         </Form>
       </DialogContent>
     </Dialog>
+    <ConnectCloudflareDialog open={showCloudflare} onOpenChange={setShowCloudflare} />
+    </>
   );
 }

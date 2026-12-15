@@ -60,12 +60,11 @@ export function KeyboardShortcutsHelp({
             <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-2">
               Actions
             </h4>
-            <Shortcut keys="e" label="Close / Reopen" />
+            <Shortcut keys="e" label="Done, then next conversation" />
             <Shortcut keys="f" label="Toggle favorite" />
             <Shortcut keys="m" label="Toggle mute" />
-            <Shortcut keys="s" label="Snooze" />
+            <Shortcut keys="s" label="Snooze until tomorrow, then next" />
             <Shortcut keys="r" label="Reply" />
-            <Shortcut keys="n" label="Toggle note mode" />
           </div>
 
           {/* Bulk */}
@@ -75,7 +74,7 @@ export function KeyboardShortcutsHelp({
             </h4>
             <Shortcut keys="x" label="Select / deselect" />
             <Shortcut keys="Esc" label="Clear selection" />
-            <Shortcut keys="i" label="Toggle contact details" />
+            <Shortcut keys="i" label="Toggle lead details" />
             <Shortcut keys="?" label="Show this help" />
           </div>
         </div>

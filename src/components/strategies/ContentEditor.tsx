@@ -152,6 +152,7 @@ export function ContentEditor({
     if (!dialog) return;
 
     const handleClose = () => {
+      dialog.close();
       setIsExpanded(false);
       setDialogMounted(false);
       onFullscreenChange?.(false);
@@ -236,8 +237,8 @@ export function ContentEditor({
 
   // Render the toolbar
   const renderToolbar = (isFullscreen: boolean, popoverContainer?: HTMLElement | null) => (
-    <div className="flex items-center justify-between gap-2 pb-2 border-b mb-2">
-      <div className="flex items-center gap-1">
+    <div className={cn("flex items-center justify-between gap-2 pb-2 border-b mb-2", isFullscreen && "shrink-0 flex-wrap justify-start sm:justify-between")}>
+      <div className={cn("flex items-center gap-1", isFullscreen && "contents sm:flex sm:flex-wrap")}>
         {/* Mode Toggle */}
         <div className="flex items-center rounded-md border bg-muted/30 p-0.5 mr-2">
           <Button
@@ -290,7 +291,7 @@ export function ContentEditor({
           <span className="text-xs">{isFullscreen ? "Exit Fullscreen" : "Fullscreen"}</span>
         </Button>
       </div>
-      <div className="flex items-center gap-1">
+      <div className={cn("flex items-center gap-1", isFullscreen && "contents sm:flex")}>
         <Button
           type="button"
           variant="outline"
@@ -307,8 +308,11 @@ export function ContentEditor({
   );
 
   // Render the editor content
-  const renderEditorContent = (height: string, isFullscreen: boolean) => (
-    <div style={{ height }} className="flex flex-col">
+  const renderEditorContent = (isFullscreen: boolean) => (
+    <div
+      style={isFullscreen ? undefined : { height: minHeight }}
+      className={cn("flex flex-col", isFullscreen && "min-h-0 flex-1")}
+    >
       {mode === "plain" ? (
         /* Plain Text Mode - Simple textarea with scroll */
         <div className="h-full rounded-lg border overflow-hidden flex flex-col">
@@ -415,22 +419,18 @@ export function ContentEditor({
       {/* Normal (non-fullscreen) editor */}
       <div className={cn("flex flex-col bg-background", className)}>
         {renderToolbar(false)}
-        {renderEditorContent(minHeight, false)}
+        {renderEditorContent(false)}
       </div>
 
       {/* Fullscreen dialog - uses native HTML dialog element */}
       <dialog
         ref={dialogRef}
-        className="fixed inset-0 w-full h-full max-w-none max-h-none m-0 p-6 bg-background border-none outline-none"
-        style={{
-          width: '100vw',
-          height: '100vh',
-        }}
+        className="fixed inset-0 h-dvh w-full max-w-none max-h-none m-0 p-3 sm:p-6 bg-background border-none outline-none"
         onClick={(e) => e.stopPropagation()}
       >
         <div ref={dialogContentRef} className="flex flex-col h-full bg-background">
           {renderToolbar(true, dialogMounted ? dialogRef.current : undefined)}
-          {renderEditorContent("calc(100vh - 80px)", true)}
+          {renderEditorContent(true)}
         </div>
       </dialog>
     </>

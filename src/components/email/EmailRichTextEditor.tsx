@@ -7,9 +7,12 @@ import Highlight from "@tiptap/extension-highlight";
 import TextAlign from "@tiptap/extension-text-align";
 import Link from "@tiptap/extension-link";
 import DOMPurify from "dompurify";
+import * as PopoverPrimitive from "@radix-ui/react-popover";
+import type { Editor } from "@tiptap/react";
 import { Textarea } from "@/components/ui/textarea";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Input } from "@/components/ui/input";
+import { Button } from "@/components/ui/button";
 import {
   Select,
   SelectContent,
@@ -45,6 +48,7 @@ import {
   normalizeEmailEditorHtml,
   plainTextToEmailEditorHtml,
   rehydrateEmailEditorHtml,
+  stripListItemMarkers,
 } from "@/lib/email-editor-html";
 
 const FONT_SIZES = [
@@ -106,6 +110,7 @@ function stripEmptyListItems(html: string): string {
     const hasMedia = li.querySelector("img, a, table");
     if (!hasText && !hasMedia) li.remove();
   });
+  stripListItemMarkers(container);
   return container.innerHTML;
 }
 
@@ -126,6 +131,35 @@ function unwrapEditorTokenChips(html: string): string {
       return token?.[2] || "";
     }
   );
+}
+
+/**
+ * Pasted HTML carries the source page's text color, background and font size.
+ * Copying from a dark UI (ChatGPT, Slack, the app itself in dark mode) brings
+ * near-white text that is invisible on the recipient's white email background:
+ * one inbox reply went out as rgb(250,250,250) on white. Drop those styles on
+ * paste so pasted text inherits the email's defaults; bold, italics, links and
+ * lists survive, and the toolbar's color/size pickers still work afterwards.
+ */
+const PASTE_STRIPPED_STYLES = /^(color|background|background-color|font-size|font-family)$/i;
+
+function stripPastedTextStyles(html: string): string {
+  const container = document.createElement("div");
+  container.innerHTML = html;
+  container.querySelectorAll<HTMLElement>("[style]").forEach((el) => {
+    for (const prop of Array.from(el.style)) {
+      if (PASTE_STRIPPED_STYLES.test(prop)) el.style.removeProperty(prop);
+    }
+    if (!el.getAttribute("style")?.trim()) el.removeAttribute("style");
+  });
+  container.querySelectorAll("font").forEach((font) => {
+    font.removeAttribute("color");
+    font.removeAttribute("face");
+    font.removeAttribute("size");
+  });
+  container.querySelectorAll("[bgcolor]").forEach((el) => el.removeAttribute("bgcolor"));
+  stripListItemMarkers(container);
+  return container.innerHTML;
 }
 
 function serializeEmailTemplate(html: string): string {
@@ -170,6 +204,108 @@ function ToolbarButton({
         {label}
       </TooltipContent>
     </Tooltip>
+  );
+}
+
+/** "acme.com" → "https://acme.com"; keeps mailto:/tel:/http(s): and {{variable}} URLs as typed. */
+function normalizeLinkUrl(raw: string): string {
+  const url = raw.trim();
+  if (!url) return "";
+  if (/^(https?:|mailto:|tel:)/i.test(url) || url.startsWith("{{") || url.startsWith("#")) return url;
+  if (/^[^\s@/]+@[^\s@/]+\.[^\s@/]+$/.test(url)) return `mailto:${url}`;
+  return `https://${url.replace(/^\/+/, "")}`;
+}
+
+interface LinkDraft {
+  from: number;
+  to: number;
+  originalText: string;
+  text: string;
+  url: string;
+  isImage: boolean;
+  isExisting: boolean;
+}
+
+/** Snapshot what the link dialog edits: the existing link under the cursor, the selection, or an empty insert point. */
+function readLinkDraft(editor: Editor): LinkDraft {
+  if (editor.isActive("linkableImage")) {
+    const { from, to } = editor.state.selection;
+    const href = (editor.getAttributes("linkableImage").href as string) || "";
+    return { from, to, originalText: "", text: "", url: href, isImage: true, isExisting: !!href };
+  }
+  const isExisting = editor.isActive("link");
+  if (isExisting) editor.chain().extendMarkRange("link").run();
+  const { from, to } = editor.state.selection;
+  const text = editor.state.doc.textBetween(from, to, " ");
+  const url = isExisting ? (editor.getAttributes("link").href as string) || "" : "";
+  return { from, to, originalText: text, text, url, isImage: false, isExisting };
+}
+
+function LinkDialog({
+  draft,
+  onDraftChange,
+  onApply,
+  onRemove,
+  onCancel,
+}: {
+  draft: LinkDraft;
+  onDraftChange: (draft: LinkDraft) => void;
+  onApply: () => void;
+  onRemove: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <form
+      className="space-y-2"
+      onSubmit={(e) => {
+        e.preventDefault();
+        onApply();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          onCancel();
+        }
+      }}
+    >
+      <p className="text-xs font-medium text-muted-foreground">
+        {draft.isImage ? "Link this image" : draft.isExisting ? "Edit link" : "Insert link"}
+      </p>
+      {!draft.isImage && (
+        <Input
+          value={draft.text}
+          onChange={(e) => onDraftChange({ ...draft, text: e.target.value })}
+          placeholder="Text to display"
+          aria-label="Link text"
+          className="h-8 text-sm"
+        />
+      )}
+      <Input
+        autoFocus
+        value={draft.url}
+        onChange={(e) => onDraftChange({ ...draft, url: e.target.value })}
+        placeholder="https://example.com"
+        aria-label="Link URL"
+        className="h-8 text-sm"
+      />
+      <div className="flex items-center justify-between gap-2 pt-1">
+        {draft.isExisting ? (
+          <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs text-destructive" onClick={onRemove}>
+            Remove link
+          </Button>
+        ) : (
+          <span />
+        )}
+        <div className="flex items-center gap-1">
+          <Button type="button" variant="outline" size="sm" className="h-7 px-2 text-xs" onClick={onCancel}>
+            Cancel
+          </Button>
+          <Button type="submit" variant="cta" size="sm" className="h-7 px-3 text-xs" disabled={!draft.url.trim()}>
+            Apply
+          </Button>
+        </div>
+      </div>
+    </form>
   );
 }
 
@@ -236,6 +372,9 @@ export const EmailRichTextEditor = forwardRef<EmailRichTextEditorHandle, EmailRi
     const [sourceDraft, setSourceDraft] = useState("");
     const fileInputRef = useRef<HTMLInputElement>(null);
     const { uploadImage, isUploading } = useEmailImageUpload();
+    const [linkDraft, setLinkDraft] = useState<LinkDraft | null>(null);
+    // Read by the editor's keymap (created once) so Cmd/Ctrl+K always opens the latest dialog.
+    const openLinkDialogRef = useRef<() => void>(() => {});
 
     const editor = useEditor({
       extensions: [
@@ -247,6 +386,9 @@ export const EmailRichTextEditor = forwardRef<EmailRichTextEditorHandle, EmailRi
         Link.configure({
           openOnClick: false,
           autolink: true,
+          // Pasting a URL over selected text turns that text into the link.
+          linkOnPaste: true,
+          defaultProtocol: "https",
           HTMLAttributes: { rel: "noopener noreferrer", target: "_blank" },
         }),
         VariableChip,
@@ -258,6 +400,15 @@ export const EmailRichTextEditor = forwardRef<EmailRichTextEditorHandle, EmailRi
         onChange(serializeEmailTemplate(editor.getHTML()), "html");
       },
       editorProps: {
+        transformPastedHTML: stripPastedTextStyles,
+        handleKeyDown: (_view, event) => {
+          if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "k") {
+            event.preventDefault();
+            openLinkDialogRef.current();
+            return true;
+          }
+          return false;
+        },
         attributes: {
           "aria-label": "Reply message",
           class: cn("email-rte-content focus:outline-none p-3", fillHeight && "min-h-full text-[15px] leading-relaxed"),
@@ -306,27 +457,52 @@ export const EmailRichTextEditor = forwardRef<EmailRichTextEditorHandle, EmailRi
       onChange(serializeEmailTemplate(editor.getHTML()), "html");
     };
 
-    const handleLinkClick = () => {
-      if (editor.isActive("linkableImage")) {
-        const current = (editor.getAttributes("linkableImage").href as string) || "";
-        const url = window.prompt("Link URL for this image (leave empty to remove):", current);
-        if (url === null) return;
-        editor
-          .chain()
-          .focus()
-          .updateAttributes("linkableImage", { href: url.trim() || null })
-          .run();
-        return;
-      }
+    const openLinkDialog = () => {
+      if (view !== "edit") return;
+      setLinkDraft(readLinkDraft(editor));
+    };
+    openLinkDialogRef.current = openLinkDialog;
 
-      const current = (editor.getAttributes("link").href as string) || "";
-      const url = window.prompt("Link URL (leave empty to remove):", current);
-      if (url === null) return;
-      if (!url.trim()) {
-        editor.chain().focus().extendMarkRange("link").unsetLink().run();
-        return;
+    const closeLinkDialog = () => {
+      setLinkDraft(null);
+      editor.commands.focus();
+    };
+
+    const applyLink = () => {
+      if (!linkDraft) return;
+      const href = normalizeLinkUrl(linkDraft.url);
+      if (!href) return;
+      const { from, to } = linkDraft;
+      if (linkDraft.isImage) {
+        editor.chain().focus().setNodeSelection(from).updateAttributes("linkableImage", { href }).run();
+      } else {
+        const text = linkDraft.text.trim() ? linkDraft.text : linkDraft.url.trim();
+        if (from !== to && text === linkDraft.originalText) {
+          // Text untouched: link the selection in place so its bold/italic etc. survive.
+          editor.chain().focus().setTextSelection({ from, to }).setLink({ href }).run();
+        } else {
+          const end = from + text.length;
+          editor
+            .chain()
+            .focus()
+            .insertContentAt({ from, to }, { type: "text", text, marks: [{ type: "link", attrs: { href } }] })
+            .setTextSelection(end)
+            .unsetMark("link")
+            .run();
+        }
       }
-      editor.chain().focus().extendMarkRange("link").setLink({ href: url.trim() }).run();
+      setLinkDraft(null);
+    };
+
+    const removeLink = () => {
+      if (!linkDraft) return;
+      const { from, to } = linkDraft;
+      if (linkDraft.isImage) {
+        editor.chain().focus().setNodeSelection(from).updateAttributes("linkableImage", { href: null }).run();
+      } else {
+        editor.chain().focus().setTextSelection({ from, to }).unsetLink().run();
+      }
+      setLinkDraft(null);
     };
 
     const handleImageButtonClick = () => {
@@ -350,6 +526,8 @@ export const EmailRichTextEditor = forwardRef<EmailRichTextEditorHandle, EmailRi
     const isEmpty = editor.isEmpty;
 
     return (
+      <PopoverPrimitive.Root open={!!linkDraft} onOpenChange={(open) => { if (!open) setLinkDraft(null); }}>
+      <PopoverPrimitive.Anchor asChild>
       <div className={cn("space-y-0", fillHeight && "flex h-full min-h-0 flex-1 flex-col", className)}>
         <input
           ref={fileInputRef}
@@ -461,9 +639,9 @@ export const EmailRichTextEditor = forwardRef<EmailRichTextEditorHandle, EmailRi
           />
           <ToolbarButton
             icon={LinkIcon}
-            label="Insert Link"
-            isActive={editor.isActive("link")}
-            onClick={handleLinkClick}
+            label="Insert link (Ctrl/Cmd+K)"
+            isActive={editor.isActive("link") || !!linkDraft}
+            onClick={openLinkDialog}
             disabled={view !== "edit"}
           />
           <ToolbarButton
@@ -534,6 +712,19 @@ export const EmailRichTextEditor = forwardRef<EmailRichTextEditorHandle, EmailRi
           </div>
         )}
       </div>
+      </PopoverPrimitive.Anchor>
+      <PopoverContent side="top" align="start" className="w-80 max-w-[calc(100vw-2rem)] p-3">
+        {linkDraft && (
+          <LinkDialog
+            draft={linkDraft}
+            onDraftChange={setLinkDraft}
+            onApply={applyLink}
+            onRemove={removeLink}
+            onCancel={closeLinkDialog}
+          />
+        )}
+      </PopoverContent>
+      </PopoverPrimitive.Root>
     );
   }
 );

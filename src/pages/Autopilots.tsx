@@ -1,8 +1,11 @@
 import { useMemo } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { AlertTriangle, CalendarClock, Pause, Play, Plus } from "lucide-react";
+import { AlertTriangle, Pause, Play, Plus } from "lucide-react";
 import { AppLayout } from "@/components/AppLayout";
+import { HubNav } from "@/components/hub/HubNav";
 import { PageHeader } from "@/components/PageHeader";
+import { EmptyState } from "@/components/EmptyState";
+import { SurfaceCard } from "@/components/surfaces";
 import { UserProfileMenu } from "@/components/UserProfileMenu";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -10,7 +13,8 @@ import { UpgradePrompt } from "@/components/UpgradePrompt";
 import { PlatformIcon, getPlatformConfig } from "@/components/autopilot/PlatformBadge";
 import { useAutopilotRotationHistory, useAutopilots, useToggleAutopilotStatus } from "@/hooks/useAutopilots";
 import { useBlueprints } from "@/hooks/useBlueprints";
-import { useConnectedAccounts, type ConnectedAccount } from "@/hooks/useConnectedAccounts";
+import type { ConnectedAccount } from "@/hooks/useConnectedAccounts";
+import { usePublishingAccounts } from "@/hooks/useScheduler";
 import { useAutopilotFuel } from "@/hooks/useIdeaFeeds";
 import { useFeatureAccess } from "@/hooks/useFeatureAccess";
 import { describeSchedule, firstRunAt } from "@/lib/autopilot-schedule";
@@ -39,9 +43,10 @@ function startOfToday(): Date {
 export default function Autopilots() {
   const navigate = useNavigate();
   const { hasFeature, showUpgradePrompts } = useFeatureAccess();
-  const { data: autopilots, isLoading } = useAutopilots();
+  const { data: autopilots, isLoading, isError, refetch } = useAutopilots();
   const { data: blueprints = [] } = useBlueprints();
-  const { accounts } = useConnectedAccounts();
+  // Names come from every account (a GHL copy included); idle rows only from the ones that can be picked.
+  const { all: accounts, offered } = usePublishingAccounts();
   const { data: fuel = [] } = useAutopilotFuel();
   const toggleStatus = useToggleAutopilotStatus();
 
@@ -101,7 +106,7 @@ export default function Autopilots() {
   }, [active, projected, colorOf, blueprintById]);
 
   const usedAccounts = new Set(active.flatMap((a) => (a.destinations ?? []).filter((d) => d.enabled).map((d) => d.account_id)));
-  const idle = accounts.filter((a) => a.isActive && a.isValid && !usedAccounts.has(a.id));
+  const idle = offered.filter((a) => a.isActive && a.isValid && !usedAccounts.has(a.id));
   const accountRows = [...rows.keys()].filter((id) => id !== DRAFTS);
   const clashCell = (posts: CellPost[]) =>
     posts.some((p, i) => posts.some((q, j) => j !== i && q.autopilotId !== p.autopilotId && Math.abs(q.at.getTime() - p.at.getTime()) <= 60 * 60_000));
@@ -156,18 +161,22 @@ export default function Autopilots() {
       <div className="flex-1 p-6 lg:p-8">
         <div className="mx-auto max-w-[1400px] space-y-8">
           <PageHeader
-            icon={CalendarClock}
+            concept="autopilots"
             title="Autopilots"
             description="Each autopilot posts a mix of your blueprints to your accounts on a schedule."
             actions={
-              <Button variant="cta" asChild>
-                <Link to={newAutopilotPath()}>
-                  <Plus className="mr-2 h-4 w-4" />
-                  New autopilot
-                </Link>
-              </Button>
+              list.length > 0 ? (
+                <Button variant="outline" asChild>
+                  <Link to={newAutopilotPath()}>
+                    <Plus className="mr-2 h-4 w-4" />
+                    New autopilot
+                  </Link>
+                </Button>
+              ) : undefined
             }
           />
+
+          <HubNav />
 
           {isLoading ? (
             <div className="space-y-4">
@@ -177,24 +186,35 @@ export default function Autopilots() {
                 <Skeleton className="h-56" />
               </div>
             </div>
+          ) : isError ? (
+            <SurfaceCard>
+              <EmptyState
+                concept="autopilots"
+                title="Couldn't load your autopilots"
+                actions={<Button variant="outline" onClick={() => void refetch()}>Try again</Button>}
+              />
+            </SurfaceCard>
           ) : list.length === 0 ? (
-            <div className="space-y-3 rounded-xl border border-dashed p-12 text-center">
-              <h2 className="text-xl font-semibold">No autopilots yet</h2>
-              <p className="mx-auto max-w-lg text-muted-foreground">
-                Pick the accounts to post to, the days and times, and which blueprints take turns. It writes each post from your ideas and posts it on time, or keeps it as a draft for you.
-              </p>
-              <Button variant="cta" asChild>
-                <Link to={newAutopilotPath()}>
-                  <Plus className="mr-2 h-4 w-4" />
-                  Start your first autopilot
-                </Link>
-              </Button>
-            </div>
+            <SurfaceCard>
+              <EmptyState
+                concept="autopilots"
+                title="Put your posting on autopilot"
+                description="Choose your accounts, blueprints, and posting schedule. You can have posts go out automatically or keep them as drafts to review."
+                actions={
+                  <Button variant="outline" asChild>
+                    <Link to={newAutopilotPath()}>
+                      <Plus className="mr-2 h-4 w-4" />
+                      Start your first autopilot
+                    </Link>
+                  </Button>
+                }
+              />
+            </SurfaceCard>
           ) : (
             <>
               <section className="space-y-3" aria-labelledby="week-heading">
-                <div className="flex flex-wrap items-baseline justify-between gap-3">
-                  <h2 id="week-heading" className="text-base font-semibold">Next 7 days, by account</h2>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <h2 id="week-heading" className="text-[15px] font-semibold tracking-tight">Next 7 days, by account</h2>
                   <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
                     {active.map((a) => (
                       <span key={a.id} className="inline-flex items-center gap-1.5">
@@ -205,9 +225,9 @@ export default function Autopilots() {
                   </div>
                 </div>
                 {active.length === 0 ? (
-                  <p className="rounded-lg border bg-card p-4 text-sm text-muted-foreground">Every autopilot is paused, so nothing goes out this week.</p>
+                  <SurfaceCard className="p-4 text-sm text-muted-foreground">Every autopilot is paused, so nothing goes out this week.</SurfaceCard>
                 ) : (
-                  <div className="overflow-x-auto rounded-xl border bg-card">
+                  <SurfaceCard className="overflow-x-auto">
                     <div className="min-w-[960px]">
                       <div className="grid grid-cols-[200px_repeat(7,minmax(0,1fr))] border-b bg-muted/40 text-xs">
                         <div className="px-3 py-2 text-muted-foreground">Account</div>
@@ -263,7 +283,7 @@ export default function Autopilots() {
                         </div>
                       ))}
                     </div>
-                  </div>
+                  </SurfaceCard>
                 )}
                 <p className="text-xs text-muted-foreground">
                   Your local time. Days-and-times autopilots post on the minute; older "every N hours" ones post around the times shown. Paused autopilots aren't shown.
@@ -271,7 +291,7 @@ export default function Autopilots() {
               </section>
 
               <section className="space-y-3" aria-labelledby="plans-heading">
-                <h2 id="plans-heading" className="text-base font-semibold">Your autopilots</h2>
+                <h2 id="plans-heading" className="text-[15px] font-semibold tracking-tight">Your autopilots</h2>
                 <div className="grid gap-4 md:grid-cols-2 2xl:grid-cols-3">
                   {list.map((a) => {
                     const isActive = a.status === "active";
@@ -316,9 +336,11 @@ export default function Autopilots() {
                     }
 
                     return (
-                      <article
+                      <SurfaceCard
                         key={a.id}
-                        className="flex cursor-pointer flex-col gap-4 rounded-xl border bg-card p-5 transition-shadow hover:shadow-md"
+                        role="article"
+                        interactive
+                        className="flex flex-col gap-4 p-5"
                         onClick={() => navigate(autopilotPath(a))}
                       >
                         <div className="flex items-start justify-between gap-3">
@@ -406,7 +428,7 @@ export default function Autopilots() {
                             </span>
                           </div>
                         ))}
-                      </article>
+                      </SurfaceCard>
                     );
                   })}
                 </div>

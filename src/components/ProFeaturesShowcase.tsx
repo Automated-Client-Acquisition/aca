@@ -10,7 +10,6 @@ import {
   ExternalLink,
   TrendingUp,
   Clock,
-  Infinity,
   ArrowRight,
   AlertTriangle,
   Megaphone,

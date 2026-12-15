@@ -55,6 +55,12 @@ async function fetchSegmentPage(
   if (error) throw error;
   return data as unknown as SegmentPage;
 }
+/**
+ * A statement timeout (57014) gets one more try, which a now-warm cache often answers; more would
+ * only repeat the same 8s wait. Anything else keeps the usual three.
+ */
+const segmentRetry = (failures: number, error: unknown) =>
+  (error as { code?: string } | null)?.code === "57014" ? failures < 1 : failures < 3;
 
 function contactResult(result: SegmentPage): SmartListContactsResult {
   return {
@@ -77,11 +83,13 @@ export function useSmartListContacts(listId: string | null, options?: UseSmartLi
     },
     enabled: !!listId && !!currentOrganization,
     refetchInterval: options?.refetchInterval,
+    retry: segmentRetry,
   });
 }
 
 export interface SmartListContactIdsInput extends Omit<UseSmartListContactsOptions, "page" | "pageSize" | "refetchInterval"> {
-  listId: string;
+  /** null: everyone in the org, narrowed by viewCriteria. */
+  listId: string | null;
   /** Omit to select all matches; first N respects the table's exact ordering. */
   limit?: number;
 }
@@ -127,6 +135,7 @@ export function useFilteredContacts(criteria: SmartListFilterCriteria | null, op
     },
     enabled: !!currentOrganization && !!criteria && Object.keys(criteria).length > 0,
     staleTime: 10000,
+    retry: segmentRetry,
     refetchInterval: options?.refetchInterval,
   });
 }

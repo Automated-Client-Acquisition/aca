@@ -77,7 +77,7 @@ export default function ZernioConnectComplete() {
               </Button>
             ) : (
               <Button variant="cta" asChild>
-                <Link to="/scheduler">Back to the Scheduler</Link>
+                <Link to="/calendar">Back to the Calendar</Link>
               </Button>
             )}
           </div>

@@ -1,310 +1,398 @@
-/* Supporting public routes use the same visual system while retaining their
-   reading layouts, live data tables, stage diagrams and form behavior. */
+/* ============================================================================
+   Supporting Public Routes (/how-we-work, /quote, /book, /playbooks/:slug,
+   /signals, /blog/:slug, /about/cedric-seguela) — Carbon & Warm Alabaster
+   ============================================================================ */
+
 .mkt-page.mkt-methodology,
 .mkt-page.mkt-quote,
 .mkt-page.mkt-book {
-  --hw-find: #317d80;
-  --hw-qualify: #378471;
-  --hw-enrich: #637d47;
-  --hw-reach: #b87920;
-  --hw-amplify: #8066ae;
-  --hw-convert: #dc6c47;
-  --hw-compound: #ac8d36;
-  --font-hand: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --hw-find: #1d4ed8;
+  --hw-qualify: #0f766e;
+  --hw-enrich: #157347;
+  --hw-reach: #b45309;
+  --hw-amplify: #4f46e5;
+  --hw-convert: #d9462f;
+  --hw-compound: #936020;
+  --font-hand: "Bricolage Grotesque", "Inter", system-ui, sans-serif;
 }
+
 .mkt-page .hw-hero {
-  padding-block: 64px 54px;
+  padding-block: 52px 48px;
 }
+
 .mkt-page .hw-hero__h {
-  font-size: clamp(34px, 3.9vw, 54px);
-  font-weight: 700;
-  line-height: 1.13;
-  letter-spacing: -0.04em;
+  font-family: var(--font-display);
+  font-size: clamp(34px, 4vw, 54px);
+  font-weight: 750;
+  line-height: 1.08;
+  letter-spacing: -0.038em;
 }
+
 .mkt-page .hw-hero__h em {
   font-style: normal;
+  color: var(--ed-coral);
 }
+
 .mkt-page .hw-hero__sub {
   max-width: 660px;
-  line-height: 1.7;
+  line-height: 1.65;
+  color: var(--ink-2);
 }
+
 .mkt-page :is(.hw-video, .hw-cal, .qz) {
-  border: 1px solid #dedfd5;
-  border-radius: 18px;
-  box-shadow: 0 12px 32px rgb(37 37 35 / 6%);
+  border: 1px solid rgba(21, 22, 25, 0.1);
+  border-radius: 22px;
+  box-shadow:
+    0 2px 6px rgba(21, 22, 25, 0.04),
+    0 20px 44px -18px rgba(21, 22, 25, 0.1);
 }
+
 .mkt-page .qz {
-  background: #fff;
+  background: #ffffff;
 }
+
 .mkt-page .qz__n {
-  color: #bc6444;
+  color: var(--ed-coral);
 }
+
 .mkt-page .qz__opt {
-  border-radius: 9px;
-  border-color: #dfe1d7;
+  border-radius: 10px;
+  border-color: rgba(21, 22, 25, 0.14);
 }
+
 .mkt-page .qz__opt--on {
-  border-color: #dc6c47;
-  background: #fff2e8;
-  color: #252523;
+  border-color: var(--ed-coral);
+  background: rgba(217, 70, 47, 0.06);
+  color: var(--ink);
 }
+
 .mkt-page .qz__legend {
-  font-size: 17px;
+  font-family: var(--font-display);
+  font-size: 18px;
+  letter-spacing: -0.02em;
 }
+
 .mkt-page .qz__note {
   font-family: var(--font-sans);
-  font-size: 12px;
+  font-size: 12.5px;
   letter-spacing: 0;
 }
+
 .mkt-page .hw-signals {
-  border-color: #dedfd5;
-  border-radius: 16px;
+  border-color: rgba(21, 22, 25, 0.1);
+  border-radius: 20px;
   overflow: hidden;
-  background: #fff;
+  background: #ffffff;
 }
+
 .mkt-page :is(.hw-signal__when, .hw-agent__role) {
-  font-size: 23px;
+  font-family: var(--font-display);
+  font-size: 22px;
   line-height: 1.25;
-  font-weight: 600;
+  font-weight: 700;
+  letter-spacing: -0.025em;
 }
+
 .mkt-page .hw-signal__k {
+  font-family: var(--font-mono);
   font-size: 11px;
   letter-spacing: 0.07em;
 }
+
 .mkt-page .hw-agent {
-  border-radius: 14px;
-  border-color: #dedfd5;
-  background: #fff;
+  border-radius: 16px;
+  border-color: rgba(21, 22, 25, 0.1);
+  background: #ffffff;
 }
+
 .mkt-page .hw-agent__does {
   font-size: 14px;
 }
+
 .mkt-page .hw-steps2 h3 {
-  font-size: 23px;
-  font-weight: 600;
+  font-family: var(--font-display);
+  font-size: 22px;
+  font-weight: 700;
   letter-spacing: -0.025em;
-}
-.mkt-page .hw-phase {
-  border-color: #dedfd5;
-}
-.mkt-page .hw-phase__label {
-  top: 108px;
-}
-.mkt-page .hw-split__col {
-  border-radius: 14px;
-  border-color: #dedfd5;
-}
-.mkt-page .hw-faq {
-  border-top-color: #dedfd5;
-}
-.mkt-page .hw-faq__q {
-  font-size: 17px;
 }
 
-/* Long-form articles keep their narrower measure and strong section contrast. */
+.mkt-page .hw-phase {
+  border-color: rgba(21, 22, 25, 0.1);
+}
+
+.mkt-page .hw-phase__label {
+  top: 100px;
+}
+
+.mkt-page .hw-split__col {
+  border-radius: 16px;
+  border-color: rgba(21, 22, 25, 0.1);
+  background: #ffffff;
+}
+
+.mkt-page .hw-faq {
+  border-top-color: rgba(21, 22, 25, 0.1);
+}
+
+.mkt-page .hw-faq__q {
+  font-family: var(--font-display);
+  font-size: 17px;
+  letter-spacing: -0.015em;
+}
+
+/* ---------- Long-form Blog Articles (/blog/:slug) ---------- */
 .pillar.aca-marketing.mkt-page {
-  --ink-3: #505950;
-  --ink-4: #697267;
-  --ink-5: #92998b;
+  --surface: #f6f4ef;
+  --ink: #151619;
+  --ink-2: #25262b;
+  --ink-3: #4a4b4e;
+  --ink-4: #686863;
+  --ink-5: #8c8c86;
+  --line: rgba(21, 22, 25, 0.09);
+  --mark: #d9462f;
   --gutter: 44px;
+  background-color: #f6f4ef;
 }
+
 .mkt-page.mkt-article .topbar {
-  background: rgb(255 249 239 / 96%);
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border-bottom: 1px solid rgba(21, 22, 25, 0.09);
 }
+
 .mkt-page.mkt-article .topbar__inner {
-  min-height: 68px;
+  min-height: 64px;
 }
-.mkt-page.mkt-article .topbar__cta,
+
+.mkt-page.mkt-article .topbar__cta {
+  background: #121316;
+  color: #ffffff !important;
+  border: 1px solid #121316;
+  border-radius: 10px;
+  padding: 0 16px;
+  height: 38px;
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 4px 12px -2px rgba(18, 19, 22, 0.22);
+}
+
 .mkt-page.mkt-article .topbar__cta:hover {
-  background: #f2c351;
-  color: #252523;
-  border: 1px solid #e1b240;
-  border-radius: 8px;
+  background: #25272c;
+  color: #ffffff !important;
+  border-color: #25272c;
 }
+
 .mkt-page.mkt-article .article {
-  padding-top: 48px;
+  padding-top: 40px;
 }
+
 .mkt-page.mkt-article .cover {
-  padding: 48px;
+  padding: 44px;
   gap: 36px;
-  border-radius: 20px;
-  background: #fff;
+  border-radius: 22px;
+  background: #ffffff;
+  border: 1px solid rgba(21, 22, 25, 0.09);
+  box-shadow:
+    0 2px 6px rgba(21, 22, 25, 0.03),
+    0 18px 40px -20px rgba(21, 22, 25, 0.08);
 }
+
 .mkt-page.mkt-article .cover__title {
-  font-size: clamp(34px, 3.7vw, 52px);
-  font-family: var(--font-sans);
-  font-weight: 700;
-  letter-spacing: -0.04em;
+  font-size: clamp(32px, 3.6vw, 48px);
+  font-family: var(--font-display);
+  font-weight: 750;
+  letter-spacing: -0.038em;
+  color: #151619;
 }
+
 .mkt-page.mkt-article .cover__title em {
   font-style: normal;
+  color: var(--ed-coral);
 }
+
 .mkt-page.mkt-article .prose {
   font-size: 17px;
+  color: #36373b;
 }
+
 .mkt-page.mkt-article .prose :is(h2, h3) {
-  font-family: var(--font-sans);
+  font-family: var(--font-display);
   font-style: normal;
-  font-weight: 650;
-  letter-spacing: -0.025em;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  color: #151619;
 }
+
 .mkt-page.mkt-article .prose h2 {
-  font-size: clamp(29px, 3vw, 36px);
-  line-height: 1.2;
+  font-size: clamp(27px, 2.8vw, 34px);
+  line-height: 1.18;
 }
+
 .mkt-page.mkt-article .prose h3 {
   font-size: 22px;
-  line-height: 1.35;
+  line-height: 1.3;
 }
+
 .mkt-page.mkt-article .prose :is(h2, h3) em {
   font-style: normal;
 }
+
+.mkt-page.mkt-article .cta-block {
+  background: #121316 !important;
+  border-radius: 22px !important;
+}
+
 .mkt-page.mkt-article .prose .cta-block__title,
 .mkt-page.mkt-article .cta-block__title {
-  color: #fff;
-  font-size: clamp(27px, 3vw, 36px);
+  color: #faf9f6;
+  font-family: var(--font-display);
+  font-size: clamp(26px, 2.8vw, 34px);
 }
+
 .mkt-page.mkt-article .cta-block a {
-  color: #fff;
+  background: #ffffff !important;
+  color: #121316 !important;
+  border-radius: 12px !important;
+  font-weight: 600 !important;
 }
+
 .mkt-page.mkt-article .rcard__title {
-  font-family: var(--font-sans);
-  font-weight: 600;
+  font-family: var(--font-display);
+  font-weight: 700;
   font-style: normal;
+  font-size: 21px;
+  letter-spacing: -0.025em;
+}
+
+/* ---------- Personalized Playbooks (/playbooks/:slug) ---------- */
+.mkt-page.mkt-playbook .pb-spec {
+  background: transparent;
+}
+
+.mkt-page.mkt-playbook .pb-spec__h1 {
+  font-family: var(--font-display);
+  font-weight: 750;
+  font-size: clamp(36px, 4.2vw, 56px);
+  letter-spacing: -0.04em;
+}
+
+.mkt-page.mkt-playbook .pb-spec__h1 em {
+  font-style: normal;
+  color: var(--ed-coral);
+}
+
+.mkt-page.mkt-playbook .pb-spec__meta {
+  border: 1px solid rgba(21, 22, 25, 0.1);
+  border-radius: 22px;
+  background: #ffffff;
+  box-shadow:
+    0 2px 6px rgba(21, 22, 25, 0.04),
+    0 20px 44px -18px rgba(21, 22, 25, 0.1);
+}
+
+.mkt-page.mkt-playbook .pb-spec__cta-h2 {
+  font-family: var(--font-display);
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.18;
+  letter-spacing: -0.03em;
+}
+
+.mkt-page.mkt-playbook .pb-spec__cta {
+  background: #121316;
+  color: #ffffff !important;
+  border: 1px solid #121316;
+  border-radius: 12px;
+  font-weight: 600;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 4px 12px -2px rgba(18, 19, 22, 0.22);
+}
+
+.mkt-page.mkt-playbook .pb-spec__cta:hover {
+  background: #25272c;
+  color: #ffffff !important;
+}
+
+.mkt-page.mkt-playbook .pb-chapter__title {
+  font-size: clamp(28px, 3vw, 38px);
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-style: normal;
+  letter-spacing: -0.034em;
+}
+
+.mkt-page.mkt-playbook .pb-chapter__body :is(h2, h3) {
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-style: normal;
+}
+
+.mkt-page.mkt-playbook .pb-chapter__body h2 {
+  font-size: 29px;
+}
+
+.mkt-page.mkt-playbook .pb-chapter__body h3 {
   font-size: 22px;
 }
 
-/* Personalized playbooks retain chapter navigation and all generation controls. */
-.mkt-page.mkt-playbook .pb-spec {
-  background: #fff9ef;
-}
-.mkt-page.mkt-playbook .pb-spec__h1 {
-  font-weight: 700;
-  font-size: clamp(36px, 4.2vw, 60px);
-}
-.mkt-page.mkt-playbook .pb-spec__h1 em {
-  font-style: normal;
-}
-.mkt-page.mkt-playbook .pb-spec__meta {
-  border: 1px solid #dedfd5;
-  border-radius: 16px;
-  background: #fff;
-}
-.mkt-page.mkt-playbook .pb-spec__cta-h2 {
-  font-size: 27px;
-  font-weight: 650;
-  line-height: 1.2;
-}
-.mkt-page.mkt-playbook .pb-spec__cta {
-  background: #f2c351;
-  color: #252523;
-  border: 1px solid #e1b240;
-  border-radius: 9px;
-}
-.mkt-page.mkt-playbook .pb-spec__cta:hover {
-  background: #f6cc68;
-}
-.mkt-page.mkt-playbook .pb-chapter__title {
-  font-size: clamp(29px, 3vw, 40px);
-  font-family: var(--font-sans);
-  font-weight: 650;
-  font-style: normal;
-}
-.mkt-page.mkt-playbook .pb-chapter__body :is(h2, h3) {
-  font-family: var(--font-sans);
-  font-weight: 650;
-  font-style: normal;
-}
-.mkt-page.mkt-playbook .pb-chapter__body h2 {
-  font-size: 30px;
-}
-.mkt-page.mkt-playbook .pb-chapter__body h3 {
-  font-size: 23px;
-}
 .mkt-page.mkt-playbook .pb-toc {
-  top: 104px;
+  top: 96px;
 }
 
-/* Data-rich public signal views keep their type colors and gated states. */
-.mkt-page.public-signals {
-  background: #fff9ef;
-}
-.mkt-page.public-signals .signals-board {
-  border-color: #dedfd5;
-  border-radius: 16px;
-}
-.mkt-page.public-signals
-  :is(.signals-how__card, .company-people, .company-timeline) {
-  border-color: #dedfd5;
-  background: #fff;
-  border-radius: 14px;
-}
-.mkt-page.public-signals .company-section-title {
-  font-size: 20px;
-  line-height: 1.3;
-}
-.mkt-page.public-signals .company-hero {
-  border-color: #dedfd5;
-}
-.mkt-page.public-signals :is(.signals-selectbar__add, .company-people__cta) {
-  background: #f2c351;
-  color: #252523;
-  border-color: #e1b240;
-}
-.mkt-page.public-signals .signals-selectbar__add:hover {
-  background: #f6cc68;
-}
+/* ---------- Public Signals (/signals & /signals/c/:slug) ---------- */
+/* Styled directly in src/styles/public-signals.css */
 
+/* ---------- Author Profile (/about/cedric-seguela) ---------- */
 .mkt-page.mkt-profile > section {
   padding-inline: 24px;
 }
+
 .mkt-page.mkt-profile .prose h2 {
-  font-size: 30px;
-  font-weight: 650;
+  font-family: var(--font-display);
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
 }
+
 .mkt-page.mkt-profile .prose p {
-  color: #505950;
+  color: var(--ink-2);
 }
+
 .mkt-page.mkt-profile .prose a {
-  color: #bc5938;
-}
-.mkt-page.mkt-profile .mkt-chrome .mkt-footer__col h2 {
-  font-size: 13px;
-  font-weight: 650;
-  letter-spacing: 0;
+  color: var(--ed-coral);
 }
 
 @media (max-width: 700px) {
   .mkt-page .hw-hero {
-    padding-block: 46px 36px;
+    padding-block: 36px 32px;
   }
   .mkt-page .hw-hero__h {
-    font-size: 34px;
+    font-size: 32px;
   }
   .mkt-page .hw-hero__sub {
     font-size: 16px;
   }
   .mkt-page .qz {
-    padding-inline: 22px;
+    padding-inline: 20px;
   }
   .mkt-page .hw-phase__label {
-    top: 90px;
+    top: 86px;
   }
   .mkt-page.mkt-article .article {
-    padding-inline: 20px;
+    padding-inline: 16px;
   }
   .mkt-page.mkt-article .cover {
-    padding: 28px 24px;
-    gap: 26px;
-  }
-  .mkt-page.mkt-article .topbar__inner {
-    padding-inline: 20px;
-    gap: 16px;
+    padding: 26px 22px;
+    gap: 24px;
   }
   .mkt-page.mkt-playbook .pb-spec__h1 {
-    font-size: 36px;
+    font-size: 34px;
   }
   .mkt-page.mkt-playbook .pb-toc {
-    top: 68px;
+    top: 80px;
   }
 }

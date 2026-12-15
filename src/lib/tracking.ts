@@ -36,6 +36,10 @@ const LINKEDIN_CONVERSIONS: Partial<Record<FunnelEvent, string | undefined>> = {
 
 /** The funnel, in order. Keep this list short - every event should be one you'd act on. */
 export type FunnelEvent =
+  | "outreach_preview_started"
+  | "outreach_preview_ready"
+  | "prospect_preview_ready"
+  | "checkout_open_failed"
   | "wizard_viewed"      // landed on /get-started
   | "wizard_started"     // clicked through the welcome screen
   | "lead_captured"      // gave us name + email + website
@@ -64,6 +68,7 @@ declare global {
 }
 
 let initialised = false;
+const pendingEvents: { event: FunnelEvent; params?: Record<string, unknown> }[] = [];
 
 const CONSENT_KEY = "aca:tracking-consent";
 
@@ -144,6 +149,7 @@ export function initTracking(): void {
   try { loadMeta(); } catch (e) { console.warn("[tracking] meta init failed", e); }
   try { loadGoogle(); } catch (e) { console.warn("[tracking] google init failed", e); }
   try { loadLinkedIn(); } catch (e) { console.warn("[tracking] linkedin init failed", e); }
+  for (const pending of pendingEvents.splice(0)) track(pending.event, pending.params);
 }
 
 /**
@@ -154,6 +160,11 @@ export function initTracking(): void {
  */
 export function track(event: FunnelEvent, params?: Record<string, unknown>): void {
   if (typeof window === "undefined" || !hasTrackingConsent()) return;
+  if (!initialised) {
+    // Rendering can emit a funnel event before deferred pixels initialise.
+    if (pendingEvents.length < 50) pendingEvents.push({ event, params });
+    return;
+  }
   try {
     // Meta - standard event where one fits, custom otherwise.
     if (window.fbq) {
@@ -165,6 +176,11 @@ export function track(event: FunnelEvent, params?: Record<string, unknown>): voi
     // GA4 gets every event by its funnel name; Google Ads gets the ones we bid on.
     if (window.gtag) {
       window.gtag("event", event, params || {});
+      // This connected GA4 property already defines `conversion` as a key event.
+      // Route the trial outcome to GA4 explicitly, without firing an Ads conversion.
+      if (event === "trial_started" && GA4_ID) {
+        window.gtag("event", "conversion", { ...params, send_to: GA4_ID, conversion_type: "trial_started" });
+      }
       const label = GOOGLE_ADS_LABELS[event];
       if (label) window.gtag("event", "conversion", { send_to: label, ...(params || {}) });
     }

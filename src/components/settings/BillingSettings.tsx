@@ -239,15 +239,16 @@ export function BillingSettings() {
           )}
 
           {/* No subscription state at all */}
-          {!status && (
+          {(!status || status === "pending_checkout") && (
             <div className="border border-border rounded-lg p-4 space-y-3">
               <div className="text-sm">
                 <div className="font-semibold mb-1">Start your free trial</div>
                 <p className="text-muted-foreground">
-                  3 days free. No card required to start. Pick a plan when you're ready to keep it running.
+                  3 days free, then $67/month. Card required, $0 today, cancel any time before day 3.
+                  In the ACA Skool community? You can unlock Pro free on the next screen.
                 </p>
               </div>
-              <Button onClick={() => (window.location.href = "/get-started")}>
+              <Button variant="cta" onClick={() => (window.location.href = "/get-started")}>
                 Start free trial
               </Button>
             </div>

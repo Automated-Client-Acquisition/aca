@@ -12,8 +12,8 @@
 </p>
 
 <p align="center">
-  Cold email, LinkedIn, buying signals, one inbox and AI content in a single workspace.<br>
-  It replaces Instantly, HeyReach and Gojiberry. Run it yourself for free, or let us host it for $67 a month.
+  Clay-style enrichment tables, buying signals, AI agents &amp; workflows, cold email, LinkedIn, one inbox and content in a single workspace.<br>
+  It replaces Clay, Instantly, HeyReach and Gojiberry. Run it yourself for free, or let us host it for $67 a month.
 </p>
 
 <p align="center">
@@ -30,38 +30,54 @@
   <a href="https://www.automatedclientacquisition.com/pricing"><img src="https://img.shields.io/badge/hosted-%2467%2Fmonth-f2c351" alt="Hosted: $67/month"></a>
 </p>
 
-> [!NOTE]
-> The code is being prepared for release here. Before it lands we are rotating keys, building a
-> clean database baseline you can create from scratch, and writing a Docker Compose setup.
-> **Star or watch the repo** to hear when it ships. The [hosted version](https://www.automatedclientacquisition.com/get-started) is live today.
+## Four subscriptions, one workspace
 
-## Three subscriptions, one workspace
-
-Most outbound teams pay for a cold email tool, a LinkedIn tool and a lead-finding tool, then
-copy leads between them. ACA does all three jobs on the same contact record, so the buying signal
-that found a lead, the LinkedIn connection request, the email follow-up and the reply all sit in
-one place.
+Most outbound teams pay for a data-enrichment table, a cold email tool, a LinkedIn tool and a
+buying-signal tool, then glue them together with CSVs and webhooks. ACA runs all four on the same
+contact record, so the table that found and enriched a lead, the buying signal, the LinkedIn
+touch, the email follow-up and the reply all sit in one place.
 
 | You pay for | To do | Their price | In ACA |
 |---|---|---|---|
-| **Instantly** | Cold email: sequences, mailbox rotation, warmup, a shared inbox | $47/mo for 5,000 emails, $97/mo for 125,000 | Email sequences with mailbox rotation, a warmup network that checks inbox placement, and one inbox for every reply |
-| **HeyReach** | LinkedIn outreach from several accounts | $79 per LinkedIn sender per month | LinkedIn campaigns (connection requests, messages, InMail) across your connected accounts, with email steps in the same sequence |
-| **Gojiberry** | Finding warm leads from buying signals | $99 per user per month, plus $59 per extra AI agent | Buying signals (hiring, funding, acquisitions, leadership changes, growth) and the people engaging with your posts or a competitor's, scored against your ICP |
+| **Clay** | Lead tables, enrichment waterfalls, AI research columns, webhooks | Starts at $149/mo (Starter) to $349/mo+ (Explorer) | **ACA Tables**: Clay-style grid with runnable AI web-research columns, people &amp; company finders, HTTP/API imports, inbound webhooks, auto-run rules and direct routing to outreach |
+| **Instantly** | Cold email: sequences, mailbox rotation, warmup, a shared inbox | $47/mo for 5,000 emails, $97/mo for 125,000 | Email sequences with sender groups &amp; mailbox rotation, a warmup network that checks inbox placement, and one inbox for every reply |
+| **HeyReach** | LinkedIn outreach from several accounts | $79 per LinkedIn sender per month | LinkedIn campaigns (connection requests, messages, InMail) across your connected accounts, with email steps in the same workflow |
+| **Gojiberry** | Finding warm leads from buying signals | $99 per user per month, plus $59 per extra AI agent | Scheduled signal tables (hiring, funding, acquisitions, leadership changes, growth) and people engaging with your or a competitor's posts, qualified with AI |
 
-A team of three, each with their own LinkedIn account, sending 20,000 cold emails a month, pays
-**$631 a month** for those three tools: Instantly $97, HeyReach 3 × $79 and Gojiberry 3 × $99.
-Add a fourth person and the bill grows again. ACA is **$67 a month hosted** or **$0 on your own
-servers**, with unlimited seats and no per-sender platform fee.
+A team of three, each with their own LinkedIn account, enriching leads and sending 20,000 cold
+emails a month, pays **$780–$980+ a month** across those four tools (Clay $149–$349, Instantly $97,
+HeyReach 3 × $79, Gojiberry 3 × $99). Add a fourth person and the bill grows again. ACA is
+**$67 a month hosted** or **$0 on your own servers**, with unlimited seats and no per-sender
+platform fee.
 
-<sub>Prices from each vendor's pricing page on 2 November 2026, monthly billing; Gojiberry's
-per-user price is from its [pricing guide](https://help.gojiberry.ai/en/articles/12960396-gojiberry-pricing-explained).
+<sub>Prices from each vendor's pricing page, monthly billing; Gojiberry's per-user price is from its
+[pricing guide](https://help.gojiberry.ai/en/articles/12960396-gojiberry-pricing-explained).
 With any of these tools, including ACA, you still pay for your mailboxes and domains, your AI
-model usage, and the provider that connects LinkedIn, WhatsApp and Telegram accounts (Unipile).
-ACA adds no markup on any of them.</sub>
+model usage (or your own Claude / Gemini runner), enrichment providers (BlitzAPI, GetLeads,
+QuickEnrich, Oxylabs) and the provider that connects LinkedIn, WhatsApp and Telegram accounts
+(Unipile). ACA adds no markup on any of them.</sub>
 
 ## What's inside
 
 <table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>ACA Tables (Clay-style enrichment &amp; signals)</h3>
+      <p>Build lead tables from buying signals, people &amp; company finders, paginated APIs,
+      inbound webhooks or CSVs. Add runnable AI web-research columns, waterfall enrichment
+      (BlitzAPI, GetLeads, QuickEnrich, Oxylabs), rule-builder filters and auto-run, then route
+      qualifying rows straight into sequences, campaigns or workflows.</p>
+      <img src=".github/assets/aca-tables.png" alt="ACA Tables with buying signals, enrichment, AI research, ICP fit and routing to outreach">
+    </td>
+    <td width="50%" valign="top">
+      <h3>Workflows &amp; AI agents</h3>
+      <p>Combine triggers (qualifying table rows, LinkedIn keyword comments, positive replies) with
+      reusable AI agents, plain-language <em>If ICP Fit</em> branches, multi-channel outreach and
+      CRM actions on one visual graph. Run AI steps on OpenRouter or your own Claude or Gemini
+      subscription runner.</p>
+      <img src=".github/assets/ai-agents-workflows.png" alt="Visual workflow graph with If ICP Fit branching, AI agents and CRM deal creation">
+    </td>
+  </tr>
   <tr>
     <td width="50%" valign="top">
       <h3>Cold email sequences</h3>
@@ -95,23 +111,22 @@ ACA adds no markup on any of them.</sub>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>Content in your voice</h3>
-      <p>Turn one idea into a LinkedIn post, a carousel and a short video, review the drafts, and
-      schedule them on one calendar for LinkedIn, Instagram, Facebook, TikTok, YouTube, Google
-      Business, Threads, Pinterest and X (through your own Zernio key). Autopilots keep posting on
-      a plan you set, the scheduling agent fills the empty slots, and each post's reach and
-      engagement come back.</p>
+      <h3>Content &amp; Creative Strategist</h3>
+      <p>Scan Meta Ads, SaaS ad libraries and LinkedIn winners into structured angles, hooks and
+      visual concepts. Turn one idea into a post, carousel or short video, and schedule across
+      LinkedIn, Instagram, Facebook, TikTok, YouTube, Google Business, Threads, Pinterest and X
+      (with your own Zernio key) on one calendar with autopilots and analytics.</p>
       <img src=".github/assets/content-farming.png" alt="One idea turned into a post, a carousel and a short video">
     </td>
     <td width="50%" valign="top">
       <h3>Also in the box</h3>
       <ul>
-        <li>One inbox for LinkedIn, email, WhatsApp, Telegram and SMS, with AI reply drafts</li>
-        <li>Lead sourcing: a shared lead pool, LinkedIn and Sales Navigator search import, CSV</li>
-        <li>Enrichment and email verification before anything is sent</li>
-        <li>A suppression list, unsubscribe and bounce handling, and sends that stop on reply</li>
-        <li>CRM with contacts, deals and a pipeline report</li>
-        <li>REST API, CLI, MCP server and n8n node, so Claude, Codex or your own agents can run campaigns and schedule posts</li>
+        <li>Unified inbox for LinkedIn, email, WhatsApp, Telegram and SMS, with scheduled replies, intent corrections, AI reply drafts and direct CRM deal creation</li>
+        <li>Audiences with dynamic segments, editable person &amp; company records, deals pipeline and reports</li>
+        <li>Lead sourcing via ACA Tables: People &amp; Company Finders, VC portfolio referrals, Apify post engagement, HTTP/API imports, webhooks and CSV</li>
+        <li>Suppression list, unsubscribe &amp; bounce handling, hacked-mailbox phishing detection and sends that stop on reply</li>
+        <li>Managed Meta lead campaigns &amp; Page comment workflows, plus Twilio SMS &amp; WhatsApp onboarding</li>
+        <li>REST API, CLI, MCP server and n8n node, so Claude, Codex or your own agents can run tables, campaigns and posts</li>
       </ul>
     </td>
   </tr>
@@ -237,8 +252,8 @@ includes support from the team. Before you send, read the [acceptable use policy
 ### ACA Network
 
 Some things can't be self-hosted because they rely on shared infrastructure: the warmup network
-(the more mailboxes join, the better it works for everyone), the shared lead pool, and Microsoft
-365 tenants. A self-hosted install uses them through the
+(the more mailboxes join, the better it works for everyone) and Microsoft 365 tenants. A
+self-hosted install uses them through the
 [ACA Network API](https://www.automatedclientacquisition.com/developers) with an approved account:
 bring your own mailboxes into warmup today, with tenant and mailbox ordering next.
 

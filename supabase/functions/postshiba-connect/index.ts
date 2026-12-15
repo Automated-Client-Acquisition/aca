@@ -10,7 +10,20 @@
  *                 domains into the new tenant; switching tenant or cluster re-keys
  *                 the org's PostShiba senders with the new credential.
  *   - status:     the org's connection, re-validated against PostShiba every 6h
- *   - disconnect: disable the SMTP credential and remove the connection
+ *   - disconnect: disable the SMTP credentials and remove the connection
+ *   - team_clusters:  the team's clusters (stored key), flagged when already added
+ *   - add_cluster:    send through another cluster of the same team: create an SMTP
+ *                     credential for the org's tenant on it. Domains pick their cluster
+ *                     (postshiba-provision set_domain_cluster); new domains use the default.
+ *   - remove_cluster: drop an added cluster no domain uses (never the default)
+ *   - set_default_cluster: the cluster new domains use
+ *
+ * A sending domain belongs to the tenant; the SMTP credential is bound to
+ * (cluster, tenant), so it is what picks the cluster. The connection's cluster
+ * columns are the default cluster. Every cluster the org sends through, the default
+ * included, has a postshiba_connection_clusters row with its own credential.
+ * Connecting again with another cluster, tenant or team resets the org to that one
+ * cluster. Plan: tasks/postshiba-multi-cluster-2026-11-04.md.
  *
  * ACA never creates clusters on a team (each one is a paid PostShiba plan, so the
  * UI links to PostShiba instead). A tenant serves one ACA org: one already used by
@@ -64,7 +77,7 @@ function publicCluster(c: PostShibaCluster) {
 }
 
 // deno-lint-ignore no-explicit-any
-function publicConnection(row: any) {
+function publicConnection(row: any, clusters: unknown[] = []) {
   return {
     team_id: row.team_id,
     api_key_hint: row.api_key_hint,
@@ -81,7 +94,48 @@ function publicConnection(row: any) {
     last_validated_at: row.last_validated_at,
     last_error: row.last_error,
     events_webhook_registered: !!row.events_webhook_id,
+    clusters,
   };
+}
+
+/** The org's clusters (default first) with how many domains send through each. */
+// deno-lint-ignore no-explicit-any
+async function loadClusters(supabase: SupabaseClient, row: any) {
+  const [{ data: clusters }, { data: domains }] = await Promise.all([
+    supabase
+      .from('postshiba_connection_clusters')
+      .select('cluster_id, cluster_name, cluster_plan, cluster_classification, emails_per_day, emails_per_hour, status, created_at')
+      .eq('connection_id', row.id)
+      .order('created_at'),
+    supabase
+      .from('email_sending_domains')
+      .select('postshiba_cluster_id')
+      .eq('postshiba_connection_id', row.id)
+      .eq('infra_type', 'postshiba'),
+  ]);
+  const used = new Map<string, number>();
+  for (const d of domains ?? []) {
+    const id = d.postshiba_cluster_id ?? row.cluster_id;
+    used.set(id, (used.get(id) ?? 0) + 1);
+  }
+  return (clusters ?? [])
+    .map((c) => ({
+      id: c.cluster_id,
+      name: c.cluster_name,
+      plan: c.cluster_plan,
+      classification: c.cluster_classification,
+      emails_per_day: c.emails_per_day,
+      emails_per_hour: c.emails_per_hour,
+      status: c.status,
+      is_default: c.cluster_id === row.cluster_id,
+      domain_count: used.get(c.cluster_id) ?? 0,
+    }))
+    .sort((a, b) => Number(b.is_default) - Number(a.is_default));
+}
+
+// deno-lint-ignore no-explicit-any
+async function respondConnection(supabase: SupabaseClient, row: any, extra: Record<string, unknown> = {}) {
+  return json({ ...extra, connection: publicConnection(row, await loadClusters(supabase, row)) });
 }
 
 function clusterColumns(c: PostShibaCluster) {
@@ -189,7 +243,7 @@ async function migrateDomainsAndSenders(
           smtp_credentials: smtpCredentials,
           smtp_host: smtp.host,
           smtp_port: smtp.port,
-          postshiba: { ...(metadata.postshiba ?? {}), tenant_id: row.tenant_id },
+          postshiba: { ...(metadata.postshiba ?? {}), tenant_id: row.tenant_id, cluster_id: row.cluster_id },
         },
         updated_at: new Date().toISOString(),
       })
@@ -240,6 +294,168 @@ function readCredentials(body: Record<string, unknown>) {
   return { teamId, apiKey };
 }
 
+/**
+ * Disable every SMTP credential of a connection: one per cluster row, plus the
+ * connection's own (the default cluster's) if no row holds it. Best effort per credential.
+ */
+async function disableClusterCredentials(
+  supabase: SupabaseClient,
+  client: ReturnType<typeof createPostShibaClient>,
+  // deno-lint-ignore no-explicit-any
+  connection: any,
+) {
+  const { data: rows } = await supabase
+    .from('postshiba_connection_clusters')
+    .select('cluster_id, smtp_credential_id')
+    .eq('connection_id', connection.id);
+  const credentials = (rows ?? []).filter((r) => r.smtp_credential_id);
+  if (connection.smtp_credential_id && !credentials.some((r) => r.smtp_credential_id === connection.smtp_credential_id)) {
+    credentials.push({ cluster_id: connection.cluster_id, smtp_credential_id: connection.smtp_credential_id });
+  }
+  for (const r of credentials) {
+    try {
+      await client.disableSmtpCredential(r.cluster_id, r.smtp_credential_id);
+    } catch (err) {
+      console.warn(`[postshiba-connect] could not disable the SMTP credential on cluster ${r.cluster_id}:`, err instanceof Error ? err.message : err);
+    }
+  }
+}
+
+/** The team's clusters, each flagged when the org already sends through it. */
+// deno-lint-ignore no-explicit-any
+async function teamClusters(supabase: SupabaseClient, row: any) {
+  const client = createPostShibaClient(await decryptValue(row.api_key_encrypted), row.team_id);
+  const [clusters, added] = await Promise.all([client.listClusters(), loadClusters(supabase, row)]);
+  const addedIds = new Set(added.map((c) => c.id));
+  return json({ ok: true, clusters: clusters.map((c) => ({ ...publicCluster(c), added: addedIds.has(c.id) })) });
+}
+
+/** Send through another cluster of the team: a credential for the org's tenant on it. */
+// deno-lint-ignore no-explicit-any
+async function addCluster(supabase: SupabaseClient, row: any, clusterId: string) {
+  if (row.status !== 'active') {
+    return json({ error: row.last_error || `The PostShiba connection is ${row.status}.`, error_code: 'connection_inactive' }, 400);
+  }
+  const { data: already } = await supabase
+    .from('postshiba_connection_clusters')
+    .select('id')
+    .eq('connection_id', row.id)
+    .eq('cluster_id', clusterId)
+    .maybeSingle();
+  if (already || clusterId === row.cluster_id) return await respondConnection(supabase, row, { ok: true });
+
+  const client = createPostShibaClient(await decryptValue(row.api_key_encrypted), row.team_id);
+  const cluster = (await client.listClusters()).find((c) => c.id === clusterId);
+  if (!cluster) {
+    return json({ error: 'That cluster is not in this PostShiba team.', error_code: 'cluster_not_ready' }, 400);
+  }
+  if (!cluster.sending_ready) {
+    return json({ error: 'That cluster cannot send yet. Finish setting it up in PostShiba, then try again.', error_code: 'cluster_not_ready' }, 400);
+  }
+  const credential = await client.createSmtpCredential(cluster.id, row.tenant_id);
+  if (!credential.password) {
+    throw new Error('PostShiba did not return the SMTP password for the new credential.');
+  }
+  const { error } = await supabase.from('postshiba_connection_clusters').insert({
+    connection_id: row.id,
+    organization_id: row.organization_id,
+    cluster_id: cluster.id,
+    ...clusterColumns(cluster),
+    smtp_credential_id: credential.id,
+    smtp_username: credential.username,
+    smtp_password_encrypted: await encryptValue(credential.password),
+  });
+  if (error) {
+    await client.disableSmtpCredential(cluster.id, credential.id).catch(() => {});
+    throw new Error(`Failed to save the cluster: ${error.message}`);
+  }
+  return await respondConnection(supabase, row, { ok: true });
+}
+
+/** Stop sending through an added cluster. Never the default, never one a domain uses. */
+// deno-lint-ignore no-explicit-any
+async function removeCluster(supabase: SupabaseClient, row: any, clusterId: string) {
+  if (clusterId === row.cluster_id) {
+    return json({ error: 'This is the default cluster. Make another cluster the default first.', error_code: 'cluster_is_default' }, 400);
+  }
+  const { data: cluster } = await supabase
+    .from('postshiba_connection_clusters')
+    .select('id, cluster_id, cluster_name, smtp_credential_id')
+    .eq('connection_id', row.id)
+    .eq('cluster_id', clusterId)
+    .maybeSingle();
+  if (!cluster) return await respondConnection(supabase, row, { ok: true });
+
+  const { count } = await supabase
+    .from('email_sending_domains')
+    .select('id', { count: 'exact', head: true })
+    .eq('postshiba_connection_id', row.id)
+    .eq('infra_type', 'postshiba')
+    .eq('postshiba_cluster_id', clusterId);
+  if (count) {
+    return json({
+      error: `${count} domain${count === 1 ? '' : 's'} still send${count === 1 ? 's' : ''} through ${cluster.cluster_name ?? clusterId}. Move ${count === 1 ? 'it' : 'them'} to another cluster first.`,
+      error_code: 'cluster_in_use',
+    }, 409);
+  }
+  if (cluster.smtp_credential_id) {
+    try {
+      const client = createPostShibaClient(await decryptValue(row.api_key_encrypted), row.team_id);
+      await client.disableSmtpCredential(clusterId, cluster.smtp_credential_id);
+    } catch (err) {
+      console.warn('[postshiba-connect] could not disable the SMTP credential:', err instanceof Error ? err.message : err);
+    }
+  }
+  const { error } = await supabase.from('postshiba_connection_clusters').delete().eq('id', cluster.id);
+  if (error) throw new Error(`Failed to remove the cluster: ${error.message}`);
+  return await respondConnection(supabase, row, { ok: true });
+}
+
+/**
+ * New domains use the default cluster. The connection's own cluster columns and
+ * credential mirror the default cluster's row, so code reading the connection
+ * alone keeps working.
+ */
+// deno-lint-ignore no-explicit-any
+async function setDefaultCluster(supabase: SupabaseClient, row: any, clusterId: string) {
+  if (clusterId === row.cluster_id) return await respondConnection(supabase, row, { ok: true });
+  const { data: cluster } = await supabase
+    .from('postshiba_connection_clusters')
+    .select('*')
+    .eq('connection_id', row.id)
+    .eq('cluster_id', clusterId)
+    .maybeSingle();
+  if (!cluster) return json({ error: 'Add that cluster first.', error_code: 'cluster_not_added' }, 400);
+
+  // Domains with no cluster of their own stay on the current default.
+  await supabase
+    .from('email_sending_domains')
+    .update({ postshiba_cluster_id: row.cluster_id })
+    .eq('postshiba_connection_id', row.id)
+    .eq('infra_type', 'postshiba')
+    .is('postshiba_cluster_id', null);
+
+  const { data: updated, error } = await supabase
+    .from('postshiba_connections')
+    .update({
+      cluster_id: cluster.cluster_id,
+      cluster_name: cluster.cluster_name,
+      cluster_plan: cluster.cluster_plan,
+      cluster_classification: cluster.cluster_classification,
+      emails_per_day: cluster.emails_per_day,
+      emails_per_hour: cluster.emails_per_hour,
+      smtp_endpoint: cluster.smtp_endpoint,
+      smtp_credential_id: cluster.smtp_credential_id,
+      smtp_username: cluster.smtp_username,
+      smtp_password_encrypted: cluster.smtp_password_encrypted,
+    })
+    .eq('id', row.id)
+    .select('*')
+    .single();
+  if (error) throw new Error(`Failed to change the default cluster: ${error.message}`);
+  return await respondConnection(supabase, updated, { ok: true });
+}
+
 async function connect(
   supabase: SupabaseClient,
   organizationId: string,
@@ -260,7 +476,7 @@ async function connect(
 
   const { data: existing } = await supabase
     .from('postshiba_connections')
-    .select('team_id, cluster_id, api_key_encrypted, smtp_credential_id, tenant_id, events_webhook_id')
+    .select('id, team_id, cluster_id, api_key_encrypted, smtp_credential_id, tenant_id, events_webhook_id')
     .eq('organization_id', organizationId)
     .maybeSingle();
   const sameTeam = existing?.team_id === teamId;
@@ -311,7 +527,12 @@ async function connect(
       .select('*')
       .single();
     if (error) throw new Error(`Failed to update connection: ${error.message}`);
-    return json({ ok: true, connection: publicConnection(await ensureEventsWebhook(supabase, row, apiKey)) });
+    await supabase
+      .from('postshiba_connection_clusters')
+      .update(clusterColumns(cluster))
+      .eq('connection_id', row.id)
+      .eq('cluster_id', cluster.id);
+    return await respondConnection(supabase, await ensureEventsWebhook(supabase, row, apiKey), { ok: true });
   }
 
   if (tenantChoice.newTenantName) {
@@ -329,14 +550,15 @@ async function connect(
 
   // Switching team, cluster or tenant: retire the old credential and events endpoint
   // once the new credential exists (best effort).
-  if (existing?.smtp_credential_id) {
+  // Added clusters go too: connecting again resets the org to the one cluster picked.
+  if (existing) {
     try {
       const oldKey = await decryptValue(existing.api_key_encrypted);
       const oldClient = createPostShibaClient(oldKey, existing.team_id);
-      await oldClient.disableSmtpCredential(existing.cluster_id, existing.smtp_credential_id);
+      await disableClusterCredentials(supabase, oldClient, existing);
       if (existing.events_webhook_id) await oldClient.deleteWebhookEndpoint(existing.events_webhook_id);
     } catch (err) {
-      console.warn('[postshiba-connect] could not disable the previous SMTP credential:', err instanceof Error ? err.message : err);
+      console.warn('[postshiba-connect] could not disable the previous SMTP credentials:', err instanceof Error ? err.message : err);
     }
   }
 
@@ -368,6 +590,24 @@ async function connect(
     .single();
   if (error) throw new Error(`Failed to save connection: ${error.message}`);
 
+  // One cluster: the one picked. Every domain sends through it.
+  await supabase.from('postshiba_connection_clusters').delete().eq('connection_id', row.id);
+  const { error: clusterErr } = await supabase.from('postshiba_connection_clusters').insert({
+    connection_id: row.id,
+    organization_id: organizationId,
+    cluster_id: cluster.id,
+    ...clusterColumns(cluster),
+    smtp_credential_id: credential.id,
+    smtp_username: credential.username,
+    smtp_password_encrypted: row.smtp_password_encrypted,
+  });
+  if (clusterErr) throw new Error(`Failed to save the cluster: ${clusterErr.message}`);
+  await supabase
+    .from('email_sending_domains')
+    .update({ postshiba_cluster_id: cluster.id })
+    .eq('postshiba_connection_id', row.id)
+    .eq('infra_type', 'postshiba');
+
   // Domains follow the tenant (same team only), and senders take the new credential.
   const migration = existing
     ? await migrateDomainsAndSenders(
@@ -379,7 +619,7 @@ async function connect(
     )
     : null;
 
-  return json({ ok: true, connection: publicConnection(await ensureEventsWebhook(supabase, row, apiKey)), migration });
+  return await respondConnection(supabase, await ensureEventsWebhook(supabase, row, apiKey), { ok: true, migration });
 }
 
 // deno-lint-ignore no-explicit-any
@@ -390,7 +630,7 @@ async function status(supabase: SupabaseClient, row: any) {
   // A connection saved before emails_per_hour / tenant_name existed re-reads PostShiba once.
   const stale = !row.last_validated_at || row.emails_per_hour == null || row.tenant_name == null ||
     Date.now() - new Date(row.last_validated_at).getTime() > REVALIDATE_AFTER_MS;
-  if (!stale) return json({ connected: true, connection: publicConnection(row) });
+  if (!stale) return await respondConnection(supabase, row, { connected: true });
 
   // deno-lint-ignore no-explicit-any
   let update: Record<string, any>;
@@ -400,6 +640,18 @@ async function status(supabase: SupabaseClient, row: any) {
     const [clusters, tenants] = await Promise.all([client.listClusters(), client.listTenants()]);
     const cluster = clusters.find((c) => c.id === row.cluster_id);
     const tenant = tenants.find((t) => t.id === row.tenant_id);
+    // Every added cluster: refresh its plan and caps (an upgrade reshares its volume).
+    const { data: rows } = await supabase
+      .from('postshiba_connection_clusters')
+      .select('id, cluster_id')
+      .eq('connection_id', row.id);
+    for (const r of rows ?? []) {
+      const c = clusters.find((x) => x.id === r.cluster_id);
+      await supabase
+        .from('postshiba_connection_clusters')
+        .update(c ? { ...clusterColumns(c), status: 'active' } : { status: 'missing' })
+        .eq('id', r.id);
+    }
     update = {
       ...(cluster ? clusterColumns(cluster) : {}),
       tenant_name: tenant?.name ?? row.tenant_name ?? row.tenant_slug,
@@ -426,16 +678,16 @@ async function status(supabase: SupabaseClient, row: any) {
     .eq('id', row.id)
     .select('*')
     .single();
-  return json({ connected: true, connection: publicConnection(refreshed ?? { ...row, ...update }) });
+  return await respondConnection(supabase, refreshed ?? { ...row, ...update }, { connected: true });
 }
 
 // deno-lint-ignore no-explicit-any
 async function disconnect(supabase: SupabaseClient, row: any) {
-  if (row.smtp_credential_id) {
+  {
     try {
       const apiKey = await decryptValue(row.api_key_encrypted);
       const client = createPostShibaClient(apiKey, row.team_id);
-      await client.disableSmtpCredential(row.cluster_id, row.smtp_credential_id);
+      await disableClusterCredentials(supabase, client, row);
       if (row.events_webhook_id) await client.deleteWebhookEndpoint(row.events_webhook_id);
     } catch (err) {
       console.warn('[postshiba-connect] could not disable the SMTP credential or events webhook:', err instanceof Error ? err.message : err);
@@ -498,7 +750,7 @@ Deno.serve(async (req) => {
       return await connect(supabase, organization_id, teamId, apiKey, clusterId, { tenantId, newTenantName });
     }
 
-    if (action === 'status' || action === 'disconnect') {
+    if (['status', 'disconnect', 'team_clusters', 'add_cluster', 'remove_cluster', 'set_default_cluster'].includes(action ?? '')) {
       const { data: row, error } = await supabase
         .from('postshiba_connections')
         .select('*')
@@ -510,7 +762,14 @@ Deno.serve(async (req) => {
           ? json({ connected: false })
           : json({ error: 'This organization has no PostShiba connection.', error_code: 'not_connected' }, 404);
       }
-      return action === 'status' ? await status(supabase, row) : await disconnect(supabase, row);
+      if (action === 'status') return await status(supabase, row);
+      if (action === 'disconnect') return await disconnect(supabase, row);
+      if (action === 'team_clusters') return await teamClusters(supabase, row);
+      const clusterId = typeof body.cluster_id === 'string' ? body.cluster_id.trim() : '';
+      if (!clusterId) return json({ error: 'cluster_id is required' }, 400);
+      if (action === 'add_cluster') return await addCluster(supabase, row, clusterId);
+      if (action === 'remove_cluster') return await removeCluster(supabase, row, clusterId);
+      return await setDefaultCluster(supabase, row, clusterId);
     }
 
     return json({ error: `Unknown action: ${action}` }, 400);

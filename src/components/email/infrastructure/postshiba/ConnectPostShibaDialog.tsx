@@ -63,6 +63,9 @@ const ERROR_TITLES: Record<PostShibaErrorCode, string> = {
   feature_disabled: "PostShiba is not enabled",
   tenant_not_found: "Tenant not found",
   tenant_in_use: "Tenant already in use",
+  cluster_in_use: "Cluster still in use",
+  cluster_is_default: "Default cluster",
+  cluster_not_added: "Cluster not added",
 };
 
 interface InlineError {

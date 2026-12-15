@@ -60,6 +60,7 @@ interface ListOptions {
   sortDir?: "asc" | "desc";
   limit?: number;
   offset?: number;
+  enabled?: boolean;
 }
 
 /**
@@ -77,12 +78,13 @@ export function useCrmCompanies(options: ListOptions = {}) {
     sortDir = "desc",
     limit = 50,
     offset = 0,
+    enabled = true,
   } = options;
   // Accept either name. `stage` wins if both are set.
   const activeStage = (stage ?? lifecycle ?? "all") as CrmAccountStage | "all";
   return useQuery({
     queryKey: ["crm_companies", currentOrganization?.id, search, activeStage, sortBy, sortDir, limit, offset],
-    enabled: !!currentOrganization,
+    enabled: !!currentOrganization && enabled,
     queryFn: async () => {
       let q = supabase
         .from("crm_companies")
@@ -114,7 +116,7 @@ export function useCrmCompanies(options: ListOptions = {}) {
 
       // Rollup contact counts in one query for the page.
       const ids = companies.map((c) => c.id);
-      let counts = new Map<string, number>();
+      const counts = new Map<string, number>();
       if (ids.length > 0) {
         const { data: contactRows } = await supabase
           .from("crm_contacts")

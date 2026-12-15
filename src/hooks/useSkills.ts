@@ -110,7 +110,7 @@ export function useCreateSkill() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["skills", currentOrganization?.id] });
-      if (true) queryClient.invalidateQueries({ queryKey: ["skills", "public"] });
+      queryClient.invalidateQueries({ queryKey: ["skills", "public"] });
       toast.success("Skill created");
     },
     onError: (error: Error) => {

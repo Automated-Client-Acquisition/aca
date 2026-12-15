@@ -139,7 +139,8 @@ export async function loadUnresolvedGoogleNewsEvidence(limit: number): Promise<G
     .select('observation_ids')
     .is('public_signal_id', null)
     .in('publish_status', ['pending', 'failed'])
-    .neq('event_type', 'hiring')
+    // Hiring and growth (GTM hiring) come from ATS boards, never news wrappers.
+    .not('event_type', 'in', '(hiring,growth)')
     .order('occurred_at', { ascending: false })
     .limit(200);
   if (eventsError) throw new Error(`loadUnresolvedGoogleNewsEvidence events: ${eventsError.message}`);

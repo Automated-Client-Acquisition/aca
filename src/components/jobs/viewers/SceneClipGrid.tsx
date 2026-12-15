@@ -110,19 +110,10 @@ export function SceneClipGrid({
   const hasStuckClips = stuckClips.size > 0;
   const hasReadyClips = clips.some(c => c.status === 'ready' || c.status === 'approved' || c.video_url);
 
-  // Empty state when no clips
-  if (clips.length === 0) {
-    return (
-      <EmptyState
-        icon={Film}
-        title="No video clips yet"
-        message="Video clips will appear here after generation"
-      />
-    );
-  }
-
   // Track clips stuck in generating for > 2 minutes
   useEffect(() => {
+    if (clips.length === 0) return;
+
     const interval = setInterval(() => {
       const now = Date.now();
       const stuck = new Set<number>();
@@ -142,6 +133,17 @@ export function SceneClipGrid({
 
     return () => clearInterval(interval);
   }, [clips]);
+
+  // Empty state when no clips
+  if (clips.length === 0) {
+    return (
+      <EmptyState
+        icon={Film}
+        title="No video clips yet"
+        message="Video clips will appear here after generation"
+      />
+    );
+  }
 
   const handlePlayPause = (sceneNumber: number) => {
     setPlayingClip(playingClip === sceneNumber ? null : sceneNumber);

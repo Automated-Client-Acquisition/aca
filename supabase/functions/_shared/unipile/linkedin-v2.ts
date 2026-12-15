@@ -198,6 +198,51 @@ export async function listPendingSentRequests(
   return pending;
 }
 
+export interface ReceivedRelationRequest {
+  id: string;
+  user: { id: string | null; public_identifier: string | null; display_name: string | null };
+}
+
+/** Invitations other members sent this account, newest first, up to `maxPages` x 100. */
+export async function listReceivedRelationRequests(
+  client: UnipileV2Client,
+  accountId: string,
+  maxPages = 1,
+): Promise<ReceivedRelationRequest[]> {
+  const out: ReceivedRelationRequest[] = [];
+  const limit = 100;
+  for (let page = 0, offset = 0; page < maxPages; page++, offset += limit) {
+    const res = await client.get<{ data?: Array<{ id?: string; user?: Record<string, unknown> }> }>(
+      accountPath(accountId, '/users/me/relation-requests'),
+      { noCache: true, query: { type: 'received', offset, limit } },
+    );
+    const items = res?.data ?? [];
+    for (const item of items) {
+      if (!item.id) continue;
+      const u = item.user ?? {};
+      const s = (v: unknown) => (typeof v === 'string' && v ? v : null);
+      out.push({ id: item.id, user: { id: s(u.id), public_identifier: s(u.public_identifier), display_name: s(u.display_name) } });
+    }
+    if (items.length < limit) break;
+  }
+  return out;
+}
+
+export async function acceptRelationRequest(
+  client: UnipileV2Client,
+  accountId: string,
+  requestId: string,
+): Promise<V2ActionResult> {
+  try {
+    await client.post(
+      accountPath(accountId, `/users/me/relation-requests/${encodeURIComponent(requestId)}/accept`),
+    );
+    return { success: true };
+  } catch (error) {
+    return { success: false, error: v2ErrorString(error) };
+  }
+}
+
 export async function cancelRelationRequest(
   client: UnipileV2Client,
   accountId: string,

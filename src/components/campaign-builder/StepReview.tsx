@@ -75,6 +75,8 @@ export function StepReview({
     state.leadListIds.includes(list.id),
   );
   const activeInflows = (inflows ?? []).filter((inflow) => inflow.enabled);
+  // Trigger-only automations have no audience: people join when a trigger fires.
+  const triggerOnly = state.entryTriggers.length > 0 && state.leadListIds.length === 0 && activeInflows.length === 0;
   const allSenderIds = [...new Set(Object.values(state.senderAccounts).flat())];
   const senderIds = allSenderIds.length ? allSenderIds : state.senderAccountIds;
   const selectedAccounts = (accountsData?.accounts ?? []).filter((account) =>
@@ -107,9 +109,15 @@ export function StepReview({
     !accountsError &&
     !accountsLoading &&
     activeAccounts.length > 0;
-  const errors = (["name", "leads", "triggers", "senders", "sequence"] as const)
-    .filter((step) => validation.steps[step].errors.length)
-    .map((step) => ({ step, errors: validation.steps[step].errors }));
+  // Audience + Triggers validate separately but live in one Entry section.
+  const errors = ([["name", "name"], ["leads", "entry"], ["triggers", "entry"], ["senders", "senders"], ["sequence", "sequence"]] as const)
+    .filter(([key]) => validation.steps[key].errors.length)
+    .reduce<{ step: WizardStep; errors: string[] }[]>((acc, [key, step]) => {
+      const existing = acc.find((item) => item.step === step);
+      if (existing) existing.errors.push(...validation.steps[key].errors);
+      else acc.push({ step, errors: [...validation.steps[key].errors] });
+      return acc;
+    }, []);
 
   function editButton(step: WizardStep) {
     return (
@@ -139,7 +147,7 @@ export function StepReview({
           Review your campaign
         </h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          Check your audience, triggers, senders and sequence together. Jump into any
+          Check who enters, your senders and sequence together. Jump into any
           section to make a change.
         </p>
       </div>
@@ -171,7 +179,7 @@ export function StepReview({
       <Card className="shadow-none">
         <CardHeader className="flex-row items-center justify-between space-y-0 pb-3">
           <CardTitle className="flex items-center gap-2 text-sm"><Zap className="h-4 w-4" />Entry triggers</CardTitle>
-          {editButton("triggers")}
+          {editButton("entry")}
         </CardHeader>
         <CardContent className="space-y-3">
           {state.entryTriggers.length ? state.entryTriggers.map(rule => (
@@ -179,7 +187,7 @@ export function StepReview({
               <span className="font-medium">{rule.name}</span>
               <span className="text-xs text-muted-foreground">{rule.enabled ? entryRuleSummary(rule) : "Paused"}</span>
             </div>
-          )) : <p className="text-sm text-muted-foreground">No event triggers. Entry uses your audience lists and lead-processing routes.</p>}
+          )) : <p className="text-sm text-muted-foreground">No triggers. People enter from your lead lists.</p>}
           <p className="text-xs text-muted-foreground">Triggers listen while the campaign is active. Missing qualification goes to review; suppressed and duplicate contacts are excluded.</p>
         </CardContent>
       </Card>
@@ -248,10 +256,17 @@ export function StepReview({
               <Users className="h-4 w-4" />
               Audience
             </CardTitle>
-            {editButton("leads")}
+            {editButton("entry")}
           </CardHeader>
           <CardContent className="space-y-2">
-            {listsError ? (
+            {triggerOnly ? (
+              <>
+                <p className="font-semibold">No list needed</p>
+                <p className="text-sm text-muted-foreground">
+                  People join one at a time when a trigger above fires.
+                </p>
+              </>
+            ) : listsError ? (
               <p className="text-sm text-destructive">
                 Couldn’t load audience lists.
               </p>
@@ -292,6 +307,12 @@ export function StepReview({
                 No direct list attached.
               </p>
             )}
+            {state.enrollFilterCriteria?.ai_fit?.text && (
+              <p className="whitespace-pre-line text-sm">
+                <span className="text-muted-foreground">Reaching: </span>
+                {state.enrollFilterCriteria.ai_fit.text}
+              </p>
+            )}
             {activeInflows.length > 0 && (
               <p className="text-sm">
                 Pipeline:{" "}
@@ -303,11 +324,11 @@ export function StepReview({
                 Pipeline sources couldn’t be checked.
               </p>
             )}
-            <p className="text-xs text-muted-foreground">
+            {!triggerOnly && <p className="text-xs text-muted-foreground">
               {state.autoEnrollNewMembers
                 ? "New list members enroll automatically."
                 : "Automatic enrollment of new list members is off."}
-            </p>
+            </p>}
             {campaignId && (
               <p className="text-xs text-muted-foreground">
                 Existing enrolled leads stay in the campaign.

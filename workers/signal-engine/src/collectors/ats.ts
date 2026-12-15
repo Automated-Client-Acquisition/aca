@@ -247,6 +247,63 @@ function seniorityOf(title: string): string {
   return 'ic';
 }
 
+/**
+ * Go-to-market role: sales, marketing, growth (incl. growth hacking), outbound /
+ * lead gen / SDR, revenue ops, BD, partnerships, presales. Titles that only borrow the vocabulary ("Revenue Accountant",
+ * "Sales Tax Analyst", "Commercial Counsel") are excluded.
+ */
+const GTM_TITLE = /\b(?:sales|account executive|account manager|account director|business development|bdr|sdr|revenue|revops|go[- ]to[- ]market|gtm|marketing|marketer|growth|growth hack(?:er|ing)?|demand gen(?:eration)?|lead gen(?:eration)?|outbound|cold (?:email|outreach|calling)|appointment setter|prospecting|pipeline generation|partnerships?|solutions? (?:engineer|consultant|architect)|pre-?sales|field sales|inside sales|brand manager|content strateg(?:y|ist)|seo|lifecycle)\b/i;
+const GTM_DEPARTMENT = /\b(?:sales|marketing|growth|revenue|go[- ]to[- ]market|gtm|business development|partnerships)\b/i;
+const NOT_GTM = /\b(?:accountant|accounting|tax|payroll|counsel|attorney|lawyer|paralegal|legal|audit(?:or)?|treasury|software engineer|data engineer|backend|frontend|site reliability|devops)\b/i;
+
+export function isGtmRole(job: Pick<AtsJob, 'title' | 'department'>): boolean {
+  if (NOT_GTM.test(job.title)) return false;
+  return GTM_TITLE.test(job.title) || (!!job.department && GTM_DEPARTMENT.test(job.department));
+}
+
+function buildRolesObservation(
+  board: AtsBoard,
+  roles: AtsJob[],
+  totalOpenRoles: number,
+  eventType: 'growth' | 'hiring',
+  day: string,
+  hints: EntityHints,
+): RawObservation {
+  const ids = roles.map((j) => j.id);
+  const gtm = eventType === 'growth';
+  return {
+    // Stable for the exact daily delta: a replay cannot duplicate it, while
+    // genuinely new jobs found in a later same-day sweep still get stored.
+    // Growth deltas get their own id space so they never collide with hiring.
+    external_id: atsDeltaId(gtm ? `${board.id}:gtm` : board.id, ids, day),
+    source_url: board.board_url ?? roles[0]?.url,
+    title: `${board.token} opened ${roles.length} ${gtm ? 'GTM ' : ''}role${roles.length === 1 ? '' : 's'}`,
+    structured: {
+      event_type: eventType,
+      ats_provider: board.provider,
+      ats_token: board.token,
+      new_role_count: roles.length,
+      total_open_roles: totalOpenRoles,
+      gtm_roles: gtm,
+      departments: [...new Set(roles.map((j) => j.department).filter(Boolean))],
+      seniorities: [...new Set(roles.map((j) => seniorityOf(j.title)))],
+      roles: roles.slice(0, 50).map((j) => ({
+        id: j.id,
+        title: j.title,
+        department: j.department ?? null,
+        location: j.location ?? null,
+        url: j.url ?? null,
+        seniority: seniorityOf(j.title),
+        posted_at: j.posted_at ?? null,
+      })),
+      evidence_url: board.board_url ?? roles[0]?.url ?? null,
+    },
+    entity_hints: hints,
+    event_type: eventType,
+    published_at: new Date().toISOString(),
+  };
+}
+
 export interface AtsSweepResult {
   boardsChecked: number;
   boardsWithNewJobs: number;
@@ -321,46 +378,23 @@ export async function sweepAtsBoards(opts: {
     out.boardsWithNewJobs++;
 
     const newJobs = jobs.filter((j) => newJobIds.includes(j.id));
-    const departments = [...new Set(newJobs.map((j) => j.department).filter(Boolean))];
-    const seniorities = [...new Set(newJobs.map((j) => seniorityOf(j.title)))];
-
     const hints: EntityHints = {
       ats_provider: board.provider,
       ats_token: board.token,
     };
+    const day = new Date().toISOString().slice(0, 10);
 
-    out.observations.push({
-      board,
-      observation: {
-        // Stable for the exact daily delta: a replay cannot duplicate it, while
-        // genuinely new jobs found in a later same-day sweep still get stored.
-        external_id: atsDeltaId(board.id, newJobIds, new Date().toISOString().slice(0, 10)),
-        source_url: board.board_url ?? newJobs[0]?.url,
-        title: `${board.token} opened ${newJobs.length} role${newJobs.length === 1 ? '' : 's'}`,
-        structured: {
-          event_type: 'hiring',
-          ats_provider: board.provider,
-          ats_token: board.token,
-          new_role_count: newJobs.length,
-          total_open_roles: jobIds.length,
-          departments,
-          seniorities,
-          roles: newJobs.slice(0, 50).map((j) => ({
-            id: j.id,
-            title: j.title,
-            department: j.department ?? null,
-            location: j.location ?? null,
-            url: j.url ?? null,
-            seniority: seniorityOf(j.title),
-            posted_at: j.posted_at ?? null,
-          })),
-          evidence_url: board.board_url ?? newJobs[0]?.url ?? null,
-        },
-        entity_hints: hints,
-        event_type: 'hiring',
-        published_at: new Date().toISOString(),
-      },
-    });
+    // GTM roles are the "growth" signal (a company investing in pipeline now);
+    // every other new role stays plain "hiring". One delta can yield both.
+    const gtmJobs = newJobs.filter(isGtmRole);
+    const otherJobs = newJobs.filter((j) => !isGtmRole(j));
+    for (const [eventType, batch] of [['growth', gtmJobs], ['hiring', otherJobs]] as const) {
+      if (!batch.length) continue;
+      out.observations.push({
+        board,
+        observation: buildRolesObservation(board, batch, jobIds.length, eventType, day, hints),
+      });
+    }
   }
 
   return out;

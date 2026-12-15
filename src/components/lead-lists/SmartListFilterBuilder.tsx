@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from "react";
+import { TriggerIcon } from "@/components/signals/trigger-meta";
 import { Label } from "@/components/ui/label";
 import {
   Select,
@@ -224,7 +225,10 @@ export function SmartListFilterBuilder({
             <SelectItem value="__all__">Not filtered by signal</SelectItem>
             {signals.map((sub) => (
               <SelectItem key={sub.id} value={sub.id}>
-                {sub.name || findPackInCatalog(sub.pack_key)?.label || sub.pack_key}
+                <div className="flex items-center gap-2">
+                  <TriggerIcon packKey={sub.pack_key} size="sm" />
+                  <span>{sub.name || findPackInCatalog(sub.pack_key)?.label || sub.pack_key}</span>
+                </div>
               </SelectItem>
             ))}
           </SelectContent>

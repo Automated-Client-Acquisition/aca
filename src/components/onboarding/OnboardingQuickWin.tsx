@@ -44,20 +44,23 @@ export function OnboardingQuickWin({ onNext, onBack }: OnboardingQuickWinProps) 
   };
 
   return (
-    <div className="flex flex-col items-center justify-center min-h-[calc(100vh-200px)] px-8">
-      <div className="w-full max-w-2xl space-y-8">
+    <div className="w-full space-y-6">
         {/* Header */}
-        <div className="text-center space-y-4">
+        <div className="text-center space-y-3">
           <div className="flex justify-center">
-            <div className="p-3 rounded-xl bg-primary/10">
-              <Lightbulb className="h-10 w-10 text-primary" />
+            <div className="gs-echo">
+              <span className="gs-echo__pill">
+                <span className="gs-echo__dot" aria-hidden="true" />
+                Step 3 · Optional first topic
+              </span>
             </div>
           </div>
-          <div className="space-y-2">
-            <h2 className="text-3xl font-bold">Give the Machine Its First Idea</h2>
-            <p className="text-muted-foreground">
-              Content is how warm leads find you. Drop one idea and ACA turns it
-              into posts that pull buyers in.
+          <div className="space-y-1.5">
+            <h2 className="gs-h1" style={{ fontSize: "clamp(26px, 3vw, 34px)" }}>
+              Drop your <em>first content idea.</em>
+            </h2>
+            <p className="text-sm text-muted-foreground max-w-lg mx-auto">
+              Content attracts warm inbound buyers. Add one topic for your content queue, or jump straight into your workspace.
             </p>
           </div>
         </div>
@@ -85,30 +88,31 @@ export function OnboardingQuickWin({ onNext, onBack }: OnboardingQuickWinProps) 
             {/* Input */}
             <Card className="p-6 space-y-4">
               <Textarea
-                placeholder="e.g., 10 AI Tools Every Content Creator Should Know..."
+                placeholder="e.g., How we consolidated 5 outbound tools into one $67/mo workflow..."
                 value={idea}
                 onChange={(e) => setIdea(e.target.value)}
                 className="min-h-[100px] resize-none text-lg"
                 autoFocus
               />
-              <Button
-                className="w-full"
-                size="lg"
+              <button
+                type="button"
+                className="gs-btn gs-btn--primary"
+                style={{ width: "100%" }}
                 onClick={handleCreate}
                 disabled={!idea.trim() || isCreating}
               >
                 {isCreating ? (
                   <>
-                    <Loader2 className="h-4 w-4 animate-spin mr-2" />
-                    Creating...
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Creating…
                   </>
                 ) : (
                   <>
-                    <Sparkles className="h-4 w-4 mr-2" />
-                    Create Idea
+                    <Sparkles className="h-4 w-4" />
+                    Save idea &amp; open workspace
                   </>
                 )}
-              </Button>
+              </button>
             </Card>
 
             {/* Examples */}
@@ -139,16 +143,15 @@ export function OnboardingQuickWin({ onNext, onBack }: OnboardingQuickWinProps) 
 
         {/* Navigation */}
         {!isCreated && (
-          <div className="flex justify-between pt-4">
-            <Button variant="ghost" onClick={onBack}>
+          <div className="flex justify-between pt-2">
+            <button type="button" className="gs-btn gs-btn--outline gs-btn--sm" onClick={onBack}>
               Back
-            </Button>
-            <Button variant="outline" onClick={onNext}>
-              Skip for now
-            </Button>
+            </button>
+            <button type="button" className="gs-btn gs-btn--outline gs-btn--sm" onClick={onNext}>
+              Skip &amp; open workspace
+            </button>
           </div>
         )}
-      </div>
     </div>
   );
 }

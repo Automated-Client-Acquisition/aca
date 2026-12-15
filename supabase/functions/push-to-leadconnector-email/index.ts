@@ -14,6 +14,7 @@ import { serve } from 'https://deno.land/std@0.208.0/http/server.ts';
 import { createClient , type SupabaseClient } from 'npm:@supabase/supabase-js@^2.39.0';
 import { getLatestGHLOAuthTokenRow } from '../_shared/ghl-oauth.ts';
 import { decryptApiKey } from '../_shared/unipile-client.ts';
+import { isServiceRoleRequest } from '../_shared/org-access.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -111,6 +112,13 @@ serve(async (req) => {
   // Handle CORS preflight
   if (req.method === 'OPTIONS') {
     return new Response('ok', { status: 200, headers: corsHeaders });
+  }
+
+  // Internal only: cron, workers and other functions send the service key.
+  if (!isServiceRoleRequest(req)) {
+    return new Response(JSON.stringify({ error: 'Unauthorized' }), {
+      status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    });
   }
 
   try {

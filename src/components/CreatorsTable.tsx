@@ -21,7 +21,7 @@ import { ExternalLink, Users, CalendarClock } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarImage, AvatarFallback } from "@/components/ui/avatar";
 import { PlatformBadge } from "@/components/PlatformBadge";
-import { IdeasEmptyState } from "@/components/ideas/IdeasEmptyState";
+import { IdeasEmptyState, IdeasLoadError } from "@/components/ideas/IdeasEmptyState";
 import { BulkResearchScheduleDialog } from "@/components/BulkResearchScheduleDialog";
 import type { BulkScheduleTarget } from "@/hooks/useApplyResearchSchedules";
 import { useAuth } from "@/contexts/AuthContext";
@@ -32,7 +32,7 @@ interface CreatorsTableProps {
 }
 
 export function CreatorsTable({ onAdd, embedded = false }: CreatorsTableProps) {
-  const { creators, isLoading, deleteBulkCreators, isDeletingBulk } = useCreators();
+  const { creators, isLoading, error, refetch, deleteBulkCreators, isDeletingBulk } = useCreators();
   const [selectedCreator, setSelectedCreator] = useState<Creator | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
@@ -232,6 +232,8 @@ export function CreatorsTable({ onAdd, embedded = false }: CreatorsTableProps) {
   };
 
   if (isLoading) return <div className="space-y-3">{[...Array(5)].map((_, i) => <Skeleton key={i} className="h-16 w-full rounded-lg" />)}</div>;
+  if (error && !creators.length) return <IdeasLoadError type="creators" onRetry={() => void refetch()} />;
+
   if (!creators.length) return <IdeasEmptyState type="creators" onAdd={onAdd} />;
 
   return (
@@ -253,7 +255,10 @@ export function CreatorsTable({ onAdd, embedded = false }: CreatorsTableProps) {
         </Button>
       </div>
       {filteredCreators.length === 0 ? (
-        <div className="text-center py-20 text-muted-foreground"><p className="text-lg">No creators match your filters.</p></div>
+        <div className="space-y-3 py-12 text-center">
+          <p className="text-sm text-muted-foreground">No creators match your filters.</p>
+          <Button variant="outline" size="sm" onClick={() => { setSearchQuery(""); setFilters({}); }}>Clear filters</Button>
+        </div>
       ) : (
         <>
           <DataTable

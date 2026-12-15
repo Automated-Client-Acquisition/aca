@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useSearchParams, useNavigate } from "react-router-dom";
 import { AppLayout } from "@/components/AppLayout";
 import { PageHeader } from "@/components/PageHeader";
+import { EmptyState } from "@/components/EmptyState";
 import { UserProfileMenu } from "@/components/UserProfileMenu";
 import { Button } from "@/components/ui/button";
 import {
@@ -32,7 +33,6 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import {
-  Cloud,
   Plus,
   ExternalLink,
   CheckCircle2,
@@ -430,7 +430,7 @@ export default function M365Tenants() {
     >
       <div className="container max-w-6xl py-6 space-y-6">
         <PageHeader
-          icon={Cloud}
+          concept="tenants"
           title="Microsoft 365 Tenants"
           description={
             <>
@@ -440,10 +440,10 @@ export default function M365Tenants() {
               billed through Stripe.
             </>
           }
-          actions={
+          actions={orders.length > 0 && (
             <div className="flex flex-col items-end gap-1">
               <Button
-                variant="cta"
+                variant="outline"
                 onClick={() => setDialogOpen(true)}
                 disabled={isLoading || isError}
               >
@@ -454,7 +454,7 @@ export default function M365Tenants() {
                 UK businesses only
               </span>
             </div>
-          }
+          )}
         />
         {paidFailures.length > 0 && (
           <div
@@ -506,9 +506,10 @@ export default function M365Tenants() {
                 </Button>
               </div>
             ) : !orders.length ? (
-              <div className="text-sm text-muted-foreground py-8 text-center">
-                No tenants yet. Order your first tenant to get started.
-              </div>
+              <EmptyState concept="tenants" size="compact" title="Order your first Microsoft 365 tenant"
+                description="Get a separate Microsoft 365 environment for your business domain. Available to UK businesses."
+                actions={<Button variant="outline" onClick={() => setDialogOpen(true)}>Start tenant order</Button>}
+              />
             ) : (
               <Table>
                 <TableHeader>

@@ -8,13 +8,14 @@ import { useAuth } from "@/contexts/AuthContext";
 import { useClientOrganizations } from "@/hooks/useClientOrganizations";
 import { AppLayout } from "@/components/AppLayout";
 import { PageHeader } from "@/components/PageHeader";
+import { EmptyState } from "@/components/EmptyState";
 import { UserProfileMenu } from "@/components/UserProfileMenu";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 
 export default function ClientsManagement() {
   const { currentOrganization, isAgency, isClient } = useAuth();
-  const { data: clients } = useClientOrganizations();
+  const { data: clients, isError, refetch } = useClientOrganizations();
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
   const [showArchived, setShowArchived] = useState(true);
 
@@ -22,6 +23,10 @@ export default function ClientsManagement() {
   const filteredClients = showArchived
     ? clients
     : clients?.filter(c => c.status !== "archived");
+
+  const hasClients = !!clients?.length;
+  const firstClient = !!clients && !hasClients;
+  const archivedOnly = hasClients && !showArchived && !filteredClients?.length;
 
   // Calculate stats from filtered clients
   const totalClients = filteredClients?.length || 0;
@@ -68,17 +73,10 @@ export default function ClientsManagement() {
       >
         <div className="container max-w-5xl py-6">
           <Card>
-            <CardContent className="py-12 text-center">
-              <Building2 className="w-12 h-12 mx-auto mb-4 text-muted-foreground opacity-50" />
-              <h3 className="font-medium mb-1">Become an Agency</h3>
-              <p className="text-sm text-muted-foreground mb-4">
-                Create your first client to become an agency and unlock client management features.
-              </p>
-              <Button variant="cta" onClick={() => setCreateDialogOpen(true)}>
-                <Plus className="w-4 h-4 mr-2" />
-                Create First Client
-              </Button>
-            </CardContent>
+            <EmptyState concept="clients" title="Create your first client workspace"
+              description="Give a client their own workspace and manage it from your agency account."
+              actions={<Button variant="outline" onClick={() => setCreateDialogOpen(true)}>Create client</Button>}
+            />
           </Card>
 
           <CreateClientDialog
@@ -101,7 +99,7 @@ export default function ClientsManagement() {
       <div className="container max-w-5xl py-6 space-y-6">
         {/* Header */}
         <PageHeader
-          icon={Building2}
+          concept="clients"
           title="Clients"
           description={
             <>
@@ -111,7 +109,7 @@ export default function ClientsManagement() {
               </span>
             </>
           }
-          actions={
+          actions={hasClients && (
             <>
               {archivedCount > 0 && (
                 <div className="mr-2 flex items-center gap-2">
@@ -125,16 +123,16 @@ export default function ClientsManagement() {
                   </Label>
                 </div>
               )}
-              <Button variant="cta" onClick={() => setCreateDialogOpen(true)}>
+              <Button variant="outline" onClick={() => setCreateDialogOpen(true)}>
                 <Plus className="w-4 h-4 mr-2" />
                 Add Client
               </Button>
             </>
-          }
+          )}
         />
 
         {/* Stats Cards */}
-        <div className="grid gap-4 md:grid-cols-3">
+        {hasClients && <div className="grid gap-4 md:grid-cols-3">
           <Card>
             <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
               <CardTitle className="text-sm font-medium">Total Clients</CardTitle>
@@ -164,10 +162,28 @@ export default function ClientsManagement() {
               <p className="text-xs text-muted-foreground">pieces created</p>
             </CardContent>
           </Card>
-        </div>
+        </div>}
 
         {/* Clients Table */}
-        <Card>
+        {firstClient || archivedOnly || (isError && !hasClients) ? (
+          <Card>
+            {isError && !hasClients ? (
+              <EmptyState concept="clients" title="Couldn't load clients"
+                actions={<Button variant="outline" onClick={() => refetch()}>Try again</Button>}
+              />
+            ) : archivedOnly ? (
+              <EmptyState concept="clients" title="All clients are archived"
+                description="Show archived clients to see their workspaces."
+                actions={<Button variant="outline" onClick={() => setShowArchived(true)}>Show archived</Button>}
+              />
+            ) : (
+              <EmptyState concept="clients" title="Create your first client workspace"
+                description="Add a client to manage their members and content from your agency account."
+                actions={<Button variant="outline" onClick={() => setCreateDialogOpen(true)}>Create client</Button>}
+              />
+            )}
+          </Card>
+        ) : <Card>
           <CardHeader>
             <CardTitle>All Clients</CardTitle>
             <CardDescription>
@@ -177,7 +193,7 @@ export default function ClientsManagement() {
           <CardContent>
             <ClientsTable showArchived={showArchived} />
           </CardContent>
-        </Card>
+        </Card>}
 
         {/* Create Dialog */}
         <CreateClientDialog

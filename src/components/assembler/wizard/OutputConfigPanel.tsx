@@ -65,10 +65,11 @@ export function OutputConfigPanel({ config, onChange, pipeline }: OutputConfigPa
               <button
                 key={option.value}
                 type="button"
+                aria-pressed={config.aspectRatio === option.value}
                 onClick={() => handleAspectRatioChange(option.value)}
                 className={`flex flex-col items-center cursor-pointer rounded-md border px-4 py-3 text-sm font-medium transition-all ${
                   config.aspectRatio === option.value
-                    ? "bg-cta text-cta-foreground border-cta"
+                    ? "bg-foreground text-background border-foreground"
                     : "bg-background hover:bg-accent border-border"
                 }`}
               >

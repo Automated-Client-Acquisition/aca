@@ -1,34 +1,58 @@
 /**
- * Edge Function: Scrape LinkedIn Post Commenters via Unipile
+ * Edge Function: Scrape LinkedIn Post Commenters
  *
- * Given a creator's LinkedIn public identifier, lists their posts within a
- * lookback window and fetches commenter profiles for each post using the
- * Unipile REST API directly (proven pattern from linkedin-post-import /
- * unipile-auto-add-posts — bypasses SDK client-side validation quirks).
+ * Despite the name (kept so existing callers don't break), this now scrapes with
+ * Apify (harvestapi/linkedin-profile-posts with comments), not through a user's
+ * Unipile account: Unipile is reserved for connections and messaging.
  *
+ * Given a creator's LinkedIn profile (or company page), lists their posts within
+ * a lookback window and returns everyone who commented, deduped by profile.
  * One-off ad-hoc lead-gen scrape, not tied to a monitored-post campaign.
+ *
+ * The scrape is one synchronous run: postsCursor is ignored, nextPostsCursor is
+ * always null and donePaginating always true.
  */
 
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.81.1';
-import { decryptApiKey, normalizeDsnUrl } from '../_shared/unipile-client.ts';
+import {
+  apifyTokenForOrg,
+  engagersOf,
+  NO_APIFY_KEY,
+  postedLimitForDays,
+  postsOf,
+  PRICE_PER_RESULT_USD,
+  PROFILE_POSTS_ACTOR,
+  runActorSync,
+} from '../_shared/linkedin-engagement/apify-engagement.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 };
 
+const MAX_COMMENTS_PER_POST = 100;
+
 interface ScrapeRequest {
-  /** LinkedIn public identifier (the slug in linkedin.com/in/<slug>) */
+  /** LinkedIn public identifier (linkedin.com/in/<slug>) or a full profile/company URL. */
   identifier: string;
-  /** The Unipile account ID (unipile_account_id, not internal uuid) to fetch through */
-  accountId: string;
-  /** Only include posts published within this many days */
+  /** Ignored: no LinkedIn account is used. */
+  accountId?: string;
+  /** Only include posts published within this many days. */
   daysBack?: number;
-  /** Max posts to scan in this single call (keep small — edge functions have a 150s budget) */
+  /** Max posts to scan (capped at 20). */
   maxPosts?: number;
-  /** Resume post listing from this cursor (returned as nextPostsCursor by a previous call) */
+  /** Ignored: the Apify scrape is not paginated. */
   postsCursor?: string;
+}
+
+const respond = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+
+function profileUrl(identifier: string): string {
+  const value = identifier.trim();
+  if (/linkedin\.com\//i.test(value)) return value.startsWith('http') ? value : `https://${value}`;
+  return `https://www.linkedin.com/in/${encodeURIComponent(value)}/`;
 }
 
 serve(async (req) => {
@@ -38,208 +62,83 @@ serve(async (req) => {
 
   try {
     const authHeader = req.headers.get('Authorization');
-    if (!authHeader) {
-      return new Response(JSON.stringify({ error: 'Missing authorization header' }), {
-        status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
-    }
+    if (!authHeader) return respond({ error: 'Missing authorization header' }, 401);
 
-    const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
-    const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
-    const supabase = createClient(supabaseUrl, supabaseServiceKey);
+    const supabase = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
+    const { data: { user }, error: authError } = await supabase.auth.getUser(authHeader.replace('Bearer ', ''));
+    if (authError || !user) return respond({ error: 'Invalid authentication' }, 401);
 
-    const token = authHeader.replace('Bearer ', '');
-    const { data: { user }, error: authError } = await supabase.auth.getUser(token);
-    if (authError || !user) {
-      return new Response(JSON.stringify({ error: 'Invalid authentication' }), {
-        status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
-    }
-
-    const body: ScrapeRequest = await req.json();
-    const { identifier, accountId, daysBack = 60, maxPosts = 5, postsCursor } = body;
-
-    if (!identifier || !accountId) {
-      return new Response(JSON.stringify({ error: 'Missing required fields: identifier, accountId' }), {
-        status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
-    }
+    const { identifier, daysBack = 60, maxPosts = 5 }: ScrapeRequest = await req.json();
+    if (!identifier) return respond({ error: 'Missing required field: identifier' }, 400);
 
     const { data: userData, error: userError } = await supabase
       .from('users')
       .select('organization_id, active_organization_id')
       .eq('id', user.id)
       .single();
-
-    if (userError) {
-      return new Response(JSON.stringify({ error: 'Failed to get user organization' }), {
-        status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
-    }
-
+    if (userError) return respond({ error: 'Failed to get user organization' }, 500);
     const organizationId = userData.active_organization_id || userData.organization_id;
 
-    const { data: account, error: accountError } = await supabase
-      .from('unipile_accounts')
-      .select('id, unipile_account_id, provider, access_token_encrypted, dsn_url')
-      .eq('unipile_account_id', accountId)
-      .eq('organization_id', organizationId)
-      .single();
+    const token = await apifyTokenForOrg(supabase, organizationId);
+    if (!token) return respond({ success: false, error: NO_APIFY_KEY, code: 'NO_APIFY_KEY' }, 400);
 
-    if (accountError || !account) {
-      return new Response(JSON.stringify({ error: 'Account not found or not authorized' }), {
-        status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
-    }
+    const posts = Math.max(1, Math.min(maxPosts, 20));
+    const items = await runActorSync(token, PROFILE_POSTS_ACTOR, {
+      targetUrls: [profileUrl(identifier)],
+      maxPosts: posts,
+      postedLimit: postedLimitForDays(daysBack),
+      includeReposts: false,
+      includeQuotePosts: true,
+      scrapeReactions: false,
+      scrapeComments: true,
+      maxComments: MAX_COMMENTS_PER_POST,
+    }, posts * (1 + MAX_COMMENTS_PER_POST) * PRICE_PER_RESULT_USD + 0.05, 120);
 
-    const encryptionKey = Deno.env.get('ENCRYPTION_KEY');
-    if (!encryptionKey) {
-      throw new Error('Missing ENCRYPTION_KEY environment variable');
-    }
+    const cutoff = Date.now() - daysBack * 86_400_000;
+    const postList = postsOf(items).filter(p => !p.postedAt || p.postedAt >= cutoff);
+    const inWindow = new Set(postList.map(p => p.activityId));
 
-    const apiKey = await decryptApiKey(account.access_token_encrypted, encryptionKey);
-    const dsnUrl = normalizeDsnUrl(account.dsn_url);
-    const cutoff = new Date(Date.now() - daysBack * 24 * 60 * 60 * 1000);
-
-    // ── Step 1: list posts (raw REST), capped to maxPosts per call so we stay
-    // well under the edge function's 150s budget. Caller paginates across
-    // multiple calls using nextPostsCursor to cover the full daysBack window. ──
-    const posts: Array<Record<string, unknown>> = [];
-    let cursor: string | null = postsCursor || null;
-    let page = 0;
-    const MAX_PAGES = 3;
-    let stoppedEarly = false;
-    let reachedEndOfHistory = false;
-
-    while (page < MAX_PAGES && posts.length < maxPosts) {
-      let postsUrl = `${dsnUrl}/api/v1/users/${encodeURIComponent(identifier)}/posts?account_id=${encodeURIComponent(accountId)}&limit=20`;
-      if (cursor) postsUrl += `&cursor=${encodeURIComponent(cursor)}`;
-
-      const resp = await fetch(postsUrl, {
-        headers: { 'X-API-KEY': apiKey, 'Accept': 'application/json' },
-      });
-
-      if (!resp.ok) {
-        const errText = await resp.text().catch(() => '');
-        return new Response(JSON.stringify({
-          success: false,
-          error: `Posts API ${resp.status}: ${errText.substring(0, 300)}`,
-        }), { status: resp.status, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
-      }
-
-      const data = await resp.json() as { items?: Array<Record<string, unknown>>; cursor?: string | null };
-      const items = data.items || [];
-
-      for (const p of items) {
-        if (posts.length >= maxPosts) break;
-        const dateStr = (p.parsed_datetime || p.date) as string | undefined;
-        const postDate = dateStr ? new Date(dateStr) : null;
-        if (postDate && postDate < cutoff) {
-          stoppedEarly = true;
-          break;
-        }
-        posts.push(p);
-      }
-
-      cursor = data.cursor || null;
-      page++;
-      if (!cursor) reachedEndOfHistory = true;
-      if (!cursor || items.length === 0 || stoppedEarly || posts.length >= maxPosts) break;
-    }
-
-    // ── Step 2: fetch comments for each post within window (raw REST) ──
     const commentersByProfile = new Map<string, Record<string, unknown>>();
-    const postSummaries: Array<{ postId: string; shareUrl: string; date: string; commentCount: number }> = [];
-    const errors: string[] = [];
-
-    for (const post of posts) {
-      const postId = (post.social_id || post.id) as string;
-      if (!postId) continue;
-
-      let commentCursor: string | null = null;
-      let commentPage = 0;
-      let commentsForPost = 0;
-
-      while (commentPage < 3) {
-        let commentsUrl = `${dsnUrl}/api/v1/posts/${encodeURIComponent(postId)}/comments?account_id=${encodeURIComponent(accountId)}&limit=100`;
-        if (commentCursor) commentsUrl += `&cursor=${encodeURIComponent(commentCursor)}`;
-
-        const resp = await fetch(commentsUrl, {
-          headers: { 'X-API-KEY': apiKey, 'Accept': 'application/json' },
-        });
-
-        if (!resp.ok) {
-          const errText = await resp.text().catch(() => '');
-          errors.push(`Comments ${resp.status} for post ${postId}: ${errText.substring(0, 200)}`);
-          break;
-        }
-
-        const data = await resp.json() as {
-          items?: Array<{
-            id: string; text: string; date: string;
-            author: string | null;
-            author_details?: {
-              id: string | null; headline: string | null; profile_url: string | null;
-              network_distance: string | null; public_identifier?: string | null;
-            };
-          }>;
-          cursor?: string | null;
-        };
-
-        const items = data.items || [];
-        commentsForPost += items.length;
-
-        for (const c of items) {
-          const details = c.author_details;
-          const profileKey = details?.public_identifier || details?.profile_url || details?.id || c.author || c.id;
-          if (!profileKey) continue;
-          if (!commentersByProfile.has(String(profileKey))) {
-            commentersByProfile.set(String(profileKey), {
-              name: c.author || 'Unknown',
-              headline: details?.headline || null,
-              profileUrl: details?.profile_url || null,
-              publicIdentifier: details?.public_identifier || null,
-              providerId: details?.id || null,
-              networkDistance: details?.network_distance || null,
-              firstSeenCommentText: c.text || '',
-              firstSeenPostId: postId,
-              firstSeenAt: c.date || null,
-            });
-          }
-        }
-
-        commentCursor = data.cursor || null;
-        commentPage++;
-        if (!commentCursor || items.length === 0) break;
-      }
-
-      postSummaries.push({
-        postId,
-        shareUrl: (post.share_url as string) || '',
-        date: (post.parsed_datetime || post.date) as string || '',
-        commentCount: commentsForPost,
+    const commentsPerPost = new Map<string, Set<string>>();
+    for (const engager of engagersOf(items)) {
+      if (engager.kind !== 'comment') continue;
+      if (engager.postId && inWindow.size && !inWindow.has(engager.postId)) continue;
+      const seen = commentsPerPost.get(engager.postId) || new Set<string>();
+      seen.add(`${engager.userId}|${engager.commentText ?? ''}`);
+      commentsPerPost.set(engager.postId, seen);
+      if (commentersByProfile.has(engager.userId)) continue;
+      const url = String(engager.author.profile_url ?? '');
+      commentersByProfile.set(engager.userId, {
+        name: engager.author.name ?? 'Unknown',
+        headline: engager.author.headline ?? null,
+        profileUrl: url || null,
+        publicIdentifier: url.match(/linkedin\.com\/in\/([^/?#]+)/i)?.[1] ?? null,
+        providerId: engager.userId,
+        networkDistance: null,
+        firstSeenCommentText: engager.commentText ?? '',
+        firstSeenPostId: engager.postId,
+        firstSeenAt: engager.occurredAt ?? null,
       });
     }
 
-    return new Response(JSON.stringify({
+    return respond({
       success: true,
       windowDays: daysBack,
-      postsScanned: posts.length,
-      posts: postSummaries,
+      postsScanned: postList.length,
+      posts: postList.map(p => ({
+        postId: p.activityId,
+        shareUrl: p.url,
+        date: p.postedAt ? new Date(p.postedAt).toISOString() : '',
+        commentCount: commentsPerPost.get(p.activityId)?.size ?? 0,
+      })),
       commenters: Array.from(commentersByProfile.values()),
       totalUniqueCommenters: commentersByProfile.size,
-      errors: errors.length > 0 ? errors : undefined,
-      // Pass this back in as `postsCursor` to continue scanning older posts within the window.
-      // null/absent means either we hit daysBack cutoff or the creator's post history ended.
-      nextPostsCursor: (!stoppedEarly && !reachedEndOfHistory && cursor) ? cursor : null,
-      donePaginating: stoppedEarly || reachedEndOfHistory,
-    }), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
-
+      nextPostsCursor: null,
+      donePaginating: true,
+      source: 'apify',
+    });
   } catch (error) {
     console.error('Error scraping post commenters:', error);
-    return new Response(JSON.stringify({
-      success: false,
-      error: error instanceof Error ? error.message : String(error),
-    }), { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+    return respond({ success: false, error: error instanceof Error ? error.message : String(error) }, 500);
   }
 });

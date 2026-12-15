@@ -17,8 +17,16 @@
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.81.1';
 import { getEXOToken, exoInvokeCommand } from '../_shared/m365-client.ts';
+import { isServiceRoleRequest } from '../_shared/org-access.ts';
 
 Deno.serve(async (req: Request): Promise<Response> => {
+  // Internal only: cron, workers and other functions send the service key.
+  if (!isServiceRoleRequest(req)) {
+    return new Response(JSON.stringify({ error: 'Unauthorized' }), {
+      status: 401, headers: { 'Content-Type': 'application/json' },
+    });
+  }
+
   const supabase = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
   const body = await req.json().catch(() => ({}));
   const adminEmails: string[] = body.admin_emails ?? [];

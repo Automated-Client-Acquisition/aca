@@ -44,29 +44,15 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
+import { DATA_PROVIDERS } from "@/lib/data-providers";
 
-const PROVIDER_INFO: Record<string, { name: string; description: string; capabilities: string[] }> = {
-  apollo: {
-    name: "Apollo.io",
-    description: "Email + phone enrichment with high accuracy",
-    capabilities: ["email", "phone", "company"],
-  },
-  prospeo: {
-    name: "Prospeo",
-    description: "Email verification and discovery",
-    capabilities: ["email"],
-  },
-  moltsets: {
-    name: "MoltSets",
-    description: "LinkedIn identity resolution to business emails",
-    capabilities: ["email"],
-  },
-  quickenrich: {
-    name: "QuickEnrich",
-    description: "Email, phone & domain search from LinkedIn URL, company, or name",
-    capabilities: ["email", "phone"],
-  },
-};
+const PROVIDER_INFO: Record<string, { name: string; description: string; capabilities: string[] }> = Object.fromEntries(
+  Object.values(DATA_PROVIDERS).map((p) => [p.id, {
+    name: p.label,
+    description: p.billing,
+    capabilities: p.capabilities.filter((c) => c === "email" || c === "phone" || c === "company" || c === "person"),
+  }]),
+);
 
 interface SortableProviderItemProps {
   provider: string;

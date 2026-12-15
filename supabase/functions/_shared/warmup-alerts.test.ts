@@ -36,7 +36,7 @@ Deno.test('accepted reply activity prevents a stall even when an original was ne
   equal(ACCEPTED_WARMUP_STATUSES, ['sent', 'delivered', 'bounced']);
 });
 Deno.test('known transport failures remain separate from stalls', () => {
-  for (const metadata of [{ capability_probe: { mail_send: false } }, { paused_reason: 'tenant_outbound_blocked' }, { paused_reason: 'tenant_mail_send_missing' }]) {
+  for (const metadata of [{ capability_probe: { mail_send: false } }, { paused_reason: 'tenant_outbound_blocked' }, { paused_reason: 'tenant_mail_send_missing' }, { paused_reason: 'mailbox_user_missing' }]) {
     equal(classifyWarmupMailbox({ ...mailbox, metadata }, { ...state, latest_reason: 'failed', opportunity_days: 9 }), 'transport_blocked');
   }
 });

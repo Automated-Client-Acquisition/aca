@@ -123,7 +123,7 @@ export function ReviewSidebar(props: ReviewSidebarProps) {
               </Button>
               {needsKeys && (
                 <Button variant="outline" asChild>
-                  <Link to="/settings?tab=integrations">
+                  <Link to="/settings?tab=api-keys">
                     <Settings2 className="mr-2 h-4 w-4" />
                     Open Settings
                   </Link>

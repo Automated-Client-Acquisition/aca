@@ -595,19 +595,6 @@ SELECT cron.schedule('openrouter-video-poll', '1-59/2 * * * *', $cron$
           AND submitted_at < now() - interval '3 minutes'
       );
       $cron$);
-SELECT cron.schedule('pool-classify-tick', '*/2 * * * *', $cron$
-  select net.http_post(
-    url := (select decrypted_secret from vault.decrypted_secrets where name='supabase_url')
-           || '/functions/v1/pool-classify-tick',
-    headers := jsonb_build_object('content-type','application/json',
-      'x-cron-secret',(select decrypted_secret from vault.decrypted_secrets where name='cron_secret')),
-    body := '{}'::jsonb,
-    -- Short on purpose: pg_net has ONE shared request worker, so a long hold
-    -- here stalls every other cron. The function keeps working server-side; we
-    -- do not need to wait for its reply.
-    timeout_milliseconds := 5000
-  );
-  $cron$);
 SELECT cron.schedule('postmaster-poll', '23 */6 * * *', $cron$
   SELECT net.http_post(
     url := ((SELECT decrypted_secret FROM vault.decrypted_secrets WHERE name = 'supabase_url') || '/functions/v1/infra-postmaster-poll'),
@@ -658,27 +645,6 @@ SELECT cron.schedule('process-evergreen', '5 * * * *', $cron$
       'Authorization', 'Bearer ' || (SELECT decrypted_secret FROM vault.decrypted_secrets WHERE name = 'supabase_service_role_key')
     ),
     body := '{"source": "cron"}'::jsonb
-  );
-  $cron$);
-SELECT cron.schedule('process-pool-add-to-list-jobs', '* * * * *', $cron$
-  SELECT net.http_post(
-    url := (SELECT decrypted_secret FROM vault.decrypted_secrets WHERE name = 'supabase_url') || '/functions/v1/process-pool-add-to-list',
-    headers := jsonb_build_object(
-      'Content-Type', 'application/json',
-      'Authorization', 'Bearer ' || (SELECT decrypted_secret FROM vault.decrypted_secrets WHERE name = 'supabase_service_role_key')
-    ),
-    body := '{"source": "cron"}'::jsonb
-  );
-  $cron$);
-SELECT cron.schedule('process-pool-export-jobs', '* * * * *', $cron$
-  SELECT net.http_post(
-    url := (SELECT decrypted_secret FROM vault.decrypted_secrets WHERE name = 'supabase_url') || '/functions/v1/process-pool-export',
-    headers := jsonb_build_object(
-      'Content-Type', 'application/json',
-      'Authorization', 'Bearer ' || (SELECT decrypted_secret FROM vault.decrypted_secrets WHERE name = 'supabase_service_role_key')
-    ),
-    body := '{"source": "cron"}'::jsonb,
-    timeout_milliseconds := 60000
   );
   $cron$);
 SELECT cron.schedule('process-publish-queue', '2-59/5 * * * *', $cron$

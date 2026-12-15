@@ -1,4 +1,6 @@
 import { AppLayout } from "@/components/AppLayout";
+import { GlyphSheet } from "@/components/glyphs/GlyphSheet";
+import { SurfacesPreview } from "@/components/glyphs/SurfacesPreview";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -28,6 +30,10 @@ export default function Stylesheet() {
             Reference guide for colors, components, and design tokens
           </p>
         </div>
+
+        <SurfacesPreview />
+
+        <GlyphSheet />
 
         {/* Color Palette */}
         <section className="space-y-6">

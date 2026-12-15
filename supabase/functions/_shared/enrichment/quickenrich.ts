@@ -174,6 +174,14 @@ export interface QuickenrichContactFinderFilter {
   industry_linkedin?: { include: string[]; exclude: string[] };
   bio_li?: { include: string[]; exclude: string[] };
   services?: { include: string[]; exclude: string[] };
+  /** Company region abbreviation from GET /api/lookups/region-codes (e.g. "TX"). */
+  region_code?: { include: string[]; exclude: string[] };
+  /** Exact values from GET /api/lookups/technologies; anything else is a 422. */
+  technology?: { include: string[]; exclude: string[] };
+  /** Exact values from GET /api/lookups/press (Funding/Financing, New Hire, M&A…). */
+  press?: { include: string[]; exclude: string[] };
+  /** Open text, phrase-matched against job titles the company posted in the last 3 months. */
+  hiring_for?: { include: string[]; exclude: string[] };
   has_email?: boolean;
   has_phone?: boolean;
   page?: number;
@@ -191,6 +199,10 @@ export interface QuickenrichCompanyFinderFilter {
   country_code?: { include: string[]; exclude: string[] };
   city?: { include: string[]; exclude: string[] };
   company_name?: { include: string[]; exclude: string[] };
+  region_code?: { include: string[]; exclude: string[] };
+  technology?: { include: string[]; exclude: string[] };
+  press?: { include: string[]; exclude: string[] };
+  hiring_for?: { include: string[]; exclude: string[] };
   company_url?: string;
   include_full_text?: boolean;
   page?: number;
@@ -280,6 +292,8 @@ function mapEmployeeToEnrichedData(emp: QuickenrichEmployeeData): EnrichedData {
       size: emp.employee_count,
       revenue: emp.revenue,
       linkedinUrl: emp.company_linked,
+      phone: emp.company_phone && emp.company_phone !== 'N/A' ? emp.company_phone : undefined,
+      location: [emp.address, emp.city, emp.region_code, emp.zip, emp.country_code].filter((x) => x && x !== 'N/A').join(', ') || undefined,
     };
   }
 

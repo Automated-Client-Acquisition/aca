@@ -120,9 +120,9 @@ export function AccountLimitsSheet({
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent className="w-[500px] sm:max-w-[500px] overflow-y-auto">
-        <SheetHeader className="pb-4">
-          <div className="flex items-center justify-between">
+      <SheetContent className="h-dvh w-full overflow-y-auto sm:max-w-[500px]">
+        <SheetHeader className="pb-4 pr-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-left">
             <SheetTitle>Setup sender limits</SheetTitle>
             <SheetDescription className="sr-only">
               Configure daily action limits for this sender account

@@ -108,7 +108,7 @@ export function BriefingPanel({ periodLabel, posts, insights, onInsightAction, o
       )}
 
       <section>
-        <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Agent briefing</h3>
+        <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Briefing</h3>
         <ul className="space-y-2">
           {insights.map((i) => {
             const { icon: Icon, className } = TONE[i.tone];
@@ -123,7 +123,6 @@ export function BriefingPanel({ periodLabel, posts, insights, onInsightAction, o
                       <div className="mt-2 flex flex-wrap gap-1.5">
                         {i.action && (
                           <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => onInsightAction(i)}>
-                            {i.action.kind === "plan_gap" && <Sparkles className="mr-1.5 h-3 w-3 text-[hsl(var(--status-purple))]" />}
                             {i.action.label}
                           </Button>
                         )}

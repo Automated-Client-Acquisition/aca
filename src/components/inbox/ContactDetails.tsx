@@ -7,6 +7,8 @@ function formatDateSafe(dateString: string | null | undefined): string | null {
   if (!isValid(date)) return null;
   return formatDistanceToNow(date, { addSuffix: true });
 }
+import { ContactSignalsCard } from "@/components/inbox/ContactSignalsCard";
+import { useAuth } from "@/contexts/AuthContext";
 import { ContactAvatar } from "@/components/inbox/ContactAvatar";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -21,7 +23,10 @@ import {
 } from "@/components/ui/tabs";
 import { ChannelIndicator, getChannelLabel } from "@/components/inbox/ChannelIndicator";
 import { useContactConversations, type ConversationWithContact } from "@/hooks/crm/useConversations";
-import { type CrmContact, type CrmActivity, useContact, useUpdateContactOwner } from "@/hooks/crm/useContacts";
+import { type CrmContact, type CrmActivity, type UpdateContactInput, useContact, useUpdateContact, useUpdateContactOwner } from "@/hooks/crm/useContacts";
+import { useEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { Input } from "@/components/ui/input";
 import {
   X,
   Mail,
@@ -38,6 +43,8 @@ import {
   User,
   Star,
   Activity,
+  Linkedin,
+  Pencil,
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { AccountOwnerPicker } from "@/components/accounts/AccountOwnerPicker";
@@ -57,9 +64,24 @@ export function ContactDetails({
   // contact-scoped activity through the existing organization-scoped hook.
   const { data: fullContact, isLoading: activitiesLoading } = useContact(conversationContact?.id);
   const contact = fullContact ?? conversationContact;
+  const { currentOrganization } = useAuth();
   const activities = fullContact?.activities.slice(0, 10);
   const { data: conversations } = useContactConversations(contact?.id || null);
   const updateOwner = useUpdateContactOwner();
+  const updateContact = useUpdateContact();
+  const queryClient = useQueryClient();
+  type EditableKey = "display_name" | "job_title" | "company" | "primary_email" | "primary_phone" | "primary_linkedin_url" | "company_website";
+  const saveField = (field: EditableKey, value: string) => {
+    if (!contact) return;
+    const input: UpdateContactInput = { id: contact.id, [field]: value };
+    updateContact.mutate(input, {
+      // The conversation list and thread header read their own copy of the contact.
+      onSuccess: () => {
+        queryClient.invalidateQueries({ queryKey: ["crm-conversations-infinite"] });
+        queryClient.invalidateQueries({ queryKey: ["crm-conversations"] });
+      },
+    });
+  };
 
   if (!contact) {
     return (
@@ -85,8 +107,8 @@ export function ContactDetails({
     <div className="h-full min-h-0 flex flex-col bg-muted/10">
       {/* Header */}
       <div className="shrink-0 flex items-center justify-between px-4 py-3 border-b">
-        <h3 className="font-medium text-sm">Contact Details</h3>
-        <Button variant="ghost" size="icon" className="h-7 w-7" aria-label="Close contact details" onClick={onClose}>
+        <h3 className="font-medium text-sm">Lead details</h3>
+        <Button variant="ghost" size="icon" className="h-7 w-7" aria-label="Close lead details" onClick={onClose}>
           <X className="h-4 w-4" />
         </Button>
       </div>
@@ -102,7 +124,14 @@ export function ContactDetails({
               className="h-16 w-16 mb-3"
               fallbackClassName="text-lg"
             />
-            <h4 className="font-medium">{contact.display_name || "Unknown"}</h4>
+            <EditableText
+              value={contact.display_name || ""}
+              placeholder="Add a name"
+              label="Name"
+              onSave={(value) => value.trim() && saveField("display_name", value.trim())}
+              className="justify-center text-center font-medium"
+              inputClassName="text-center"
+            />
             {(contact.job_title || contact.company) && (
               <p className="text-sm text-muted-foreground mt-0.5">
                 {contact.job_title}
@@ -130,9 +159,9 @@ export function ContactDetails({
             {/* Quick Actions */}
             <div className="flex items-center gap-2 mt-4">
               <Button size="sm" variant="outline" className="h-8" asChild>
-                <Link to={`/people/${contact.id}`}>
+                <Link to={`/audiences/p/${contact.id}`}>
                   <ExternalLink className="h-3.5 w-3.5 mr-1.5" />
-                  Full Profile
+                  Edit full profile
                 </Link>
               </Button>
             </div>
@@ -140,6 +169,12 @@ export function ContactDetails({
         </div>
 
         <Separator />
+
+        {currentOrganization && contact.organization_id === currentOrganization.id && (
+          <div className="px-4 pt-4">
+            <ContactSignalsCard contactId={contact.id} organizationId={currentOrganization.id} hasEmail={Boolean(contact.primary_email)} />
+          </div>
+        )}
 
         {/* Tabs */}
         <Tabs defaultValue="info" className="p-4">
@@ -157,51 +192,25 @@ export function ContactDetails({
 
           {/* Info Tab */}
           <TabsContent value="info" className="mt-4 space-y-4">
-            {/* Contact Info */}
-            <div className="space-y-3">
-              {contact.primary_email && (
-                <InfoRow
-                  icon={<Mail className="h-4 w-4" />}
-                  label="Email"
-                  value={contact.primary_email}
-                  href={`mailto:${contact.primary_email}`}
-                />
-              )}
-              {contact.primary_phone && (
-                <InfoRow
-                  icon={<Phone className="h-4 w-4" />}
-                  label="Phone"
-                  value={contact.primary_phone}
-                  href={`tel:${contact.primary_phone}`}
-                />
-              )}
-              {contact.company && (
-                <InfoRow
-                  icon={<Building className="h-4 w-4" />}
-                  label="Company"
-                  value={contact.company}
-                />
-              )}
-              {contact.job_title && (
-                <InfoRow
-                  icon={<Briefcase className="h-4 w-4" />}
-                  label="Title"
-                  value={contact.job_title}
-                />
-              )}
+            {/* Contact Info: click a value to edit it in place */}
+            <div className="space-y-1">
+              <EditableRow icon={<Mail className="h-4 w-4" />} label="Email" type="email" value={contact.primary_email}
+                onSave={(value) => saveField("primary_email", value)} />
+              <EditableRow icon={<Phone className="h-4 w-4" />} label="Phone" type="tel" value={contact.primary_phone}
+                onSave={(value) => saveField("primary_phone", value)} />
+              <EditableRow icon={<Building className="h-4 w-4" />} label="Company" value={contact.company}
+                onSave={(value) => saveField("company", value)} />
+              <EditableRow icon={<Briefcase className="h-4 w-4" />} label="Title" value={contact.job_title}
+                onSave={(value) => saveField("job_title", value)} />
+              <EditableRow icon={<Linkedin className="h-4 w-4" />} label="LinkedIn" type="url" value={contact.primary_linkedin_url}
+                onSave={(value) => saveField("primary_linkedin_url", value)} />
+              <EditableRow icon={<Globe className="h-4 w-4" />} label="Website" type="url" value={contact.company_website}
+                onSave={(value) => saveField("company_website", value)} />
               {location && (
                 <InfoRow
                   icon={<MapPin className="h-4 w-4" />}
                   label="Location"
                   value={location}
-                />
-              )}
-              {contact.company_website && (
-                <InfoRow
-                  icon={<Globe className="h-4 w-4" />}
-                  label="Website"
-                  value={contact.company_website}
-                  href={contact.company_website}
                 />
               )}
             </div>
@@ -329,6 +338,71 @@ export function ContactDetails({
   );
 }
 
+interface EditableTextProps {
+  value: string;
+  label: string;
+  placeholder: string;
+  type?: string;
+  onSave: (value: string) => void;
+  className?: string;
+  inputClassName?: string;
+}
+
+/** Text that turns into an input on click. Enter or leaving the field saves; Escape cancels. */
+function EditableText({ value, label, placeholder, type = "text", onSave, className, inputClassName }: EditableTextProps) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(value);
+  const cancelled = useRef(false);
+  useEffect(() => { if (!editing) setDraft(value); }, [value, editing]);
+
+  if (editing) {
+    return (
+      <Input
+        autoFocus
+        type={type}
+        aria-label={label}
+        value={draft}
+        onChange={(event) => setDraft(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") event.currentTarget.blur();
+          if (event.key === "Escape") { cancelled.current = true; event.currentTarget.blur(); }
+        }}
+        onBlur={() => {
+          setEditing(false);
+          if (cancelled.current) { cancelled.current = false; setDraft(value); return; }
+          if (draft.trim() !== value.trim()) onSave(draft.trim());
+        }}
+        className={cn("h-8 text-sm", inputClassName)}
+      />
+    );
+  }
+  return (
+    <button
+      type="button"
+      onClick={() => { cancelled.current = false; setEditing(true); }}
+      className={cn("group flex w-full min-w-0 items-center gap-1.5 rounded-md px-1 py-0.5 text-left text-sm hover:bg-muted/60", className)}
+      aria-label={`Edit ${label.toLowerCase()}`}
+    >
+      <span className={cn("truncate", !value && "text-muted-foreground")}>{value || placeholder}</span>
+      <Pencil className="h-3 w-3 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" />
+    </button>
+  );
+}
+
+function EditableRow({ icon, label, value, type, onSave }: {
+  icon: React.ReactNode; label: string; value: string | null | undefined; type?: string; onSave: (value: string) => void;
+}) {
+  return (
+    <div className="flex items-start gap-3">
+      <div className="text-muted-foreground mt-1.5">{icon}</div>
+      <div className="flex-1 min-w-0">
+        <p className="px-1 text-xs text-muted-foreground">{label}</p>
+        <EditableText value={value ?? ""} label={label} placeholder={`Add ${label.toLowerCase()}`} type={type} onSave={onSave} />
+      </div>
+    </div>
+  );
+}
+
 interface InfoRowProps {
   icon: React.ReactNode;
   label: string;
@@ -411,3 +485,4 @@ function ActivitySkeleton() {
     </div>
   );
 }
+

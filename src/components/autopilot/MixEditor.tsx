@@ -210,7 +210,7 @@ export function MixEditor({
                           <PopoverContent align="start" className="max-h-72 w-60 overflow-y-auto p-2">
                             {tags.length === 0 && (
                               <p className="p-1 text-xs text-muted-foreground">
-                                No idea tags yet. <Link to="/ideas" className="underline">Tag some ideas</Link>.
+                                No idea tags yet. <Link to="/strategy/ideas" className="underline">Tag some ideas</Link>.
                               </p>
                             )}
                             {[...tags, ...rowTags.filter((t) => !tags.includes(t))].map((t) => {

@@ -461,6 +461,7 @@ async function processSubscription(
           organizationId: sub.organization_id,
           filters: sub.config,
           sinceIso,
+          firstRun: !sinceOverride && !sub.last_refreshed_at,
           limit: refreshLimit,
         });
         for (const h of handles) {

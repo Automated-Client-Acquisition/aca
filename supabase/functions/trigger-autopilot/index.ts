@@ -190,6 +190,14 @@ serve(async (req) => {
     // Validate feature access - Autopilots requires Pro plan
     await requireFeature(supabase, autopilot.organization_id, "autopilots");
 
+    // Slot autopilots never generate here: Claude fills their open slots (process-autopilots lays them out).
+    if ((autopilot as any).engine === 'slots') {
+      return new Response(
+        JSON.stringify({ success: false, error: 'This autopilot is filled by Claude: its open slots are in the Scheduler (aca slots ls / list_open_slots).' }),
+        { status: 409, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
+    }
+
     // Process the autopilot
     const result = await processAutopilot(autopilot as Autopilot, supabase);
 

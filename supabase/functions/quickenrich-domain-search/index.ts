@@ -11,6 +11,8 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.81.1';
 import { decryptApiKey } from '../_shared/unipile-client.ts';
+import { assertOrgAccess } from '../_shared/org-access.ts';
+import { unauthorized } from '../_shared/cli-auth.ts';
 import { QuickenrichAdapter } from '../_shared/enrichment/quickenrich.ts';
 
 const corsHeaders = {
@@ -60,6 +62,10 @@ serve(async (req) => {
     if (!organizationId) {
       return new Response(JSON.stringify({ success: false, error: 'organizationId required' }), { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
     }
+    // The org may come from the body, so the caller must be able to act on it
+    // (signed-in member, aca_ token of that org, or the service key).
+    try { await assertOrgAccess(req, supabase, organizationId); }
+    catch (authErr) { return unauthorized(authErr, corsHeaders); }
     if (!params.company_url && !params.companyUrl) {
       return new Response(JSON.stringify({ success: false, error: 'company_url is required' }), { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
     }

@@ -4,6 +4,9 @@ import { useQueryClient } from "@tanstack/react-query";
 import { formatDistanceToNow } from "date-fns";
 import { AlertTriangle, ArrowLeft, Loader2, Pause, Pin, Play, Plus, ShieldCheck, Trash2, X, Zap } from "lucide-react";
 import { AppLayout } from "@/components/AppLayout";
+import { EmptyState } from "@/components/EmptyState";
+import { GlyphTile } from "@/components/glyphs/GlyphTile";
+import { CONCEPTS } from "@/components/glyphs/concepts";
 import { UserProfileMenu } from "@/components/UserProfileMenu";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -34,7 +37,7 @@ import {
   useTriggerAutopilot,
   useUpdateAutopilot,
 } from "@/hooks/useAutopilots";
-import { useConnectedAccounts } from "@/hooks/useConnectedAccounts";
+import { usePublishingAccounts } from "@/hooks/useScheduler";
 import { useFeatureAccess } from "@/hooks/useFeatureAccess";
 import { UpgradePrompt } from "@/components/UpgradePrompt";
 import { AutopilotIdeasStatus } from "@/components/autopilot/AutopilotIdeasStatus";
@@ -86,6 +89,9 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 
 type SectionId = "where" | "when" | "what" | "topics";
 
+/** The shared card look (SurfaceCard in src/components/surfaces.tsx) for sections that need their own element and ref. */
+const SURFACE = "rounded-2xl border border-border/70 bg-card shadow-[0_1px_2px_rgb(0_0_0/0.04),0_2px_8px_-4px_rgb(0_0_0/0.06)] dark:shadow-none";
+
 function Section({
   id,
   sectionRef,
@@ -102,7 +108,7 @@ function Section({
   children: React.ReactNode;
 }) {
   return (
-    <section ref={sectionRef} aria-labelledby={`ap-${id}`} className="scroll-mt-4 space-y-3 rounded-xl border bg-card p-5 transition-shadow">
+    <section ref={sectionRef} aria-labelledby={`ap-${id}`} className={cn("scroll-mt-4 space-y-3 p-5 transition-shadow", SURFACE)}>
       <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
         <span className="text-xs font-bold text-muted-foreground">{n}</span>
         <h2 id={`ap-${id}`} className="text-[15px] font-semibold">{title}</h2>
@@ -153,10 +159,12 @@ export default function AutopilotEditor() {
   if (id && !autopilot) {
     return (
       <PageShell>
-        <div className="mx-auto max-w-md space-y-3 py-16 text-center">
-          <h1 className="text-xl font-semibold">Autopilot not found</h1>
-          <Button variant="outline" asChild><Link to="/autopilots">Back to Autopilots</Link></Button>
-        </div>
+        <EmptyState
+          concept="autopilots"
+          title="Autopilot not found"
+          description="It may have been deleted, or it belongs to another workspace."
+          actions={<Button variant="outline" asChild><Link to="/calendar/plans">Back to posting plans</Link></Button>}
+        />
       </PageShell>
     );
   }
@@ -190,7 +198,8 @@ function PlanEditor({
   const { ideas } = useIdeas();
   const { data: tagRows = [] } = useIdeaTags();
   const { data: tagCounts = {} } = useIdeasCountByTag();
-  const { accounts, isLoading: accountsLoading } = useConnectedAccounts();
+  // Native LinkedIn and Zernio accounts too; a GHL copy of one is not offered, but still named.
+  const { all: accounts, offered: offeredAccounts, isLoading: accountsLoading } = usePublishingAccounts();
   const createAutopilot = useCreateAutopilot();
   const updateAutopilot = useUpdateAutopilot();
   const deleteAutopilot = useDeleteAutopilot();
@@ -206,6 +215,13 @@ function PlanEditor({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const set = <K extends keyof PlanForm>(key: K, value: PlanForm[K] | ((prev: PlanForm[K]) => PlanForm[K])) =>
     setForm((f) => ({ ...f, [key]: typeof value === "function" ? (value as (p: PlanForm[K]) => PlanForm[K])(f[key]) : value }));
+  // The accounts to pick from, plus a hidden GHL copy this autopilot already posts to: it shows by
+  // name (and can be unticked) instead of as "Account not connected", but is never offered anew.
+  const pickable = useMemo(() => {
+    const used = new Set([...baseline.destinations, ...form.destinations].map((d) => d.account_id));
+    const offeredIds = new Set(offeredAccounts.map((a) => a.id));
+    return [...offeredAccounts, ...accounts.filter((a) => used.has(a.id) && !offeredIds.has(a.id))];
+  }, [offeredAccounts, accounts, baseline.destinations, form.destinations]);
 
   const refs: Record<SectionId, React.RefObject<HTMLElement>> = {
     where: useRef<HTMLElement>(null),
@@ -390,7 +406,7 @@ function PlanEditor({
   const remove = async () => {
     if (!autopilot) return;
     await deleteAutopilot.mutateAsync(autopilot.id);
-    navigate("/autopilots");
+    navigate("/calendar/plans");
   };
 
   const removeEntry = (index: number) => {
@@ -471,10 +487,11 @@ function PlanEditor({
     <AppLayout header={<div className="ml-auto"><UserProfileMenu /></div>}>
       <div className="flex-1">
         <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2.5 lg:px-6">
-          <Link to="/autopilots" className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground" aria-label="Back to Autopilots">
+          <Link to="/calendar/plans" className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground" aria-label="Back to posting plans">
             <ArrowLeft className="h-4 w-4" />
           </Link>
-          <Link to="/autopilots" className="text-sm text-muted-foreground hover:text-foreground">Autopilots</Link>
+          <GlyphTile glyph={CONCEPTS.autopilots.glyph} tone={CONCEPTS.autopilots.tone} size="sm" variant="soft" />
+          <Link to="/calendar/plans" className="text-sm text-muted-foreground hover:text-foreground">Posting plans</Link>
           <span className="text-sm text-muted-foreground">/</span>
           <Input
             value={form.name}
@@ -516,7 +533,7 @@ function PlanEditor({
             ) : (
               <>
                 <Button variant="outline" size="sm" asChild>
-                  <Link to="/autopilots">Cancel</Link>
+                  <Link to="/calendar/plans">Cancel</Link>
                 </Button>
                 <Button variant="cta" size="sm" onClick={turnOn} disabled={problems.length > 0 || saving}>
                   {saving ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <Zap className="mr-1.5 h-3.5 w-3.5" />}
@@ -551,12 +568,12 @@ function PlanEditor({
                     : "The last post didn't go out."}
                 </span>{" "}
                 {lastFinished.last_error || "The platform rejected it."}{" "}
-                <Link to="/publish-queue" className="font-semibold underline underline-offset-2">Open Publish Queue</Link>
+                <Link to="/calendar?view=list" className="font-semibold underline underline-offset-2">Open the list view</Link>
               </span>
             </div>
           )}
 
-          <div className="rounded-xl border bg-card p-5 text-lg leading-relaxed sm:text-xl">
+          <div className={cn("p-5 text-lg leading-relaxed sm:text-xl", SURFACE)}>
             {form.posting === "publish" ? (
               <>
                 Post to <Token to="where">{whereText}</Token> <Token to="when">{whenText}</Token>: <Token to="what">{mixText}</Token>, about{" "}
@@ -583,7 +600,7 @@ function PlanEditor({
                   onChange={(v) => set("posting", v)}
                 />
                 {form.posting === "publish" ? (
-                  <AccountChips accounts={accounts} value={form.destinations} onChange={(v) => set("destinations", v)} loading={accountsLoading} />
+                  <AccountChips accounts={pickable} value={form.destinations} onChange={(v) => set("destinations", v)} loading={accountsLoading} />
                 ) : (
                   <p className="text-sm text-muted-foreground">Finished pieces wait in Content for you to review, edit and schedule.</p>
                 )}
@@ -732,7 +749,7 @@ function PlanEditor({
                     )}
                     {tagNames.length === 0 ? (
                       <p className="text-xs text-muted-foreground">
-                        No idea tags yet. <Link to="/ideas" className="underline underline-offset-2">Tag some ideas</Link>, or use any of your ideas.
+                        No idea tags yet. <Link to="/strategy/ideas" className="underline underline-offset-2">Tag some ideas</Link>, or use any of your ideas.
                       </p>
                     ) : (
                       <div className="flex flex-wrap gap-1.5">
@@ -773,7 +790,7 @@ function PlanEditor({
                 {form.onlyApproved && unapprovedIdeas > 0 && (
                   <p className="pl-6 text-xs text-amber-700 dark:text-amber-400">
                     {unapprovedIdeas} of these idea{unapprovedIdeas === 1 ? " isn't" : "s aren't"} approved yet, so {unapprovedIdeas === 1 ? "it won't" : "they won't"} be posted.{" "}
-                    <Link to={autopilot ? `/ideas?feed=${autopilot.id}&view=review` : "/ideas?view=review"} className="underline underline-offset-2">Review them</Link>
+                    <Link to={autopilot ? `/strategy/ideas?feed=${autopilot.id}&view=review` : "/strategy/ideas?view=review"} className="underline underline-offset-2">Review them</Link>
                   </p>
                 )}
               </Section>
@@ -791,7 +808,7 @@ function PlanEditor({
             </div>
 
             <aside className="min-w-0 space-y-4 lg:sticky lg:top-4" aria-label="Preview">
-              <section className="space-y-3 rounded-xl border bg-card p-5" aria-labelledby="ap-week">
+              <section className={cn("space-y-3 p-5", SURFACE)} aria-labelledby="ap-week">
                 <div className="flex items-baseline justify-between gap-2">
                   <h2 id="ap-week" className="text-sm font-semibold">{autopilot && !isActive ? "Next 7 days, once resumed" : "Next 7 days"}</h2>
                   <span className="text-xs text-muted-foreground">{tz}</span>
@@ -816,7 +833,7 @@ function PlanEditor({
                 </div>
               </section>
 
-              <section className="space-y-2 rounded-xl border bg-card p-5" aria-labelledby="ap-next">
+              <section className={cn("space-y-2 p-5", SURFACE)} aria-labelledby="ap-next">
                 <h2 id="ap-next" className="text-sm font-semibold">Next posts</h2>
                 {autopilot && !isActive ? (
                   <p className="text-sm text-muted-foreground">Nothing runs while it's paused.</p>
@@ -860,7 +877,7 @@ function PlanEditor({
 
               {autopilot && <AutopilotIdeasStatus autopilotId={autopilot.id} />}
 
-              <section className="space-y-1.5 rounded-xl bg-muted/50 p-4 text-xs text-muted-foreground" aria-labelledby="ap-how">
+              <section className="space-y-1.5 rounded-2xl bg-muted/50 p-4 text-xs text-muted-foreground" aria-labelledby="ap-how">
                 <h2 id="ap-how" className="text-[13px] font-semibold text-foreground">How it picks</h2>
                 <p>Each slot goes to the blueprint furthest behind its share, so a 2 : 1 : 1 mix runs A, B, C, A, then repeats. If a blueprint has no ideas left, the next one takes the slot.</p>
                 <p>Accounts that can't take a piece are skipped for it: Instagram and TikTok need a picture or video, and articles only go to WordPress sites.</p>

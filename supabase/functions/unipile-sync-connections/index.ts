@@ -508,6 +508,7 @@ async function deliverPendingLeadMagnets(
           matchedKeyword: lead.matched_keyword || '',
           leadId: lead.id,
           leadMagnetUrl: campaign.lead_magnet_url,
+          landingPageUrl: campaign.landing_page_url,
           supabaseUrl: Deno.env.get('SUPABASE_URL')!,
         });
 

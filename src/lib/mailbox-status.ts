@@ -150,3 +150,59 @@ export function isStillWarming(
     (mailbox.health_score ?? 0) < WARMUP_GRADUATION_HEALTH_SCORE
   );
 }
+
+/**
+ * Display copy of the warmup mesh's per-domain daily cap. MUST match
+ * DOMAIN_DAILY_MESH_CAP / DOMAIN_MESH_RAMP_START / DOMAIN_MESH_RAMP_STEP in
+ * supabase/functions/_shared/warmup-engine.ts, which is what actually decides.
+ * `domainWarmupDay` is email_sending_domains.warmup_day: days the domain
+ * delivered warmup mail from any of its mailboxes.
+ */
+export const WARMUP_DOMAIN_DAILY_CAP = 50;
+const WARMUP_DOMAIN_RAMP_START = 10;
+const WARMUP_DOMAIN_RAMP_STEP = 2;
+
+export function warmupDomainDailyCap(domainWarmupDay: number): number {
+  return Math.min(
+    WARMUP_DOMAIN_DAILY_CAP,
+    WARMUP_DOMAIN_RAMP_START + Math.max(0, domainWarmupDay) * WARMUP_DOMAIN_RAMP_STEP,
+  );
+}
+
+/**
+ * Rough date a warming mailbox reaches WARMUP_GRADUATION_DAY sending days.
+ *
+ * The mesh gives every mailbox on a domain one send before any gets a second
+ * (allocateWarmupOpportunities), so on each send day a mailbox gets a turn with
+ * probability ~min(1, cap / mailboxes on the domain), and the domain's own day
+ * moves up by one, raising the cap. Assumes delivery keeps working; it ignores
+ * the health-score half of graduation.
+ */
+export function estimateWarmupGraduation({
+  mailboxDay,
+  domainDay,
+  domainMailboxes,
+  weekdaysOnly = true,
+  from = new Date(),
+}: {
+  mailboxDay: number;
+  domainDay: number;
+  domainMailboxes: number;
+  weekdaysOnly?: boolean;
+  from?: Date;
+}): Date | null {
+  if (mailboxDay >= WARMUP_GRADUATION_DAY) return null;
+  const mailboxes = Math.max(1, domainMailboxes);
+  const date = new Date(from);
+  let progress = mailboxDay;
+  let dDay = domainDay;
+  for (let i = 0; i < 400; i++) {
+    date.setDate(date.getDate() + 1);
+    const dow = date.getDay();
+    if (weekdaysOnly && (dow === 0 || dow === 6)) continue;
+    progress += Math.min(1, warmupDomainDailyCap(dDay) / mailboxes);
+    dDay += 1;
+    if (progress >= WARMUP_GRADUATION_DAY) return date;
+  }
+  return null;
+}

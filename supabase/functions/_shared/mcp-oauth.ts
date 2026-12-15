@@ -87,7 +87,7 @@ export function validateDynamicRedirectUris(value: unknown): string[] {
 
     const isHttps = url.protocol === "https:";
     const isLoopbackHttp = url.protocol === "http:" &&
-      ["127.0.0.1", "[::1]", "::1"].includes(url.hostname);
+      ["127.0.0.1", "localhost", "[::1]", "::1"].includes(url.hostname);
     if (
       (!isHttps && !isLoopbackHttp) ||
       url.username ||
@@ -126,6 +126,24 @@ export function randomToken(prefix: string): string {
   }`;
 }
 
+const LOOPBACK_HOSTS = ["127.0.0.1", "localhost", "[::1]", "::1"];
+
+// RFC 8252 §7.3: native clients (Claude Code, Codex CLI, Grok Build) pick a
+// free port at runtime, so loopback redirects match on everything but the port.
+export function redirectUriMatches(registered: string, requested: string) {
+  if (registered === requested) return true;
+  try {
+    const a = new URL(registered);
+    const b = new URL(requested);
+    if (a.protocol !== "http:" || b.protocol !== "http:") return false;
+    if (!LOOPBACK_HOSTS.includes(a.hostname)) return false;
+    return a.hostname === b.hostname && a.pathname === b.pathname &&
+      a.search === b.search;
+  } catch {
+    return false;
+  }
+}
+
 export async function validateClient(
   supabase: SupabaseClient,
   clientId: string,
@@ -145,7 +163,9 @@ export async function validateClient(
   }
   if (
     !Array.isArray(data.redirect_uris) ||
-    !data.redirect_uris.includes(redirectUri)
+    !data.redirect_uris.some((registered: string) =>
+      redirectUriMatches(registered, redirectUri)
+    )
   ) {
     throw new OAuthError(
       "invalid_request",

@@ -43,7 +43,9 @@ interface CampaignPowerSettingsProps {
 interface SettingsSection {
   id: string;
   label: string;
+  hint: string;
   icon: React.ElementType;
+  tile: string;
   badge?: string;
   content: React.ReactNode;
 }
@@ -123,11 +125,14 @@ export function CampaignPowerSettings({
   const sections: SettingsSection[] = [
     {
       id: "stop_conditions",
-      label: "Stop Conditions",
+      label: "Stop conditions",
+      hint: "When to stop messaging a lead",
       icon: StopCircle,
+      tile: "bg-red-500/10 text-red-600 dark:text-red-400",
+      badge: [stopOnReply, settings.stop_on_auto_reply, settings.stop_company_on_reply].filter(Boolean).length + " of 3 on",
       content: (
-        <div className="space-y-4">
-          <div className="flex items-start justify-between gap-4">
+        <div className="space-y-2">
+          <div className="flex items-start justify-between gap-4 rounded-lg border bg-background px-3.5 py-3">
             <div>
               <Label htmlFor={`campaign-${campaignId}-reply`} className="text-sm">Stop on reply</Label>
               <p className="text-xs text-muted-foreground">
@@ -141,7 +146,7 @@ export function CampaignPowerSettings({
               onCheckedChange={onStopOnReplyChange}
             />
           </div>
-          <div className="flex items-start justify-between gap-4">
+          <div className="flex items-start justify-between gap-4 rounded-lg border bg-background px-3.5 py-3">
             <div>
               <Label htmlFor={`campaign-${campaignId}-auto-reply`} className="text-sm">Stop on auto-reply</Label>
               <p className="text-xs text-muted-foreground">
@@ -157,7 +162,7 @@ export function CampaignPowerSettings({
               }
             />
           </div>
-          <div className="flex items-start justify-between gap-4">
+          <div className="flex items-start justify-between gap-4 rounded-lg border bg-background px-3.5 py-3">
             <div>
               <Label htmlFor={`campaign-${campaignId}-company-reply`} className="text-sm">Stop company on reply</Label>
               <p className="text-xs text-muted-foreground">
@@ -179,8 +184,10 @@ export function CampaignPowerSettings({
     },
     {
       id: "followup_rules",
-      label: "Follow-up Rules",
+      label: "Follow-up rules",
+      hint: "Extra messages based on what leads do",
       icon: GitBranch,
+      tile: "bg-sky-500/10 text-sky-600 dark:text-sky-400",
       badge:
         followupRules && followupRules.length > 0
           ? `${followupRules.length} rule${followupRules.length !== 1 ? "s" : ""}`
@@ -192,7 +199,9 @@ export function CampaignPowerSettings({
     {
       id: "autopilot",
       label: "Autopilot",
+      hint: "AI drafts or sends replies for you",
       icon: Bot,
+      tile: "bg-violet-500/10 text-violet-600 dark:text-violet-400",
       badge: savedAgentUnavailable ? profilesLoading ? "Loading" : "Unavailable" : effectiveConfig.enabled ? "On" : undefined,
       content: (
         <div className="space-y-4">
@@ -228,8 +237,10 @@ export function CampaignPowerSettings({
     },
     {
       id: "ai_filtering",
-      label: "AI Lead Filtering",
+      label: "AI lead filtering",
+      hint: "Skip leads unlikely to reply well",
       icon: Brain,
+      tile: "bg-amber-500/10 text-amber-600 dark:text-amber-400",
       badge:
         settings.ai_filter_unlikely_reply === "skip" ||
         settings.ai_filter_hostile === "skip"
@@ -250,27 +261,42 @@ export function CampaignPowerSettings({
         {sections.map((section) => (
           <Collapsible
             key={section.id}
-            className="overflow-hidden rounded-lg border"
+            className={cn(
+              "overflow-hidden rounded-xl border transition-shadow",
+              openSections.has(section.id) ? "bg-muted/20 shadow-sm" : "bg-card",
+            )}
             open={openSections.has(section.id)}
             onOpenChange={() => toggleSection(section.id)}
           >
-            <CollapsibleTrigger className="flex items-center gap-3 w-full px-4 py-3.5 hover:bg-muted/50 transition-colors text-left">
-              <ChevronRight
-                className={cn(
-                  "h-4 w-4 text-muted-foreground transition-transform",
-                  openSections.has(section.id) && "rotate-90"
-                )}
-              />
-              <section.icon className="h-4 w-4 text-muted-foreground" />
-              <span className="text-sm font-medium flex-1">{section.label}</span>
+            <CollapsibleTrigger className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-muted/40">
+              <span className={cn("flex h-9 w-9 shrink-0 items-center justify-center rounded-lg", section.tile)}>
+                <section.icon className="h-4 w-4" />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-sm font-semibold">{section.label}</span>
+                <span className="block text-xs text-muted-foreground">{section.hint}</span>
+              </span>
               {section.badge && (
                 <Badge
-                  variant="secondary"
-                  className="text-[10px] font-normal"
+                  variant="outline"
+                  className={cn(
+                    "shrink-0 rounded-full text-[10px] font-medium",
+                    /^(On|Active)$|rule/.test(section.badge)
+                      ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                      : section.badge === "Unavailable"
+                        ? "border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-400"
+                        : "bg-background text-muted-foreground",
+                  )}
                 >
                   {section.badge}
                 </Badge>
               )}
+              <ChevronRight
+                className={cn(
+                  "h-4 w-4 shrink-0 text-muted-foreground transition-transform",
+                  openSections.has(section.id) && "rotate-90"
+                )}
+              />
             </CollapsibleTrigger>
             <CollapsibleContent className="border-t px-4 py-4">
               <fieldset key={disabled ? "read-only" : "editable"} disabled={disabled} className="min-w-0">{section.content}</fieldset>

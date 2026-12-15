@@ -210,6 +210,7 @@ export function useCreateEmailSequence() {
           steps: input.steps || [],
           status: "draft",
           settings: { ...getDefaultSettings(), ...input.settings },
+          ...(input.lead_list_ids?.length ? { lead_list_ids: input.lead_list_ids, auto_enroll_new_members: !!input.auto_enroll_new_members } : {}),
         } as any)
         .select()
         .single();
@@ -578,7 +579,7 @@ export interface ContactEmailSequence {
   emails: GeneratedEmail[];
   status: 'draft' | 'generating' | 'ready' | 'pushed' | 'failed' | 'archived';
   error_message: string | null;
-  pushed_to_tool: 'smartlead' | 'instantly' | 'successai' | 'leadconnector' | null;
+  pushed_to_tool: 'smartlead' | 'instantly' | 'successai' | 'leadconnector' | 'plusvibe' | null;
   pushed_at: string | null;
   external_campaign_id: string | null;
   connection_id: string | null;
@@ -982,7 +983,7 @@ export function usePushSequencesToEmailTool() {
   return useMutation({
     mutationFn: async (params: {
       sequenceIds: string[];
-      toolType: 'smartlead' | 'instantly' | 'successai';
+      toolType: 'smartlead' | 'instantly' | 'successai' | 'plusvibe';
       connectionId: string;
       externalCampaignId: string;
     }): Promise<{
@@ -1049,6 +1050,8 @@ export function usePushSequencesToEmailTool() {
             ? 'push-to-smartlead'
             : params.toolType === 'instantly'
             ? 'push-to-instantly'
+            : params.toolType === 'plusvibe'
+            ? 'push-to-plusvibe'
             : 'push-to-successai';
 
           const { data, error } = await supabase.functions.invoke(pushFunction, {
@@ -1272,7 +1275,7 @@ export function usePushContactsDirectly() {
   return useMutation({
     mutationFn: async (params: {
       contactIds: string[];
-      toolType: 'smartlead' | 'instantly' | 'successai';
+      toolType: 'smartlead' | 'instantly' | 'successai' | 'plusvibe';
       connectionId: string;
       externalCampaignId: string;
     }): Promise<PushContactsDirectlyResult> => {
@@ -1310,6 +1313,8 @@ export function usePushContactsDirectly() {
             ? 'push-to-smartlead'
             : params.toolType === 'instantly'
             ? 'push-to-instantly'
+            : params.toolType === 'plusvibe'
+            ? 'push-to-plusvibe'
             : 'push-to-successai';
 
           const { data, error } = await supabase.functions.invoke(pushFunction, {

@@ -81,7 +81,7 @@ export interface CreateWebhookSettingsInput {
   is_active?: boolean;
 }
 
-export interface UpdateWebhookSettingsInput extends CreateWebhookSettingsInput {}
+export type UpdateWebhookSettingsInput = CreateWebhookSettingsInput;
 
 // ============================================================================
 // Query Keys

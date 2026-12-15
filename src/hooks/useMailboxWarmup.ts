@@ -46,11 +46,30 @@ const RECENT_LIMIT = 50;
  * Reads `email_warmup_sends`, NOT `email_send_log` — warmup traffic is kept out
  * of the send log so it cannot distort customer-facing deliverability analytics.
  */
-export function useMailboxWarmup(mailboxId: string | undefined) {
+/**
+ * The send tick's verdict for this mailbox on its most recent scheduler day
+ * (warmup_scheduler_daily, rewritten every 5-minute tick). 'domain_capacity' and
+ * 'waiting_for_domain_slot' mean the domain's daily warmup cap was shared out and
+ * this mailbox is waiting its turn, not that anything is broken.
+ */
+export interface WarmupSchedulerDay {
+  day: string;
+  last_reason: string;
+  had_opportunity: boolean;
+}
+
+export interface WarmupDomainInfo {
+  /** email_sending_domains.warmup_day: days the domain delivered warmup mail. */
+  warmupDay: number;
+  /** Warmup-enabled mailboxes sharing the domain's daily cap. */
+  mailboxCount: number;
+}
+
+export function useMailboxWarmup(mailboxId: string | undefined, sendingDomainId?: string | null) {
   const { currentOrganization } = useAuth();
 
   return useQuery({
-    queryKey: ["mailbox-warmup", mailboxId, currentOrganization?.id],
+    queryKey: ["mailbox-warmup", mailboxId, sendingDomainId ?? null, currentOrganization?.id],
     queryFn: async () => {
       if (!mailboxId) return null;
 
@@ -89,7 +108,34 @@ export function useMailboxWarmup(mailboxId: string | undefined) {
         inboxRate: inbox + junk > 0 ? inbox / (inbox + junk) : null,
       };
 
-      return { stats, recent: rows.slice(0, RECENT_LIMIT) };
+      // Neither table is in the generated types yet (warmup_day on domains is new).
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const db = supabase as any;
+
+      const { data: schedulerRows } = await db
+        .from("warmup_scheduler_daily")
+        .select("day, last_reason, had_opportunity")
+        .eq("mailbox_id", mailboxId)
+        .order("day", { ascending: false })
+        .limit(1);
+      const scheduler = ((schedulerRows || [])[0] as WarmupSchedulerDay | undefined) ?? null;
+
+      let domain: WarmupDomainInfo | null = null;
+      if (sendingDomainId) {
+        const [{ data: domainRow }, { count: mailboxCount }] = await Promise.all([
+          db.from("email_sending_domains").select("warmup_day").eq("id", sendingDomainId).maybeSingle(),
+          supabase
+            .from("email_mailboxes")
+            .select("id", { count: "exact", head: true })
+            .eq("sending_domain_id", sendingDomainId)
+            .eq("warmup_enabled", true),
+        ]);
+        if (domainRow) {
+          domain = { warmupDay: domainRow.warmup_day ?? 0, mailboxCount: mailboxCount ?? 0 };
+        }
+      }
+
+      return { stats, recent: rows.slice(0, RECENT_LIMIT), scheduler, domain };
     },
     enabled: !!mailboxId && !!currentOrganization,
   });

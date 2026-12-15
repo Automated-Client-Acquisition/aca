@@ -8,11 +8,12 @@ import { NodeConfigPanel } from "@/components/campaign-builder/NodeConfigPanel";
 import { CampaignMessagePreviewContext } from "@/components/campaign-builder/CampaignMessagePreview";
 import { Button } from "@/components/ui/button";
 import { Copy, AlertCircle, AlertTriangle, ChevronDown, GitBranch, Maximize2, Minimize2, Undo2, MoreHorizontal, MessageSquare, PanelLeft } from "lucide-react";
+import { toast } from "sonner";
 import { useSidebar } from "@/components/ui/sidebar";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
-import { validateNode, NODE_TYPE_CONFIGS, getNodeSourceHandles } from "@/lib/sequence-utils";
+import { validateNode, NODE_TYPE_CONFIGS, getNodeSourceHandles, createDefaultNodeData } from "@/lib/sequence-utils";
 import { NODE_ICONS } from "@/lib/node-menu-shared";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -256,6 +257,12 @@ export function Step4Sequence({ builder }: Step4SequenceProps) {
                     <DropdownMenuItem onSelect={() => window.setTimeout(() => duplicateBranch(selectedNode.id), 0)}>
                       <GitBranch className="mr-2 h-4 w-4" /> Duplicate branch
                     </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => {
+                      const count = builder.copyBranch(selectedNode.id);
+                      if (count) toast.success(`Copied ${count} step${count === 1 ? "" : "s"}`, { description: "Paste from any + menu, here or in another campaign." });
+                    }}>
+                      <Copy className="mr-2 h-4 w-4" /> Copy branch
+                    </DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>
               </>
@@ -439,6 +446,9 @@ export function Step4Sequence({ builder }: Step4SequenceProps) {
             onInsertNodeOnEdge={builder.insertNodeOnEdge}
             onDuplicateNode={duplicateNode}
             onDuplicateBranch={duplicateBranch}
+            onCopyBranch={builder.copyBranch}
+            onPasteBranch={builder.pasteBranch}
+            branchClipboardSize={builder.branchClipboardSize}
             onDeleteNode={removeNode}
             nodeValidation={nodeValidationMap}
           /></CampaignEntryContext.Provider></CampaignAudienceContext.Provider>
@@ -456,13 +466,37 @@ export function Step4Sequence({ builder }: Step4SequenceProps) {
           node={selectedNode}
           allNodes={state.sequenceNodes}
           entryTriggers={state.entryTriggers}
-          onOpenTriggers={() => { if (isFullscreen) toggleFullscreen(); builder.goToStep("triggers"); }}
+          onOpenTriggers={() => { if (isFullscreen) toggleFullscreen(); builder.goToStep("entry"); }}
           onUpdate={(data) => updateNode(selectedNode.id, data)}
           onDelete={() => {
             removeNode(selectedNode.id);
             selectNode(null);
           }}
           onClose={() => selectNode(null)}
+          onReplaceWithSequenceStep={
+            selectedNode.type === "email"
+              ? () => {
+                  // Same handles (one in, one out), so the step keeps its links. The lead
+                  // carries on with the next step, as it did after the Email step.
+                  setNodes(
+                    state.sequenceNodes.map((n) =>
+                      n.id === selectedNode.id
+                        ? {
+                            ...n,
+                            type: "sendToZapMail",
+                            data: {
+                              ...createDefaultNodeData("sendToZapMail"),
+                              enrollmentMode: "existing",
+                              exitAfterHandoff: false,
+                            },
+                          }
+                        : n
+                    )
+                  );
+                  toast.success("Replaced. Pick the email sequence to enroll people in.");
+                }
+              : undefined
+          }
         />
         </CampaignMessagePreviewContext.Provider>
       )}

@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { differenceInCalendarDays, format, parseISO } from "date-fns";
 import {
-  Handshake,
   Plus,
   Search,
   LayoutGrid,
@@ -14,6 +13,8 @@ import {
 import { AppLayout } from "@/components/AppLayout";
 import { UserProfileMenu } from "@/components/UserProfileMenu";
 import { PageHeader } from "@/components/PageHeader";
+import { EmptyState } from "@/components/EmptyState";
+import { StatTile, SurfaceCard } from "@/components/surfaces";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -113,11 +114,17 @@ export default function DealsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pipelines, pipelineId, storageKey, pipelinesFetching]);
   const debouncedSearch = useDebouncedValue(search, 250);
-  const { data: deals = [], isLoading: dealsLoading } = useDeals({
+  const { data: deals = [], isLoading: dealsLoading, isError: dealsError, refetch: refetchDeals } = useDeals({
     pipelineId: pipeline?.id,
     ownerUserId: ownerId === ALL ? null : ownerId,
     search: debouncedSearch,
   });
+  const firstDeal = !!pipeline && !dealsLoading && !dealsError && !deals.length && !debouncedSearch.trim() && ownerId === ALL;
+  const clearFilters = () => {
+    setSearch("");
+    setOwnerId(ALL);
+    setStatusFilter("all");
+  };
 
   const memberNames = useMemo(
     () =>
@@ -196,7 +203,7 @@ export default function DealsPage() {
       <div className="flex-1 px-4 py-6 sm:p-8">
         <div className="mx-auto max-w-[1600px] space-y-5">
           <PageHeader
-            icon={Handshake}
+            concept="deals"
             title="Deals"
             description="Every opportunity in your pipeline, what it's worth and when it should close."
             actions={
@@ -206,45 +213,50 @@ export default function DealsPage() {
                     <BarChart3 className="h-4 w-4" /> Report
                   </Link>
                 </Button>
-                <Button
-                  variant="cta"
-                  className="gap-2"
-                  onClick={() => setDialog({})}
-                  disabled={!pipeline}
-                >
-                  <Plus className="h-4 w-4" /> New deal
-                </Button>
+                {deals.length > 0 && (
+                  <Button
+                    variant="outline"
+                    className="gap-2"
+                    onClick={() => setDialog({})}
+                    disabled={!pipeline}
+                  >
+                    <Plus className="h-4 w-4" /> New deal
+                  </Button>
+                )}
               </div>
             }
           />
 
-          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-            <SummaryTile
+          {!firstDeal && <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+            <StatTile
               label="Open pipeline"
               value={formatMoney(summary.openValue, summary.currency, true)}
-              sub={plural(summary.openCount, "open deal")}
+              hint={plural(summary.openCount, "open deal")}
             />
-            <SummaryTile
+            <StatTile
               label="Weighted forecast"
               value={formatMoney(summary.weighted, summary.currency, true)}
-              sub="Value × confidence"
+              hint="Value × confidence"
             />
-            <SummaryTile
+            <StatTile
               label="Won this month"
               value={formatMoney(summary.wonValue, summary.currency, true)}
-              sub={plural(summary.wonCount, "deal")}
+              hint={plural(summary.wonCount, "deal")}
             />
-            <SummaryTile
+            <StatTile
               label="Past close date"
-              value={String(summary.overdue)}
-              sub={
+              value={
+                <span className={cn(summary.overdue > 0 && "text-amber-600 dark:text-amber-400")}>
+                  {summary.overdue}
+                </span>
+              }
+              hint={
                 summary.overdue === 1
                   ? "Open deal overdue"
                   : "Open deals overdue"
               }
-              tone={summary.overdue > 0 ? "warn" : undefined}
             />
-          </div>
+          </div>}
 
           <div className="flex flex-wrap items-center gap-2">
             <PipelineSwitcher
@@ -254,6 +266,7 @@ export default function DealsPage() {
               onNew={() => setNewPipelineOpen(true)}
               onSettings={() => setSettingsOpen(true)}
             />
+            {!firstDeal && <>
             <div className="relative w-full sm:w-64">
               <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
               <Input
@@ -293,7 +306,7 @@ export default function DealsPage() {
               </Select>
             )}
             <div
-              className="ml-auto flex items-center rounded-lg border bg-card p-0.5"
+              className="ml-auto flex items-center rounded-lg border border-border/70 bg-card p-0.5 shadow-[0_1px_2px_rgb(0_0_0/0.04)]"
               role="group"
               aria-label="View"
             >
@@ -304,7 +317,7 @@ export default function DealsPage() {
                   className={cn(
                     "flex items-center gap-1.5 rounded-md px-2.5 py-1 text-sm",
                     view === v
-                      ? "bg-muted font-medium"
+                      ? "bg-muted font-medium text-foreground"
                       : "text-muted-foreground hover:text-foreground",
                   )}
                   aria-pressed={view === v}
@@ -318,39 +331,43 @@ export default function DealsPage() {
                 </button>
               ))}
             </div>
+            </>}
           </div>
 
           {pipelinesLoading || (dealsLoading && deals.length === 0) ? (
             <div className="flex justify-center py-24">
               <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
             </div>
-          ) : !pipeline ? null : view === "board" ? (
+          ) : !pipeline ? null : dealsError && !deals.length ? (
+            <SurfaceCard>
+              <EmptyState concept="deals" size="compact" title="Couldn't load deals"
+                actions={<Button variant="outline" size="sm" onClick={() => refetchDeals()}>Try again</Button>} />
+            </SurfaceCard>
+          ) : firstDeal ? (
+            <SurfaceCard>
+              <EmptyState
+                concept="deals"
+                title="Track your first deal"
+                description="Add an opportunity, its value, and an expected close date. Track it as it moves through your pipeline."
+                actions={<Button variant="outline" onClick={() => setDialog({})}>New deal</Button>}
+              />
+            </SurfaceCard>
+          ) : (view === "board" ? deals : listDeals).length === 0 ? (
+            <SurfaceCard>
+              <EmptyState
+                concept="deals"
+                size="compact"
+                title="No deals match"
+                description="Try a different search or clear the current filters."
+                actions={<Button variant="outline" size="sm" onClick={clearFilters}>Clear filters</Button>}
+              />
+            </SurfaceCard>
+          ) : view === "board" ? (
             <div className="space-y-3">
-              {deals.length === 0 && !debouncedSearch && ownerId === ALL ? (
-                <div className="flex flex-col items-start gap-3 rounded-xl border border-dashed bg-card p-6 sm:flex-row sm:items-center sm:justify-between">
-                  <div>
-                    <p className="font-semibold">Track your first deal</p>
-                    <p className="mt-1 max-w-xl text-sm text-muted-foreground">
-                      Add an opportunity with its value and expected close date.
-                      Drag it through the stages, then drop it on Won or Lost to
-                      close it. The report fills itself in.
-                    </p>
-                  </div>
-                  <Button
-                    variant="cta"
-                    className="shrink-0 gap-2"
-                    onClick={() => setDialog({})}
-                  >
-                    <Plus className="h-4 w-4" /> New deal
-                  </Button>
-                </div>
-              ) : (
-                <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                  <MousePointerClick className="h-3.5 w-3.5" />
-                  Drag cards between stages. Drop a card on Won or Lost to close
-                  it.
-                </p>
-              )}
+              <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                <MousePointerClick className="h-3.5 w-3.5" />
+                Drag cards between stages. Drop a card on Won or Lost to close it.
+              </p>
               <div className="h-[calc(100vh-400px)] min-h-[460px]">
                 <DealsBoard
                   stages={pipeline.stages}
@@ -405,32 +422,6 @@ export default function DealsPage() {
   );
 }
 
-function SummaryTile({
-  label,
-  value,
-  sub,
-  tone,
-}: {
-  label: string;
-  value: string;
-  sub: string;
-  tone?: "warn";
-}) {
-  return (
-    <div className="rounded-lg border bg-card p-4">
-      <div className="text-xs font-medium text-muted-foreground">{label}</div>
-      <div
-        className={cn(
-          "mt-1 text-2xl font-semibold tabular-nums",
-          tone === "warn" && "text-amber-600 dark:text-amber-400",
-        )}
-      >
-        {value}
-      </div>
-      <div className="text-xs text-muted-foreground">{sub}</div>
-    </div>
-  );
-}
 
 function DealsTable({
   deals,
@@ -456,16 +447,8 @@ function DealsTable({
     [deals],
   );
 
-  if (deals.length === 0) {
-    return (
-      <div className="rounded-lg border border-dashed py-16 text-center text-sm text-muted-foreground">
-        No deals match.
-      </div>
-    );
-  }
-
   return (
-    <div className="overflow-x-auto rounded-lg border">
+    <SurfaceCard className="overflow-x-auto">
       <Table>
         <TableHeader>
           <TableRow>
@@ -542,6 +525,6 @@ function DealsTable({
           })}
         </TableBody>
       </Table>
-    </div>
+    </SurfaceCard>
   );
 }

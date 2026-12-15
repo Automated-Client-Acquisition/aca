@@ -44,11 +44,12 @@ export function NetworkAccessSettings() {
           {access && <StatusBadge status={access.network_status} />}
         </CardTitle>
         <CardDescription>
-          Use ACA's sending infrastructure from your own ACA install or through the API: Microsoft 365
-          tenants, mailboxes and the shared warmup network. Every application is reviewed by a person.
+          The shared services behind ACA that you can't run on your own servers, available to
+          self-hosted installs through the API.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-6">
+        <NetworkExplainer />
         {isLoading || !access ? (
           <div className="text-center py-8 text-muted-foreground">Loading…</div>
         ) : access.network_status === "none" || access.network_status === "rejected" ? (
@@ -97,6 +98,57 @@ export function NetworkAccessSettings() {
         )}
       </CardContent>
     </Card>
+  );
+}
+
+function NetworkExplainer() {
+  return (
+    <div className="space-y-4 text-sm">
+      <p className="text-muted-foreground">
+        ACA is open source, so you can run the app yourself for free. A few things only work because
+        many accounts share them, and those can't come with the code. The ACA Network is how a
+        self-hosted install gets them.
+      </p>
+
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div className="p-3 rounded-lg border">
+          <div className="flex items-center gap-2 mb-1">
+            <p className="font-medium">Warmup network</p>
+            <Badge variant="outline" className="text-[10px]">Available</Badge>
+          </div>
+          <p className="text-muted-foreground">
+            Bring your own SMTP/IMAP mailboxes and they warm up with real mailboxes in the network,
+            with inbox placement checks. Free while the network grows. We only read warmup mail,
+            never your prospects' replies.
+          </p>
+        </div>
+        <div className="p-3 rounded-lg border">
+          <div className="flex items-center gap-2 mb-1">
+            <p className="font-medium">Microsoft 365 tenants and mailboxes</p>
+            <Badge variant="secondary" className="text-[10px]">Coming next</Badge>
+          </div>
+          <p className="text-muted-foreground">
+            Order tenants and mailboxes ready to send, billed to the card you save here.
+          </p>
+        </div>
+      </div>
+
+      <Alert>
+        <AlertDescription>
+          <span className="font-medium">On the hosted plan?</span> You don't need this. Warmup and
+          mailboxes are already part of your workspace.
+        </AlertDescription>
+      </Alert>
+
+      <p className="text-muted-foreground">
+        How it works: apply below (a person reviews every application), create an API token with
+        network access, then call the{" "}
+        <a href="/developers" className="underline underline-offset-2">
+          /v1/network API
+        </a>{" "}
+        from your install.
+      </p>
+    </div>
   );
 }
 
@@ -198,8 +250,8 @@ function ApprovedNext() {
         <div>
           <p className="font-medium">You're approved</p>
           <p className="text-muted-foreground">
-            Create an API token with network access, then set it as <code>ACA_NETWORK_API_KEY</code> in
-            your install.
+            Create an API token with network access and use it as the bearer token for{" "}
+            <code>/v1/network</code> calls from your install.
           </p>
         </div>
       </div>

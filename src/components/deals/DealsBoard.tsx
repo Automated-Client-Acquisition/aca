@@ -302,7 +302,7 @@ function BoardColumn({
   const { setNodeRef, isOver } = useDroppable({ id: stage.id });
 
   return (
-    <div className="flex w-[85%] shrink-0 snap-start flex-col rounded-xl bg-muted/40 sm:w-auto sm:min-w-[212px] sm:max-w-[320px] sm:flex-1">
+    <div className="flex w-[85%] shrink-0 snap-start flex-col rounded-2xl bg-muted/50 ring-1 ring-inset ring-border/40 dark:bg-muted/30 sm:w-auto sm:min-w-[212px] sm:max-w-[320px] sm:flex-1">
       <div className="px-3 pb-2 pt-3">
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
@@ -342,7 +342,7 @@ function BoardColumn({
           {count === 0 && (
             <button
               onClick={onAdd}
-              className="flex items-center justify-center rounded-lg border border-dashed border-border/80 py-5 text-xs text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
+              className="flex items-center justify-center rounded-xl border border-dashed border-border/80 py-5 text-xs text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
             >
               <Plus className="mr-1 h-3.5 w-3.5" /> Add deal
             </button>
@@ -359,7 +359,7 @@ function SortableDealCard(props: { deal: CrmDeal; stage?: CrmPipelineStage; owne
     <div
       ref={setNodeRef}
       style={{ transform: CSS.Transform.toString(transform), transition }}
-      className={cn("rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring", isDragging && "opacity-30")}
+      className={cn("rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-ring", isDragging && "opacity-30")}
       {...attributes}
       {...listeners}
       onKeyDown={(e) => {
@@ -399,8 +399,8 @@ export function DealCard({
     <div
       onClick={onOpen}
       className={cn(
-        "group cursor-grab select-none rounded-lg border bg-card p-3 shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition-all hover:border-foreground/15 hover:shadow-md active:cursor-grabbing",
-        dragging && "rotate-[1.5deg] cursor-grabbing border-foreground/15 shadow-xl",
+        "group cursor-grab select-none rounded-xl border border-border/70 bg-card p-3 shadow-[0_1px_2px_rgb(0_0_0/0.04),0_2px_6px_-3px_rgb(0_0_0/0.06)] transition-all hover:border-border hover:shadow-[0_1px_2px_rgb(0_0_0/0.04),0_10px_22px_-12px_rgb(0_0_0/0.22)] active:cursor-grabbing dark:shadow-none",
+        dragging && "rotate-[1.5deg] cursor-grabbing border-border shadow-[0_18px_40px_-16px_rgb(0_0_0/0.35)] dark:shadow-[0_18px_40px_-16px_rgb(0_0_0/0.7)]",
       )}
     >
       <div className="flex items-center justify-between gap-2">

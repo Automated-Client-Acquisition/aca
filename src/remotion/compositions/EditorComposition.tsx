@@ -136,11 +136,10 @@ const VideoItemRenderer: React.FC<{ item: VideoItem; assets: Asset[]; muted: boo
 };
 
 const ImageItemRenderer: React.FC<{ item: ImageItem; assets: Asset[] }> = ({ item, assets }) => {
+  const frame = useCurrentFrame();
   const asset = assets.find((a) => a.id === item.assetId);
   if (!asset || asset.type !== 'image') return null;
 
-  const frame = useCurrentFrame();
-  const { durationInFrames } = useVideoConfig();
   const progress = item.durationInFrames > 0 ? frame / item.durationInFrames : 0;
 
   let scale = 1;

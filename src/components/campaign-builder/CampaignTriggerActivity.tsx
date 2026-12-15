@@ -5,10 +5,17 @@ import {
   Activity,
   ArrowUpRight,
   Check,
+  CircleSlash,
+  Hourglass,
+  Inbox,
   Loader2,
   RefreshCw,
   ShieldCheck,
+  UserCheck,
+  type LucideIcon,
 } from "lucide-react";
+import { signalTypeMeta } from "@/components/signals/trigger-meta";
+import { ENTRY_META } from "@/components/campaign-builder/entry-trigger-meta";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -28,6 +35,66 @@ import {
 } from "@/hooks/useCampaignTriggerEvents";
 import { ENTRY_CATALOG, type CampaignEntryRule } from "@/lib/campaign-entry";
 import { cn } from "@/lib/utils";
+
+const STATUS_TONE: Record<CampaignTriggerEvent["status"], string> = {
+  pending: "border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-400",
+  processing: "border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-400",
+  review: "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400",
+  enrolled: "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
+  ignored: "border-border bg-muted text-muted-foreground",
+  declined: "border-border bg-muted text-muted-foreground",
+  error: "border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-400",
+};
+
+function scoreTone(score: number) {
+  if (score >= 80) return "text-emerald-600 dark:text-emerald-400";
+  if (score >= 60) return "text-sky-600 dark:text-sky-400";
+  if (score >= 40) return "text-amber-600 dark:text-amber-400";
+  return "text-red-600 dark:text-red-400";
+}
+
+function ScoreRing({ score }: { score: number | null }) {
+  const value = score ?? 0;
+  const r = 18;
+  const c = 2 * Math.PI * r;
+  return (
+    <div className="relative h-12 w-12 shrink-0" title={score == null ? "ICP fit not verified" : `ICP fit ${score} / 100`}>
+      <svg viewBox="0 0 44 44" className="h-12 w-12 -rotate-90">
+        <circle cx="22" cy="22" r={r} fill="none" strokeWidth="4" className="stroke-muted" />
+        {score != null && (
+          <circle
+            cx="22"
+            cy="22"
+            r={r}
+            fill="none"
+            strokeWidth="4"
+            strokeLinecap="round"
+            strokeDasharray={c}
+            strokeDashoffset={c * (1 - value / 100)}
+            className={cn("stroke-current", scoreTone(value))}
+          />
+        )}
+      </svg>
+      <span className={cn("absolute inset-0 flex items-center justify-center text-xs font-semibold tabular-nums", score == null ? "text-muted-foreground" : scoreTone(value))}>
+        {score == null ? "—" : score}
+      </span>
+    </div>
+  );
+}
+
+function StatTile({ icon: Icon, label, value, tone }: { icon: LucideIcon; label: string; value: number; tone: string }) {
+  return (
+    <div className="flex items-center gap-3 rounded-xl border bg-card p-4">
+      <span className={cn("flex h-9 w-9 shrink-0 items-center justify-center rounded-lg", tone)}>
+        <Icon className="h-4 w-4" />
+      </span>
+      <div>
+        <p className="text-xl font-semibold tabular-nums leading-none">{value}</p>
+        <p className="mt-1 text-xs text-muted-foreground">{label}</p>
+      </div>
+    </div>
+  );
+}
 
 const STATUS_LABELS = {
   pending: "Queued",
@@ -83,6 +150,16 @@ export function CampaignTriggerActivity({
   const accept = confirm?.event_type === "connection_request";
   return (
     <section aria-label="Trigger activity" className="space-y-4">
+      <div className="flex items-center gap-2">
+        <Activity className="h-4 w-4 text-muted-foreground" />
+        <h2 className="font-semibold">Decisions</h2>
+      </div>
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <StatTile icon={Inbox} label="Events received" value={rows.length} tone="bg-sky-500/10 text-sky-600 dark:text-sky-400" />
+        <StatTile icon={UserCheck} label="Enrolled" value={rows.filter((e) => e.status === "enrolled").length} tone="bg-emerald-500/10 text-emerald-600 dark:text-emerald-400" />
+        <StatTile icon={Hourglass} label="Needs review" value={reviews.length} tone="bg-amber-500/10 text-amber-600 dark:text-amber-400" />
+        <StatTile icon={CircleSlash} label="Skipped" value={rows.filter((e) => e.status === "ignored" || e.status === "declined").length} tone="bg-muted text-muted-foreground" />
+      </div>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div
           className="flex items-center gap-1 rounded-lg bg-muted/60 p-1"
@@ -104,8 +181,12 @@ export function CampaignTriggerActivity({
             className={cn(filter === "review" && "bg-background shadow-sm")}
             onClick={() => setFilter("review")}
           >
-            Needs review{" "}
-            <span className="ml-2 tabular-nums">{reviews.length}</span>
+            Needs review
+            {reviews.length > 0 && (
+              <span className="ml-2 rounded-full bg-amber-500 px-1.5 text-[10px] font-semibold leading-4 text-white tabular-nums">
+                {reviews.length}
+              </span>
+            )}
           </Button>
         </div>
         <Button
@@ -150,7 +231,9 @@ export function CampaignTriggerActivity({
         </div>
       ) : !displayed.length ? (
         <div className="rounded-xl border border-dashed p-10 text-center">
-          <ShieldCheck className="mx-auto mb-3 h-7 w-7 text-muted-foreground" />
+          <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-gradient-to-br from-violet-500/15 to-sky-500/10 text-violet-600 dark:text-violet-400">
+            <ShieldCheck className="h-6 w-6" />
+          </div>
           <h3 className="font-medium">
             {filter === "review"
               ? "No decisions waiting for you"
@@ -175,12 +258,27 @@ export function CampaignTriggerActivity({
             return (
               <article
                 key={event.id}
-                className="flex flex-wrap items-start gap-4 p-4 sm:p-5"
+                className={cn(
+                  "flex flex-wrap items-start gap-4 p-4 transition hover:bg-muted/30 sm:p-5",
+                  event.status === "review" && "bg-amber-500/[0.03]",
+                )}
               >
+                {(() => {
+                  const typeMeta =
+                    event.event_type === "signal" && event.context?.signalType
+                      ? signalTypeMeta(event.context.signalType)
+                      : ENTRY_META[event.event_type] ?? ENTRY_META.integration_event;
+                  const TypeIcon = typeMeta.icon;
+                  return (
+                    <span className={cn("flex h-10 w-10 shrink-0 items-center justify-center rounded-xl", typeMeta.tile)}>
+                      <TypeIcon className="h-4 w-4" />
+                    </span>
+                  );
+                })()}
                 <div className="min-w-0 flex-1 basis-52">
                   <div className="mb-1 flex flex-wrap items-center gap-2">
                     <Link
-                      to={`/contacts/${event.contact_id}`}
+                      to={`/audiences/p/${event.contact_id}`}
                       className="inline-flex items-center gap-1 text-sm font-semibold hover:underline"
                     >
                       {event.context?.name || "View contact"}
@@ -188,13 +286,7 @@ export function CampaignTriggerActivity({
                     </Link>
                     <Badge
                       variant="outline"
-                      className={cn(
-                        "font-normal",
-                        event.status === "review" &&
-                          "border-amber-500/30 bg-amber-500/5 text-amber-700 dark:text-amber-400",
-                        event.status === "enrolled" &&
-                          "text-emerald-700 dark:text-emerald-400",
-                      )}
+                      className={cn("font-medium", STATUS_TONE[event.status])}
                     >
                       {STATUS_LABELS[event.status]}
                     </Badge>
@@ -222,16 +314,9 @@ export function CampaignTriggerActivity({
                     {event.reason || "Waiting for evaluation"}
                   </p>
                 </div>
-                <div className="text-right">
-                  <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
-                    ICP fit
-                  </p>
-                  <p className="mt-1 text-lg font-semibold tabular-nums">
-                    {event.icp_score == null ? "—" : event.icp_score}
-                    <span className="ml-1 text-xs font-normal text-muted-foreground">
-                      {event.icp_score == null ? "Not verified" : "/ 100"}
-                    </span>
-                  </p>
+                <div className="flex flex-col items-center gap-1">
+                  <ScoreRing score={event.icp_score} />
+                  <span className="text-[10px] uppercase tracking-wider text-muted-foreground">ICP fit</span>
                 </div>
                 {actionable && (
                   <div className="flex w-full gap-2 sm:w-auto sm:flex-col">

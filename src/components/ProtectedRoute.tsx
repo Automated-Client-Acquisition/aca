@@ -1,5 +1,6 @@
 import { ReactNode, useEffect } from "react";
-import { useNavigate, useLocation } from "react-router-dom";
+import { APP_HOME } from "@/components/hub/hubs";
+import { Navigate, useNavigate, useLocation } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
 import { Loader2, ShieldAlert } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
@@ -92,6 +93,14 @@ export function ProtectedRoute({
     location.pathname !== "/settings/billing" &&
     !location.pathname.startsWith("/settings");
 
+  // No trial started yet: every self-serve workspace begins at
+  // 'pending_checkout' (handle_new_user) until a card trial starts in Stripe
+  // Checkout or a Skool membership flips it to 'active'. /get-started is where
+  // both happen. Before this, a Google sign-in got the whole product free.
+  if (currentOrganization && subStatus === "pending_checkout" && !hasPaidSub && blockedFromBilling) {
+    return <Navigate to="/get-started" replace />;
+  }
+
   // Hard block: subscription was explicitly canceled.
   if (currentOrganization && subStatus === "canceled" && blockedFromBilling) {
     return (
@@ -166,7 +175,7 @@ export function ProtectedRoute({
               <p className="text-sm text-muted-foreground mb-4">
                 You don't have permission to access this page.
               </p>
-              <Button onClick={() => navigate("/jobs")}>
+              <Button onClick={() => navigate(APP_HOME)}>
                 Go to Dashboard
               </Button>
             </CardContent>
@@ -176,5 +185,10 @@ export function ProtectedRoute({
     }
   }
 
-  return <>{children}</>;
+  return (
+    <>
+      <span data-app-workspace hidden />
+      {children}
+    </>
+  );
 }

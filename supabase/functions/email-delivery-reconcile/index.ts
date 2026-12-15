@@ -52,6 +52,7 @@ import {
 } from "../_shared/m365-trace.ts";
 import { warnDomainReputation } from "../_shared/domain-reputation-warning.ts";
 import { recipientDomain, summarizeReceiverReputation, receiverScopeLabel, type ReputationTrace } from "../_shared/receiver-reputation.ts";
+import { planEnrollmentRewind } from "../_shared/delivery-retry.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -118,6 +119,9 @@ interface SendLogRow {
   clicked_at: string | null;
   replied_at: string | null;
   trace_attempts: number;
+  sequence_id: string | null;
+  lead_id: string | null;
+  sequence_step: number | null;
 }
 
 interface MailboxRow {
@@ -421,7 +425,8 @@ async function reconcileTenant(ctx: {
     .from("email_send_log")
     .select(
       "id, organization_id, mailbox_id, recipient_email, sent_at, created_at, status, " +
-        "message_id, email_message_id, opened_at, clicked_at, replied_at, trace_attempts",
+        "message_id, email_message_id, opened_at, clicked_at, replied_at, trace_attempts, " +
+        "sequence_id, lead_id, sequence_step",
     )
     .in("mailbox_id", mailboxIds)
     .in("status", ["sent", "delivered"])
@@ -659,17 +664,32 @@ async function reconcileTenant(ctx: {
     }
 
     if (!dryRun) {
-      const { error: updErr } = await supabase
+      const { data: updated, error: updErr } = await supabase
         .from("email_send_log")
         .update(update)
         .eq("id", row.id)
         // Guard against a concurrent writer (reply matcher, open tracker) having
         // advanced the row to a real engagement status while we were tracing.
-        .in("status", ["sent", "delivered"]);
+        .in("status", ["sent", "delivered"])
+        .select("id");
       if (updErr) {
         console.error(
           `[DeliveryReconcile] update ${row.id} failed: ${updErr.message}`,
         );
+      } else if (updated?.length && outcome.kind === "failed") {
+        // The sender advanced this enrollment when Microsoft accepted the
+        // handoff. The email never arrived, so put the lead back on that step.
+        try {
+          await rewindEnrollmentAfterFailedDelivery(
+            supabase,
+            row,
+            update.error_category as string | undefined,
+          );
+        } catch (err) {
+          console.error(
+            `[DeliveryReconcile] enrollment rewind for ${row.id} failed: ${errText(err)}`,
+          );
+        }
       }
     }
   }
@@ -686,6 +706,131 @@ async function reconcileTenant(ctx: {
   }
 
   return true;
+}
+
+// ============================================================================
+// Enrollment rewind
+// ============================================================================
+
+// Outcomes that mean a later step of the enrollment really went out (or drew a
+// recipient verdict). A later step that also failed delivery does not count.
+const LATER_PROGRESS_STATUSES = [
+  "sent",
+  "delivered",
+  "opened",
+  "clicked",
+  "replied",
+  "auto_replied",
+  "bounced",
+  "spam",
+];
+
+/**
+ * A sequence email whose delivery failed for a sender-side reason (tenant
+ * limit, temporary refusal) is retried: the enrollment goes back to that step
+ * and is due again after a delay. Recipient-side failures, stopped enrollments
+ * and enrollments that have since sent a later step are left as they are.
+ * After MAX_DELIVERY_RETRIES the step is recorded in
+ * custom_data.undelivered_steps instead, so it stays visible.
+ */
+async function rewindEnrollmentAfterFailedDelivery(
+  supabase: SupabaseClient,
+  row: SendLogRow,
+  category: string | undefined,
+): Promise<void> {
+  if (!row.sequence_id || !row.lead_id || row.sequence_step == null) return;
+  const step = row.sequence_step;
+
+  const { data: enrollment, error } = await supabase
+    .from("email_sequence_enrollments")
+    .select("id, current_step, status, custom_data")
+    .eq("sequence_id", row.sequence_id)
+    .eq("lead_id", row.lead_id)
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (error) throw new Error(`enrollment lookup: ${error.message}`);
+  if (!enrollment) return;
+
+  const { count: laterCount, error: laterErr } = await supabase
+    .from("email_send_log")
+    .select("id", { count: "exact", head: true })
+    .eq("sequence_id", row.sequence_id)
+    .eq("lead_id", row.lead_id)
+    .gt("sequence_step", step)
+    .gt("created_at", row.created_at)
+    .in("status", LATER_PROGRESS_STATUSES);
+  if (laterErr) throw new Error(`later-step lookup: ${laterErr.message}`);
+
+  const customData = (enrollment.custom_data as Record<string, any>) || {};
+  // Kept apart from send_failures, which the sender clears on every accepted
+  // handoff: a blocked tenant accepts every retry, so that counter never grows.
+  const deliveryRetries: Record<string, number> = customData.delivery_retries || {};
+  const priorRetries = deliveryRetries[String(step)] ?? 0;
+
+  const decision = planEnrollmentRewind({
+    category,
+    failedStep: step,
+    enrollmentStatus: enrollment.status,
+    currentStep: enrollment.current_step,
+    laterProgress: (laterCount ?? 0) > 0,
+    priorRetries,
+  });
+
+  if (decision.action === "skip") return;
+
+  // One active sequence per lead: don't reopen a finished enrollment if the
+  // lead has since been enrolled somewhere else.
+  if (decision.action === "rewind" && enrollment.status === "completed") {
+    const { count: otherActive, error: otherErr } = await supabase
+      .from("email_sequence_enrollments")
+      .select("id", { count: "exact", head: true })
+      .eq("lead_id", row.lead_id)
+      .eq("status", "active")
+      .neq("id", enrollment.id);
+    if (otherErr) throw new Error(`active-enrollment lookup: ${otherErr.message}`);
+    if ((otherActive ?? 0) > 0) return;
+  }
+
+  const nowIso = new Date().toISOString();
+  if (decision.action === "give_up") {
+    const undelivered: number[] = Array.isArray(customData.undelivered_steps) ? customData.undelivered_steps : [];
+    if (!undelivered.includes(step)) {
+      await supabase
+        .from("email_sequence_enrollments")
+        .update({
+          custom_data: { ...customData, undelivered_steps: [...undelivered, step] },
+          updated_at: nowIso,
+        })
+        .eq("id", enrollment.id);
+    }
+    console.warn(
+      `[DeliveryReconcile] enrollment ${enrollment.id} step ${step} undelivered after ${decision.retries} retries (${category}); moving on`,
+    );
+    return;
+  }
+
+  const retryAt = new Date(Date.now() + decision.delayMinutes * 60_000).toISOString();
+  const { error: rewindErr } = await supabase
+    .from("email_sequence_enrollments")
+    .update({
+      current_step: step,
+      status: "active",
+      next_send_at: retryAt,
+      custom_data: {
+        ...customData,
+        delivery_retries: { ...deliveryRetries, [String(step)]: decision.retries },
+      },
+      updated_at: nowIso,
+    })
+    .eq("id", enrollment.id)
+    // Only if the sender hasn't moved it since we read it.
+    .eq("current_step", enrollment.current_step)
+    .eq("status", enrollment.status);
+  if (rewindErr) throw new Error(`rewind: ${rewindErr.message}`);
+  console.log(
+    `[DeliveryReconcile] enrollment ${enrollment.id} back to step ${step} (${category}, retry ${decision.retries}) at ${retryAt}`,
+  );
 }
 
 // ============================================================================

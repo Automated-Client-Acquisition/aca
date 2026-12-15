@@ -1,0 +1,28 @@
+/* ============================================================================
+   Properly-Fitted 16:9 Tactile 3D Editorial Blog Cover Plates
+   ============================================================================ */
+
+.bcard-plate {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  height: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  user-select: none;
+}
+
+.bcard-plate__img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: center;
+  transition: transform 0.4s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+a:hover .bcard-plate__img {
+  transform: scale(1.025);
+}

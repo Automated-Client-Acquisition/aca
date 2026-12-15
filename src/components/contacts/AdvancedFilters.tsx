@@ -1,14 +1,7 @@
-import { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import { createContext, useContext, useState, useEffect, useRef, useCallback, useMemo, type ReactNode } from "react";
+import * as SliderPrimitive from "@radix-ui/react-slider";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
-import { Label } from "@/components/ui/label";
-import { Switch } from "@/components/ui/switch";
-import { Slider } from "@/components/ui/slider";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@/components/ui/collapsible";
+import { Input } from "@/components/ui/input";
 import {
   Select,
   SelectContent,
@@ -24,12 +17,37 @@ import {
   CommandItem,
   CommandList,
 } from "@/components/ui/command";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
-import { ChevronDown, X, Filter, Check, Loader2, Target, Building2, UserCheck, Cpu, Mail, ShieldAlert, Megaphone, HelpCircle, Plus, ListPlus } from "lucide-react";
+  Briefcase,
+  Building2,
+  Check,
+  ChevronDown,
+  Cpu,
+  Database,
+  FileText,
+  Globe2,
+  Hash,
+  HelpCircle,
+  Layers,
+  ListFilter,
+  ListPlus,
+  Loader2,
+  Mail,
+  MailCheck,
+  MapPin,
+  Megaphone,
+  Plus,
+  ShieldAlert,
+  Sparkles,
+  Target,
+  Trash2,
+  TrendingUp,
+  UserCheck,
+  Users,
+  X,
+  type LucideIcon,
+} from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
   useFilterOptions,
@@ -39,7 +57,6 @@ import {
 } from "@/hooks/useFilterOptions";
 import { useProducts } from "@/hooks/useProducts";
 import { useCustomFieldDefs } from "@/hooks/useCustomFieldDefs";
-import { Input } from "@/components/ui/input";
 
 export const REVENUE_MODEL_OPTIONS = [
   { value: "SaaS", label: "SaaS" },
@@ -76,6 +93,143 @@ export const EMAIL_TYPE_OPTIONS: Array<{ value: EmailType; label: string }> = [
   { value: 'personal', label: 'Personal' },
 ];
 
+const EMAIL_QUALITY_DOT: Record<EmailQuality, string> = {
+  clean: "bg-emerald-500",
+  risky: "bg-amber-500",
+  failed: "bg-red-500",
+  unverified: "bg-muted-foreground/40",
+};
+
+const AI_STATUS_OPTIONS = [
+  { value: "analyzed", label: "Analyzed" },
+  { value: "not_analyzed", label: "Not analyzed" },
+  { value: "analyzing", label: "Analyzing" },
+  { value: "failed", label: "Failed" },
+  { value: "no_data", label: "No data" },
+] as const;
+
+const FIREWALL_OPTIONS = [
+  { value: "behind", label: "Behind a firewall" },
+  { value: "clear", label: "No firewall" },
+  { value: "unchecked", label: "Not checked" },
+] as const;
+
+const EMPLOYEE_PRESETS: Array<{ label: string; min?: number; max?: number }> = [
+  { label: "1–10", min: 1, max: 10 },
+  { label: "11–50", min: 11, max: 50 },
+  { label: "51–200", min: 51, max: 200 },
+  { label: "201–1k", min: 201, max: 1000 },
+  { label: "1k+", min: 1000 },
+];
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Field registry. Every filter is one row: Where [field] [operator] [value].
+// `keys` are the EnrichmentFilters keys the row owns (hidden check + clearing).
+// ─────────────────────────────────────────────────────────────────────────────
+
+type FieldId =
+  | "industries" | "employees" | "companySizes" | "countries" | "cities" | "revenueModels" | "isB2b"
+  | "seniorities" | "departments"
+  | "icp" | "dm" | "hasOutboundMotion" | "hiringSalesRoles" | "cq"
+  | "runsAds" | "detectedTechnologies" | "excludedTechnologies" | "technologies"
+  | "hasEmail" | "emailVerified" | "emailQuality" | "emailType" | "minEmailConfidence" | "segFirewall"
+  | "hasEnrichmentData" | "hasNotionUrl" | "aiAnalysisStatus" | "cf";
+
+type GroupId = "Company" | "Person" | "Fit" | "Website" | "Email" | "Data";
+
+interface FieldDef {
+  id: FieldId;
+  label: string;
+  group: GroupId;
+  icon: LucideIcon;
+  keys: Array<keyof EnrichmentFilters>;
+  /** Shown only while it holds a value (old saved filters); never offered in the picker. */
+  legacy?: boolean;
+  /** Can hold several rows (custom questions / custom fields). */
+  multi?: boolean;
+}
+
+const FIELDS: FieldDef[] = [
+  { id: "industries", label: "Industry", group: "Company", icon: Briefcase, keys: ["industries"] },
+  { id: "employees", label: "Employees", group: "Company", icon: Users, keys: ["minEmployeeCount", "maxEmployeeCount"] },
+  { id: "companySizes", label: "Size band (legacy)", group: "Company", icon: Users, keys: ["companySizes"], legacy: true },
+  { id: "countries", label: "Country", group: "Company", icon: Globe2, keys: ["countries"] },
+  { id: "cities", label: "City", group: "Company", icon: MapPin, keys: ["cities"] },
+  { id: "revenueModels", label: "Revenue model", group: "Company", icon: TrendingUp, keys: ["revenueModels"] },
+  { id: "isB2b", label: "Sells to", group: "Company", icon: Building2, keys: ["isB2b"] },
+  { id: "seniorities", label: "Seniority", group: "Person", icon: Layers, keys: ["seniorities"] },
+  { id: "departments", label: "Department", group: "Person", icon: UserCheck, keys: ["departments"] },
+  { id: "icp", label: "ICP score", group: "Fit", icon: Target, keys: ["icpProductId", "minIcpScore", "maxIcpScore"] },
+  { id: "dm", label: "Decision-maker fit", group: "Fit", icon: UserCheck, keys: ["minDmScore", "maxDmScore"] },
+  { id: "hasOutboundMotion", label: "Outbound motion", group: "Fit", icon: Megaphone, keys: ["hasOutboundMotion"] },
+  { id: "hiringSalesRoles", label: "Hiring sales roles", group: "Fit", icon: Sparkles, keys: ["hiringSalesRoles"] },
+  { id: "cq", label: "Custom question", group: "Fit", icon: HelpCircle, keys: ["customQuestions"], multi: true },
+  { id: "runsAds", label: "Paid ads", group: "Website", icon: Megaphone, keys: ["runsAds"] },
+  { id: "detectedTechnologies", label: "Uses technology", group: "Website", icon: Cpu, keys: ["detectedTechnologies", "detectedTechMatchAll"] },
+  { id: "excludedTechnologies", label: "Doesn't use technology", group: "Website", icon: Cpu, keys: ["excludedTechnologies"] },
+  { id: "technologies", label: "Tech stack (legacy)", group: "Website", icon: Cpu, keys: ["technologies"], legacy: true },
+  { id: "hasEmail", label: "Email address", group: "Email", icon: Mail, keys: ["hasEmail"] },
+  { id: "emailQuality", label: "Email status", group: "Email", icon: MailCheck, keys: ["emailQuality"] },
+  { id: "emailVerified", label: "Email verification", group: "Email", icon: MailCheck, keys: ["emailVerified"] },
+  { id: "emailType", label: "Email type", group: "Email", icon: Mail, keys: ["emailType"] },
+  { id: "minEmailConfidence", label: "Email confidence", group: "Email", icon: Hash, keys: ["minEmailConfidence"] },
+  { id: "segFirewall", label: "Email firewall", group: "Email", icon: ShieldAlert, keys: ["segFirewall"] },
+  { id: "hasEnrichmentData", label: "Enrichment data", group: "Data", icon: Database, keys: ["hasEnrichmentData"] },
+  { id: "aiAnalysisStatus", label: "AI analysis", group: "Data", icon: Cpu, keys: ["aiAnalysisStatus"] },
+  { id: "hasNotionUrl", label: "Notion page", group: "Data", icon: FileText, keys: ["hasNotionUrl"] },
+  { id: "cf", label: "Custom field", group: "Data", icon: ListPlus, keys: ["customFieldConditions"], multi: true },
+];
+
+/** True when the panel is too narrow for one-line rows; the value then drops under the field. */
+const NarrowContext = createContext(false);
+
+const FIELD_BY_ID = Object.fromEntries(FIELDS.map((f) => [f.id, f])) as Record<FieldId, FieldDef>;
+const GROUP_ORDER: GroupId[] = ["Company", "Person", "Fit", "Website", "Email", "Data"];
+
+function isFieldActive(id: FieldId, f: EnrichmentFilters): boolean {
+  switch (id) {
+    case "industries": return !!f.industries?.length;
+    case "employees": return f.minEmployeeCount !== undefined || f.maxEmployeeCount !== undefined;
+    case "companySizes": return !!f.companySizes?.length;
+    case "countries": return !!f.countries?.length;
+    case "cities": return !!f.cities?.length;
+    case "revenueModels": return !!f.revenueModels?.length;
+    case "isB2b": return f.isB2b !== undefined;
+    case "seniorities": return !!f.seniorities?.length;
+    case "departments": return !!f.departments?.length;
+    case "icp": return !!f.icpProductId;
+    case "dm": return !!f.icpProductId && ((f.minDmScore ?? 0) > 0 || (f.maxDmScore ?? 100) < 100);
+    case "hasOutboundMotion": return f.hasOutboundMotion !== undefined;
+    case "hiringSalesRoles": return f.hiringSalesRoles !== undefined;
+    case "cq": return !!f.customQuestions?.length;
+    case "runsAds": return f.runsAds !== undefined;
+    case "detectedTechnologies": return !!f.detectedTechnologies?.length;
+    case "excludedTechnologies": return !!f.excludedTechnologies?.length;
+    case "technologies": return !!f.technologies?.length;
+    case "hasEmail": return f.hasEmail !== undefined;
+    case "emailVerified": return f.emailVerified !== undefined;
+    case "emailQuality": return !!f.emailQuality?.length;
+    case "emailType": return !!f.emailType;
+    case "minEmailConfidence": return (f.minEmailConfidence ?? 0) > 0;
+    case "segFirewall": return !!f.segFirewall;
+    case "hasEnrichmentData": return f.hasEnrichmentData !== undefined;
+    case "aiAnalysisStatus": return !!f.aiAnalysisStatus;
+    case "hasNotionUrl": return f.hasNotionUrl !== undefined;
+    case "cf": return !!f.customFieldConditions?.length;
+  }
+}
+
+/** Filters with every key of a field cleared. ICP also clears the DM range that depends on it. */
+function clearField(id: FieldId, f: EnrichmentFilters): EnrichmentFilters {
+  const next = { ...f };
+  const keys = id === "icp" ? [...FIELD_BY_ID.icp.keys, ...FIELD_BY_ID.dm.keys] : FIELD_BY_ID[id].keys;
+  for (const k of keys) delete next[k];
+  return next;
+}
+
+const listSummary = (values: string[], fmt: (v: string) => string = (v) => v) =>
+  values.length <= 2 ? values.map(fmt).join(", ") : `${values.slice(0, 2).map(fmt).join(", ")} +${values.length - 2}`;
+
 interface AdvancedFiltersProps {
   filters: EnrichmentFilters;
   onChange: (filters: EnrichmentFilters) => void;
@@ -86,6 +240,8 @@ interface AdvancedFiltersProps {
    *  whose membership engine only evaluates a subset of the enrichment fields.
    *  A field left in here never renders and is excluded from the active count. */
   hiddenFields?: ReadonlyArray<keyof EnrichmentFilters>;
+  /** Render only the filter rows, always open, with no "Filters" toggle (the host owns the trigger). */
+  bare?: boolean;
 }
 
 export function AdvancedFilters({
@@ -94,31 +250,27 @@ export function AdvancedFilters({
   className,
   defaultOpen = false,
   hiddenFields,
+  bare = false,
 }: AdvancedFiltersProps) {
   const [isOpen, setIsOpen] = useState(defaultOpen);
   const { data: filterOptions, isLoading } = useFilterOptions();
   const { products } = useProducts();
   const { data: customFieldDefs } = useCustomFieldDefs();
 
-  const hidden = useMemo(() => new Set(hiddenFields ?? []), [hiddenFields]);
-  const isHidden = useCallback((f: keyof EnrichmentFilters) => hidden.has(f), [hidden]);
-  // A section renders only if at least one of its fields is still visible.
-  const showWebsiteSignals = !isHidden("runsAds") || !isHidden("detectedTechnologies") || !isHidden("excludedTechnologies");
-  const showCustomQuestions = !isHidden("customQuestions");
-  const showCustomFields = !isHidden("customFieldConditions");
-  // Reachability section also hosts the enrichment/Notion/SEG/AI-status controls.
-  const showReachability =
-    !isHidden("hasEmail") || !isHidden("emailVerified") || !isHidden("emailQuality") ||
-    !isHidden("emailType") || !isHidden("minEmailConfidence") || !isHidden("hasEnrichmentData") ||
-    !isHidden("hasNotionUrl") || !isHidden("segFirewall") || !isHidden("aiAnalysisStatus");
-  const showQualSwitches = !isHidden("isB2b") || !isHidden("hasOutboundMotion") || !isHidden("hiringSalesRoles");
+  const filtersRef = useRef(filters);
+  filtersRef.current = filters;
 
-  // Local slider state to avoid firing a query on every drag step
-  const [localMinIcp, setLocalMinIcp] = useState(filters.minIcpScore ?? 0);
-  const [localMaxIcp, setLocalMaxIcp] = useState(filters.maxIcpScore ?? 100);
-  const [localMinDm, setLocalMinDm] = useState(filters.minDmScore ?? 0);
-  const [localMaxDm, setLocalMaxDm] = useState(filters.maxDmScore ?? 100);
-  const [localMinConfidence, setLocalMinConfidence] = useState(filters.minEmailConfidence ?? 0);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const [narrow, setNarrow] = useState(false);
+  useEffect(() => {
+    const el = panelRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(([entry]) => setNarrow(entry.contentRect.width < 680));
+    ro.observe(el);
+    return () => ro.disconnect();
+  });
+
+  const hidden = useMemo(() => new Set(hiddenFields ?? []), [hiddenFields]);
 
   // Deduped union of every product's custom analysis questions (answers are stored by question text)
   const customQuestionOptions = useMemo(() => {
@@ -132,1110 +284,482 @@ export function AdvancedFilters({
     return Array.from(seen.values()).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
   }, [products]);
 
-  // Sync local state when filters change externally (e.g. clear all)
-  useEffect(() => { setLocalMinIcp(filters.minIcpScore ?? 0); }, [filters.minIcpScore]);
-  useEffect(() => { setLocalMaxIcp(filters.maxIcpScore ?? 100); }, [filters.maxIcpScore]);
-  useEffect(() => { setLocalMinDm(filters.minDmScore ?? 0); }, [filters.minDmScore]);
-  useEffect(() => { setLocalMaxDm(filters.maxDmScore ?? 100); }, [filters.maxDmScore]);
-  useEffect(() => { setLocalMinConfidence(filters.minEmailConfidence ?? 0); }, [filters.minEmailConfidence]);
+  const isFieldHidden = useCallback(
+    (id: FieldId) => FIELD_BY_ID[id].keys.every((k) => hidden.has(k)),
+    [hidden]
+  );
 
-  // ── Custom-question condition helpers (multiple, AND-combined) ──
-  const customQuestionConds = filters.customQuestions || [];
-  const updateCq = (idx: number, patch: Partial<{ question: string; minScore?: number }>) => {
-    const list = customQuestionConds.map((c, i) => (i === idx ? { ...c, ...patch } : c));
-    onChange({ ...filters, customQuestions: list });
-  };
-  const removeCq = (idx: number) => {
-    const list = customQuestionConds.filter((_, i) => i !== idx);
-    onChange({ ...filters, customQuestions: list.length ? list : undefined });
-  };
-  const addCq = () => {
-    const used = new Set(customQuestionConds.map((c) => c.question));
-    const next = customQuestionOptions.find((q) => !used.has(q)) || customQuestionOptions[0];
-    if (!next) return;
-    onChange({ ...filters, customQuestions: [...customQuestionConds, { question: next, minScore: 75 }] });
+  /** Can this field be added from the picker right now? */
+  const isFieldAvailable = (id: FieldId): boolean => {
+    if (isFieldHidden(id) || FIELD_BY_ID[id].legacy) return false;
+    if (id === "icp") return (products?.length ?? 0) > 0;
+    if (id === "cq") return customQuestionOptions.length > (filters.customQuestions?.length ?? 0);
+    if (id === "cf") return (customFieldDefs?.length ?? 0) > (filters.customFieldConditions?.length ?? 0);
+    return true;
   };
 
-  // ── Custom-field condition helpers (multiple, AND-combined) ──
-  const customFieldConds = filters.customFieldConditions || [];
-  const updateCfc = (
-    idx: number,
-    patch: Partial<{ fieldKey: string; operator: "equals" | "contains" | "has_value" | "is_empty"; value?: string }>
-  ) => {
-    const list = customFieldConds.map((c, i) => (i === idx ? { ...c, ...patch } : c));
-    onChange({ ...filters, customFieldConditions: list });
-  };
-  const removeCfc = (idx: number) => {
-    const list = customFieldConds.filter((_, i) => i !== idx);
-    onChange({ ...filters, customFieldConditions: list.length ? list : undefined });
-  };
-  const addCfc = () => {
-    const used = new Set(customFieldConds.map((c) => c.fieldKey));
-    const next = (customFieldDefs || []).find((f) => !used.has(f.field_key));
-    if (!next) return;
-    onChange({
-      ...filters,
-      customFieldConditions: [...customFieldConds, { fieldKey: next.field_key, operator: "has_value" }],
-    });
+  // Rows the user added but has not given a value yet. They live only here,
+  // the filter object has nothing for them until a value is picked.
+  const [pending, setPending] = useState<FieldId[]>([]);
+  // Order rows were added in, so a new row lands at the bottom (Clay-style).
+  const [order, setOrder] = useState<FieldId[]>([]);
+  const [justAdded, setJustAdded] = useState<FieldId | null>(null);
+
+  const activeIds = useMemo(
+    () => FIELDS.map((f) => f.id).filter((id) => !isFieldHidden(id) && isFieldActive(id, filters)),
+    [filters, isFieldHidden]
+  );
+
+  const rowIds = useMemo(() => {
+    const visible = new Set<FieldId>([...activeIds, ...pending.filter((id) => !isFieldHidden(id))]);
+    const ordered = order.filter((id) => visible.has(id));
+    for (const id of activeIds) if (!ordered.includes(id)) ordered.push(id);
+    for (const id of pending) if (visible.has(id) && !ordered.includes(id)) ordered.push(id);
+    return ordered;
+  }, [activeIds, pending, order, isFieldHidden]);
+
+  // A pending row that got a value is no longer pending.
+  useEffect(() => {
+    if (pending.some((id) => isFieldActive(id, filters))) {
+      setPending((p) => p.filter((id) => !isFieldActive(id, filters)));
+    }
+  }, [filters, pending]);
+
+  const conditionCount =
+    activeIds.filter((id) => id !== "cq" && id !== "cf").length +
+    (activeIds.includes("cq") ? filters.customQuestions!.length : 0) +
+    (activeIds.includes("cf") ? filters.customFieldConditions!.length : 0);
+
+  const set = (patch: Partial<EnrichmentFilters>) => onChange({ ...filtersRef.current, ...patch });
+
+  const toggleIn = <K extends keyof EnrichmentFilters>(key: K, value: string) => {
+    const current = (filtersRef.current[key] as string[] | undefined) ?? [];
+    const next = current.includes(value) ? current.filter((v) => v !== value) : [...current, value];
+    set({ [key]: next.length ? next : undefined } as Partial<EnrichmentFilters>);
   };
 
-  // Debounced filter update to avoid flooding queries during rapid slider interaction
-  const debounceRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
-  const filtersRef = useRef(filters);
-  filtersRef.current = filters;
-  const debouncedUpdateFilter = useCallback(<K extends keyof EnrichmentFilters>(
-    key: K,
-    value: EnrichmentFilters[K],
-    delay = 400
-  ) => {
-    if (debounceRef.current[key as string]) clearTimeout(debounceRef.current[key as string]);
-    debounceRef.current[key as string] = setTimeout(() => {
-      onChange({ ...filtersRef.current, [key]: value });
-    }, delay);
-  }, [onChange]);
+  const addField = (id: FieldId) => {
+    setOrder((o) => (o.includes(id) ? o : [...o, id]));
+    setJustAdded(id);
+    const f = filtersRef.current;
+    // Fields whose first value is obvious get it straight away.
+    switch (id) {
+      case "cq": {
+        const used = new Set((f.customQuestions ?? []).map((c) => c.question));
+        const q = customQuestionOptions.find((x) => !used.has(x));
+        if (q) set({ customQuestions: [...(f.customQuestions ?? []), { question: q, minScore: 75 }] });
+        return;
+      }
+      case "cf": {
+        const used = new Set((f.customFieldConditions ?? []).map((c) => c.fieldKey));
+        const def = (customFieldDefs ?? []).find((d) => !used.has(d.field_key));
+        if (def) set({ customFieldConditions: [...(f.customFieldConditions ?? []), { fieldKey: def.field_key, operator: "has_value" }] });
+        return;
+      }
+      case "isB2b": return set({ isB2b: true });
+      case "runsAds": return set({ runsAds: true });
+      case "hasEmail": return set({ hasEmail: true });
+      case "emailVerified": return set({ emailVerified: true });
+      case "hasOutboundMotion": return set({ hasOutboundMotion: true });
+      case "hiringSalesRoles": return set({ hiringSalesRoles: true });
+      case "hasEnrichmentData": return set({ hasEnrichmentData: true });
+      case "hasNotionUrl": return set({ hasNotionUrl: true });
+      case "minEmailConfidence": return set({ minEmailConfidence: 70 });
+      case "dm": return set({ minDmScore: 50 });
+      case "icp":
+        if ((products?.length ?? 0) === 1) return set({ icpProductId: products![0].id, minIcpScore: 70 });
+        break;
+    }
+    setPending((p) => (p.includes(id) ? p : [...p, id]));
+  };
 
-  // Count active filters
-  const activeFilterCount = [
-    filters.industries?.length,
-    filters.companySizes?.length,
-    filters.minEmployeeCount !== undefined || filters.maxEmployeeCount !== undefined ? 1 : 0,
-    filters.seniorities?.length,
-    filters.departments?.length,
-    filters.technologies?.length,
-    filters.emailVerified !== undefined ? 1 : 0,
-    filters.emailQuality?.length,
-    filters.minEmailConfidence && filters.minEmailConfidence > 0 ? 1 : 0,
-    filters.emailType ? 1 : 0,
-    filters.countries?.length,
-    filters.cities?.length,
-    filters.hasEnrichmentData !== undefined ? 1 : 0,
-    filters.icpProductId ? 1 : 0,
-    (filters.minDmScore !== undefined && filters.minDmScore > 0) || (filters.maxDmScore !== undefined && filters.maxDmScore < 100) ? 1 : 0,
-    filters.isB2b !== undefined ? 1 : 0,
-    filters.revenueModels?.length,
-    filters.hasOutboundMotion !== undefined ? 1 : 0,
-    filters.hiringSalesRoles !== undefined ? 1 : 0,
-    filters.runsAds !== undefined ? 1 : 0,
-    filters.detectedTechnologies?.length,
-    filters.excludedTechnologies?.length,
-    filters.customQuestions?.length,
-    filters.customFieldConditions?.length,
-    filters.hasEmail !== undefined ? 1 : 0,
-    filters.hasNotionUrl !== undefined ? 1 : 0,
-    filters.segFirewall ? 1 : 0,
-    filters.aiAnalysisStatus ? 1 : 0,
-  ].reduce((acc, val) => acc + (val || 0), 0);
+  const removeField = (id: FieldId) => {
+    setPending((p) => p.filter((x) => x !== id));
+    setOrder((o) => o.filter((x) => x !== id));
+    if (isFieldActive(id, filtersRef.current)) onChange(clearField(id, filtersRef.current));
+  };
 
-  const clearAllFilters = () => {
+  const replaceField = (from: FieldId, to: FieldId) => {
+    if (from === to) return;
+    setPending((p) => p.filter((x) => x !== from));
+    setOrder((o) => o.map((x) => (x === from ? to : x)));
+    const cleared = clearField(from, filtersRef.current);
+    filtersRef.current = cleared;
+    onChange(cleared);
+    addField(to);
+  };
+
+  const clearAll = () => {
+    setPending([]);
+    setOrder([]);
     onChange({});
   };
 
-  const updateFilter = <K extends keyof EnrichmentFilters>(
-    key: K,
-    value: EnrichmentFilters[K]
-  ) => {
-    onChange({ ...filters, [key]: value });
-  };
+  // ── Row value editors ──
+  const renderRow = (id: FieldId, index: number): ReactNode[] => {
+    const autoOpen = justAdded === id;
+    const prefix = (i: number) => (i === 0 ? "Where" : "and");
+    const fieldPicker = (
+      <FieldPicker
+        current={id}
+        isAvailable={(fid) => fid === id || (isFieldAvailable(fid) && (FIELD_BY_ID[fid].multi || !rowIds.includes(fid)))}
+        onPick={(to) => replaceField(id, to)}
+        disabledReason={(fid) => (fid === "dm" && !filters.icpProductId ? "Add an ICP score first" : undefined)}
+      />
+    );
+    const row = (key: string, i: number, op: ReactNode, value: ReactNode, onRemove: () => void, picker = fieldPicker) => (
+      <RuleRow key={key} prefix={prefix(i)} field={picker} operator={op} value={value} onRemove={onRemove} />
+    );
+    const multi = (key: keyof EnrichmentFilters, options: Array<{ value: string; label: string }>, placeholder: string) => (
+      <MultiValue
+        options={options}
+        selected={(filters[key] as string[] | undefined) ?? []}
+        onToggle={(v) => toggleIn(key, v)}
+        onClear={() => set({ [key]: undefined } as Partial<EnrichmentFilters>)}
+        placeholder={placeholder}
+        defaultOpen={autoOpen}
+      />
+    );
+    const remove = () => removeField(id);
 
-  const toggleArrayFilter = (
-    key: keyof Pick<
-      EnrichmentFilters,
-      | "industries"
-      | "companySizes"
-      | "seniorities"
-      | "departments"
-      | "technologies"
-      | "detectedTechnologies"
-      | "excludedTechnologies"
-      | "countries"
-      | "cities"
-      | "revenueModels"
-    >,
-    value: string
-  ) => {
-    const current = filters[key] || [];
-    const updated = current.includes(value)
-      ? current.filter((v) => v !== value)
-      : [...current, value];
-    updateFilter(key, updated.length > 0 ? updated : undefined);
-  };
-
-  const updateEmployeeMinimum = (raw: string) => {
-    if (raw === "") {
-      updateFilter("minEmployeeCount", undefined);
-      return;
+    switch (id) {
+      case "industries":
+        return [row(id, index, <OpLabel>is any of</OpLabel>, multi("industries", (filterOptions?.industries ?? []).map((v) => ({ value: v, label: v })), "Pick industries"), remove)];
+      case "countries":
+        return [row(id, index, <OpLabel>is any of</OpLabel>, multi("countries", (filterOptions?.countries ?? []).map((v) => ({ value: v, label: v })), "Pick countries"), remove)];
+      case "cities":
+        return [row(id, index, <OpLabel>is any of</OpLabel>, multi("cities", (filterOptions?.cities ?? []).map((v) => ({ value: v, label: v })), "Pick cities"), remove)];
+      case "revenueModels":
+        return [row(id, index, <OpLabel>is any of</OpLabel>, multi("revenueModels", REVENUE_MODEL_OPTIONS, "Pick revenue models"), remove)];
+      case "companySizes":
+        return [row(id, index, <OpLabel>is any of</OpLabel>, multi("companySizes", COMPANY_SIZE_OPTIONS, "Legacy size bands"), remove)];
+      case "seniorities":
+        return [row(id, index, <OpLabel>is any of</OpLabel>, multi("seniorities", (filterOptions?.seniorities ?? []).map((v) => ({ value: v, label: formatSeniority(v) })), "Pick seniority levels"), remove)];
+      case "departments":
+        return [row(id, index, <OpLabel>is any of</OpLabel>, multi("departments", (filterOptions?.departments ?? []).map((v) => ({ value: v, label: formatDepartment(v) })), "Pick departments"), remove)];
+      case "technologies":
+        return [row(id, index, <OpLabel>is any of</OpLabel>, multi("technologies", (filters.technologies ?? []).map((v) => ({ value: v, label: v })), "Technologies"), remove)];
+      case "excludedTechnologies":
+        return [row(id, index, <OpLabel>none of</OpLabel>, multi("excludedTechnologies", (filterOptions?.detectedTechnologies ?? []).map((v) => ({ value: v, label: v })), "e.g. Meta Pixel"), remove)];
+      case "detectedTechnologies":
+        return [row(
+          id,
+          index,
+          <OpSelect
+            value={filters.detectedTechMatchAll ? "all" : "any"}
+            options={[{ value: "any", label: "any of" }, { value: "all", label: "all of" }]}
+            onChange={(v) => set({ detectedTechMatchAll: v === "all" ? true : undefined })}
+          />,
+          multi("detectedTechnologies", (filterOptions?.detectedTechnologies ?? []).map((v) => ({ value: v, label: v })), "e.g. HubSpot, TikTok Pixel"),
+          remove
+        )];
+      case "employees":
+      {
+        const preset = EMPLOYEE_PRESETS.find((p) => p.min === filters.minEmployeeCount && p.max === filters.maxEmployeeCount);
+        return [row(id, index, (
+          <OpSelect
+            value={preset?.label ?? "between"}
+            options={[{ value: "between", label: "between" }, ...EMPLOYEE_PRESETS.map((p) => ({ value: p.label, label: `is ${p.label}` }))]}
+            onChange={(v) => {
+              const p = EMPLOYEE_PRESETS.find((x) => x.label === v);
+              if (p) set({ minEmployeeCount: p.min, maxEmployeeCount: p.max });
+            }}
+          />
+        ), (
+          <EmployeeRange
+            min={filters.minEmployeeCount}
+            max={filters.maxEmployeeCount}
+            onChange={(min, max) => set({ minEmployeeCount: min, maxEmployeeCount: max })}
+            autoFocus={autoOpen}
+          />
+        ), remove)];
+      }
+      case "isB2b":
+        return [row(id, index, <OpLabel>is</OpLabel>, (
+          <Segmented
+            value={filters.isB2b === false ? "b2c" : "b2b"}
+            options={[{ value: "b2b", label: "Businesses (B2B)" }, { value: "b2c", label: "Consumers (B2C)" }]}
+            onChange={(v) => set({ isB2b: v === "b2b" })}
+          />
+        ), remove)];
+      case "runsAds":
+      case "hasEmail":
+      case "hasEnrichmentData":
+      case "hasNotionUrl": {
+        const labels: Record<string, [string, string]> = {
+          runsAds: ["are running", "are not running"],
+          hasEmail: ["exists", "is missing"],
+          hasEnrichmentData: ["exists", "is missing"],
+          hasNotionUrl: ["exists", "is missing"],
+        };
+        const val = filters[id] as boolean | undefined;
+        return [row(id, index, (
+          <OpSelect
+            value={val === false ? "no" : "yes"}
+            options={[{ value: "yes", label: labels[id][0] }, { value: "no", label: labels[id][1] }]}
+            onChange={(v) => set({ [id]: v === "yes" } as Partial<EnrichmentFilters>)}
+          />
+        ), null, remove)];
+      }
+      case "emailVerified":
+        return [row(id, index, <OpLabel>is verified</OpLabel>, null, remove)];
+      case "hasOutboundMotion":
+        return [row(id, index, <OpLabel>is detected</OpLabel>, null, remove)];
+      case "hiringSalesRoles":
+        return [row(id, index, <OpLabel>is true</OpLabel>, null, remove)];
+      case "emailQuality":
+        return [row(id, index, <OpLabel>is any of</OpLabel>, (
+          <MultiValue
+            options={EMAIL_QUALITY_OPTIONS.map((o) => ({ value: o.value, label: o.label, hint: o.description, dot: EMAIL_QUALITY_DOT[o.value] }))}
+            selected={filters.emailQuality ?? []}
+            onToggle={(v) => toggleIn("emailQuality", v)}
+            onClear={() => set({ emailQuality: undefined })}
+            placeholder="Pick statuses"
+            defaultOpen={autoOpen}
+            searchable={false}
+          />
+        ), remove)];
+      case "emailType":
+        return [row(id, index, <OpLabel>is</OpLabel>, (
+          <Segmented
+            value={filters.emailType ?? ""}
+            options={EMAIL_TYPE_OPTIONS}
+            onChange={(v) => set({ emailType: v as EmailType })}
+          />
+        ), remove)];
+      case "segFirewall":
+        return [row(id, index, <OpLabel>is</OpLabel>, (
+          <ValueSelect
+            value={filters.segFirewall}
+            options={FIREWALL_OPTIONS}
+            placeholder="Pick a state"
+            onChange={(v) => set({ segFirewall: v as EnrichmentFilters["segFirewall"] })}
+            defaultOpen={autoOpen}
+          />
+        ), remove)];
+      case "aiAnalysisStatus":
+        return [row(id, index, <OpLabel>is</OpLabel>, (
+          <ValueSelect
+            value={filters.aiAnalysisStatus}
+            options={AI_STATUS_OPTIONS}
+            placeholder="Pick a status"
+            onChange={(v) => set({ aiAnalysisStatus: v as EnrichmentFilters["aiAnalysisStatus"] })}
+            defaultOpen={autoOpen}
+          />
+        ), remove)];
+      case "minEmailConfidence":
+        return [row(id, index, <OpLabel>at least</OpLabel>, (
+          <ScoreSlider
+            value={[filters.minEmailConfidence ?? 0]}
+            step={10}
+            format={([a]) => `${a}%`}
+            onCommit={([a]) => set({ minEmailConfidence: a > 0 ? a : undefined })}
+          />
+        ), remove)];
+      case "icp":
+        return [row(id, index, (
+          <ValueSelect
+            value={filters.icpProductId}
+            options={(products ?? []).map((p) => ({ value: p.id, label: p.name }))}
+            placeholder="for product…"
+            onChange={(v) => set({ icpProductId: v, minDmScore: undefined, maxDmScore: undefined })}
+            defaultOpen={autoOpen}
+            prefix="for"
+          />
+        ), filters.icpProductId ? (
+          <ScoreSlider
+            value={[filters.minIcpScore ?? 0, filters.maxIcpScore ?? 100]}
+            step={5}
+            format={([a, b]) => (a === 0 && b === 100 ? "Any score" : `${a}–${b}`)}
+            onCommit={([a, b]) => set({ minIcpScore: a > 0 ? a : undefined, maxIcpScore: b < 100 ? b : undefined })}
+          />
+        ) : <PendingHint>Pick a product to score against</PendingHint>, remove)];
+      case "dm":
+        return [row(id, index, <OpLabel>between</OpLabel>, (
+          <ScoreSlider
+            value={[filters.minDmScore ?? 0, filters.maxDmScore ?? 100]}
+            step={5}
+            format={([a, b]) => `${a}–${b}`}
+            onCommit={([a, b]) => set({ minDmScore: a > 0 ? a : undefined, maxDmScore: b < 100 ? b : undefined })}
+          />
+        ), remove)];
+      case "cq": {
+        const conds = filters.customQuestions ?? [];
+        return conds.map((cond, i) => {
+          const update = (patch: Partial<{ question: string; minScore?: number }>) =>
+            set({ customQuestions: conds.map((c, j) => (j === i ? { ...c, ...patch } : c)) });
+          const removeOne = () => {
+            const list = conds.filter((_, j) => j !== i);
+            set({ customQuestions: list.length ? list : undefined });
+          };
+          return row(
+            `cq-${i}`,
+            index + i,
+            <ValueSelect
+              value={cond.question}
+              options={customQuestionOptions.map((q) => ({ value: q, label: q }))}
+              placeholder="Pick a question"
+              onChange={(v) => update({ question: v })}
+              wide
+            />,
+            <OpSelect
+              value={String(cond.minScore ?? 0)}
+              options={[
+                { value: "0", label: "any answer" },
+                { value: "25", label: "scores ≥ 25" },
+                { value: "50", label: "scores ≥ 50" },
+                { value: "75", label: "scores ≥ 75" },
+                { value: "90", label: "scores ≥ 90" },
+              ]}
+              onChange={(v) => update({ minScore: Number(v) > 0 ? Number(v) : undefined })}
+            />,
+            removeOne,
+            i === 0 ? fieldPicker : <FieldChip id="cq" />
+          );
+        });
+      }
+      case "cf": {
+        const conds = filters.customFieldConditions ?? [];
+        const defs = customFieldDefs ?? [];
+        return conds.map((cond, i) => {
+          type CfPatch = Partial<{ fieldKey: string; operator: "equals" | "contains" | "has_value" | "is_empty"; value?: string }>;
+          const update = (patch: CfPatch) =>
+            set({ customFieldConditions: conds.map((c, j) => (j === i ? { ...c, ...patch } : c)) });
+          const removeOne = () => {
+            const list = conds.filter((_, j) => j !== i);
+            set({ customFieldConditions: list.length ? list : undefined });
+          };
+          const needsValue = cond.operator === "equals" || cond.operator === "contains";
+          return (
+            <RuleRow
+              key={`cf-${i}`}
+              prefix={prefix(index + i)}
+              field={
+                <ValueSelect
+                  value={cond.fieldKey}
+                  options={defs.map((d) => ({ value: d.field_key, label: d.display_name }))}
+                  placeholder="Pick a field"
+                  onChange={(v) => update({ fieldKey: v })}
+                  icon={ListPlus}
+                  className="w-full"
+                />
+              }
+              operator={
+                <OpSelect
+                  value={cond.operator}
+                  options={[
+                    { value: "has_value", label: "has a value" },
+                    { value: "is_empty", label: "is empty" },
+                    { value: "equals", label: "is" },
+                    { value: "contains", label: "contains" },
+                  ]}
+                  onChange={(v) => update({ operator: v as CfPatch["operator"] })}
+                />
+              }
+              value={needsValue ? (
+                <Input
+                  value={cond.value || ""}
+                  onChange={(e) => update({ value: e.target.value })}
+                  placeholder="Type a value"
+                  className="h-8 text-sm"
+                />
+              ) : null}
+              onRemove={removeOne}
+            />
+          );
+        });
+      }
     }
-    const min = Math.max(0, Math.trunc(Number(raw)));
-    onChange({
-      ...filters,
-      minEmployeeCount: min,
-      maxEmployeeCount: filters.maxEmployeeCount !== undefined && filters.maxEmployeeCount < min
-        ? min
-        : filters.maxEmployeeCount,
-    });
   };
 
-  const updateEmployeeMaximum = (raw: string) => {
-    if (raw === "") {
-      updateFilter("maxEmployeeCount", undefined);
-      return;
+  const rows: ReactNode[] = [];
+  for (const id of rowIds) rows.push(...renderRow(id, rows.length));
+
+  // One-shot: let the newly added row open its value picker, then forget it.
+  useEffect(() => {
+    if (justAdded) {
+      const t = setTimeout(() => setJustAdded(null), 50);
+      return () => clearTimeout(t);
     }
-    const max = Math.max(0, Math.trunc(Number(raw)));
-    onChange({
-      ...filters,
-      minEmployeeCount: filters.minEmployeeCount !== undefined && filters.minEmployeeCount > max
-        ? max
-        : filters.minEmployeeCount,
-      maxEmployeeCount: max,
-    });
-  };
+  }, [justAdded]);
 
-  const removeFilter = (key: keyof EnrichmentFilters, value?: string) => {
-    if (key === "icpProductId") {
-      onChange({ ...filters, icpProductId: undefined, minIcpScore: undefined, maxIcpScore: undefined, minDmScore: undefined, maxDmScore: undefined });
-    } else if (key === "customQuestions") {
-      const list = (filters.customQuestions || []).filter((c) => c.question !== value);
-      onChange({ ...filters, customQuestions: list.length ? list : undefined });
-    } else if (key === "customFieldConditions") {
-      const list = (filters.customFieldConditions || []).filter((c) => c.fieldKey !== value);
-      onChange({ ...filters, customFieldConditions: list.length ? list : undefined });
-    } else if (key === "minDmScore" || key === "maxDmScore") {
-      onChange({ ...filters, minDmScore: undefined, maxDmScore: undefined });
-    } else if (key === "minEmployeeCount" || key === "maxEmployeeCount") {
-      onChange({ ...filters, minEmployeeCount: undefined, maxEmployeeCount: undefined });
-    } else if (value && Array.isArray(filters[key])) {
-      const updated = (filters[key] as string[]).filter((v) => v !== value);
-      updateFilter(key, updated.length > 0 ? updated : undefined);
-    } else {
-      updateFilter(key, undefined);
-    }
-  };
+  const panel = (
+    <NarrowContext.Provider value={narrow}>
+    <div ref={panelRef} className="rounded-xl border bg-card shadow-sm">
+      {isLoading ? (
+        <div className="flex items-center gap-2 px-4 py-6 text-sm text-muted-foreground">
+          <Loader2 className="h-4 w-4 animate-spin" /> Loading filter values…
+        </div>
+      ) : (
+        <>
+          <div className="p-2">
+            {rows.length > 0 ? (
+              <div className="space-y-1">{rows}</div>
+            ) : (
+              <div className="flex items-center gap-3 px-2 py-3">
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-muted">
+                  <ListFilter className="h-4 w-4 text-muted-foreground" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-sm font-medium">No filters yet</p>
+                  <p className="text-xs text-muted-foreground">Add a filter to narrow this down by company, role, fit or email.</p>
+                </div>
+              </div>
+            )}
+          </div>
+          <div className="flex items-center gap-2 border-t px-2 py-2">
+            <AddFilterMenu
+              isAvailable={(id) => isFieldAvailable(id) && (FIELD_BY_ID[id].multi || !rowIds.includes(id))}
+              disabledReason={(id) => (id === "dm" && !filters.icpProductId ? "Add an ICP score first" : undefined)}
+              onPick={addField}
+            />
+            <span className="flex-1" />
+            {(rows.length > 0) && (
+              <Button type="button" variant="ghost" size="sm" className="h-8 text-muted-foreground" onClick={clearAll}>
+                Clear all
+              </Button>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+    </NarrowContext.Provider>
+  );
 
-  // Build list of active filter pills
-  const activeFilters: Array<{
-    key: keyof EnrichmentFilters;
-    value: string;
-    label: string;
-  }> = [];
-
-  filters.industries?.forEach((v) =>
-    activeFilters.push({ key: "industries", value: v, label: v })
-  );
-  filters.companySizes?.forEach((v) =>
-    activeFilters.push({ key: "companySizes", value: v, label: `Legacy size: ${v}` })
-  );
-  if (filters.minEmployeeCount !== undefined || filters.maxEmployeeCount !== undefined) {
-    const min = filters.minEmployeeCount;
-    const max = filters.maxEmployeeCount;
-    const range = min !== undefined && max !== undefined
-      ? `${min.toLocaleString()}–${max.toLocaleString()}`
-      : min !== undefined ? `${min.toLocaleString()}+` : `up to ${max!.toLocaleString()}`;
-    activeFilters.push({ key: "minEmployeeCount", value: range, label: `Employees: ${range}` });
-  }
-  filters.seniorities?.forEach((v) =>
-    activeFilters.push({
-      key: "seniorities",
-      value: v,
-      label: formatSeniority(v),
-    })
-  );
-  filters.departments?.forEach((v) =>
-    activeFilters.push({
-      key: "departments",
-      value: v,
-      label: formatDepartment(v),
-    })
-  );
-  filters.technologies?.forEach((v) =>
-    activeFilters.push({ key: "technologies", value: v, label: v })
-  );
-  filters.countries?.forEach((v) =>
-    activeFilters.push({ key: "countries", value: v, label: v })
-  );
-  filters.cities?.forEach((v) =>
-    activeFilters.push({ key: "cities", value: v, label: v })
-  );
-  if (filters.emailVerified !== undefined) {
-    activeFilters.push({
-      key: "emailVerified",
-      value: String(filters.emailVerified),
-      label: filters.emailVerified ? "Email Verified" : "Email Not Verified",
-    });
-  }
-  filters.emailQuality?.forEach((q) => {
-    const opt = EMAIL_QUALITY_OPTIONS.find((o) => o.value === q);
-    activeFilters.push({
-      key: "emailQuality",
-      value: q,
-      label: `Email: ${opt?.label ?? q}`,
-    });
-  });
-  if (filters.minEmailConfidence && filters.minEmailConfidence > 0) {
-    activeFilters.push({
-      key: "minEmailConfidence",
-      value: String(filters.minEmailConfidence),
-      label: `≥${filters.minEmailConfidence}% confidence`,
-    });
-  }
-  if (filters.emailType) {
-    const opt = EMAIL_TYPE_OPTIONS.find((o) => o.value === filters.emailType);
-    activeFilters.push({
-      key: "emailType",
-      value: filters.emailType,
-      label: `Email Type: ${opt?.label ?? filters.emailType}`,
-    });
-  }
-  if (filters.hasEnrichmentData !== undefined) {
-    activeFilters.push({
-      key: "hasEnrichmentData",
-      value: String(filters.hasEnrichmentData),
-      label: filters.hasEnrichmentData ? "Has Enrichment Data" : "No Enrichment Data",
-    });
-  }
-  if (filters.icpProductId) {
-    const productName = products?.find((p) => p.id === filters.icpProductId)?.name || "Product";
-    const scoreLabel = filters.minIcpScore || filters.maxIcpScore
-      ? ` (${filters.minIcpScore ?? 0}–${filters.maxIcpScore ?? 100})`
-      : "";
-    activeFilters.push({
-      key: "icpProductId",
-      value: filters.icpProductId,
-      label: `ICP: ${productName}${scoreLabel}`,
-    });
-    if ((filters.minDmScore !== undefined && filters.minDmScore > 0) || (filters.maxDmScore !== undefined && filters.maxDmScore < 100)) {
-      activeFilters.push({
-        key: "minDmScore",
-        value: `${filters.minDmScore ?? 0}-${filters.maxDmScore ?? 100}`,
-        label: `DM Fit: ${filters.minDmScore ?? 0}–${filters.maxDmScore ?? 100}`,
-      });
-    }
-  }
-  if (filters.isB2b !== undefined) {
-    activeFilters.push({
-      key: "isB2b",
-      value: String(filters.isB2b),
-      label: filters.isB2b ? "B2B Only" : "B2C Only",
-    });
-  }
-  filters.revenueModels?.forEach((v) =>
-    activeFilters.push({ key: "revenueModels", value: v, label: `Revenue: ${v}` })
-  );
-  if (filters.hasOutboundMotion !== undefined) {
-    activeFilters.push({
-      key: "hasOutboundMotion",
-      value: "true",
-      label: "Has Outbound Motion",
-    });
-  }
-  if (filters.hiringSalesRoles !== undefined) {
-    activeFilters.push({
-      key: "hiringSalesRoles",
-      value: "true",
-      label: "Hiring Sales Roles",
-    });
-  }
-  if (filters.runsAds !== undefined) {
-    activeFilters.push({
-      key: "runsAds",
-      value: String(filters.runsAds),
-      label: filters.runsAds ? "Runs Paid Ads" : "No Paid Ads",
-    });
-  }
-  filters.detectedTechnologies?.forEach((v, i) =>
-    activeFilters.push({
-      key: "detectedTechnologies",
-      value: v,
-      label: i === 0 && filters.detectedTechMatchAll ? `${v} (all)` : v,
-    })
-  );
-  filters.excludedTechnologies?.forEach((v) =>
-    activeFilters.push({ key: "excludedTechnologies", value: v, label: `Excludes: ${v}` })
-  );
-  filters.customQuestions?.forEach((c) => {
-    const q = c.question.length > 28 ? c.question.slice(0, 28) + "…" : c.question;
-    const scoreLabel = c.minScore && c.minScore > 0 ? ` ≥${c.minScore}` : "";
-    activeFilters.push({ key: "customQuestions", value: c.question, label: `Q: ${q}${scoreLabel}` });
-  });
-  filters.customFieldConditions?.forEach((c) => {
-    const def = customFieldDefs?.find((f) => f.field_key === c.fieldKey);
-    const label = def?.display_name || c.fieldKey;
-    const opLabel =
-      c.operator === "has_value" ? "has value" :
-      c.operator === "is_empty" ? "is empty" :
-      c.operator === "contains" ? `contains "${c.value}"` :
-      `= "${c.value}"`;
-    activeFilters.push({ key: "customFieldConditions", value: c.fieldKey, label: `${label} ${opLabel}` });
-  });
-  if (filters.hasEmail !== undefined) {
-    activeFilters.push({
-      key: "hasEmail",
-      value: String(filters.hasEmail),
-      label: filters.hasEmail ? "Has Email" : "No Email",
-    });
-  }
-  if (filters.hasNotionUrl !== undefined) {
-    activeFilters.push({
-      key: "hasNotionUrl",
-      value: String(filters.hasNotionUrl),
-      label: filters.hasNotionUrl ? "Has Notion URL" : "No Notion URL",
-    });
-  }
-  if (filters.segFirewall) {
-    activeFilters.push({
-      key: "segFirewall",
-      value: filters.segFirewall,
-      label: filters.segFirewall === 'behind' ? "Behind Firewall" : filters.segFirewall === 'clear' ? "No Firewall" : "Not Checked",
-    });
-  }
-  if (filters.aiAnalysisStatus) {
-    const statusLabels: Record<string, string> = {
-      not_analyzed: "Not Analyzed",
-      analyzing: "Analyzing",
-      analyzed: "Analyzed",
-      failed: "Analysis Failed",
-      no_data: "No Data",
-    };
-    activeFilters.push({
-      key: "aiAnalysisStatus",
-      value: filters.aiAnalysisStatus,
-      label: `AI: ${statusLabels[filters.aiAnalysisStatus] || filters.aiAnalysisStatus}`,
-    });
-  }
-
-  // Never surface a chip for a field the caller hid (defends against stale values).
-  const visibleActiveFilters = activeFilters.filter((f) => !isHidden(f.key));
+  if (bare) return <div className={className}>{panel}</div>;
 
   return (
     <div className={cn("space-y-3", className)}>
-      <Collapsible open={isOpen} onOpenChange={setIsOpen}>
-        <CollapsibleTrigger asChild>
-          <Button
-            variant="outline"
-            size="sm"
-            className={cn(
-              "gap-2",
-              activeFilterCount > 0 && "border-primary text-primary"
-            )}
-          >
-            <Filter className="h-4 w-4" />
-            Advanced Filters
-            {activeFilterCount > 0 && (
-              <Badge
-                variant="secondary"
-                className="ml-1 h-5 min-w-5 px-1.5 bg-primary text-primary-foreground"
-              >
-                {activeFilterCount}
-              </Badge>
-            )}
-            <ChevronDown
-              className={cn(
-                "h-4 w-4 transition-transform",
-                isOpen && "rotate-180"
-              )}
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={() => setIsOpen((o) => !o)}
+        aria-expanded={isOpen}
+        className={cn("gap-2", conditionCount > 0 && "border-foreground/30 bg-foreground/[0.03]")}
+      >
+        <ListFilter className="h-4 w-4" />
+        Filters
+        {conditionCount > 0 && (
+          <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-foreground px-1.5 text-[11px] font-semibold tabular-nums text-background">
+            {conditionCount}
+          </span>
+        )}
+        <ChevronDown className={cn("h-4 w-4 opacity-60 transition-transform", isOpen && "rotate-180")} />
+      </Button>
+
+      {isOpen ? panel : conditionCount > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {activeIds.map((id) => (
+            <SummaryChip
+              key={id}
+              label={FIELD_BY_ID[id].label}
+              value={summarize(id, filters, { products, customFieldDefs })}
+              onOpen={() => setIsOpen(true)}
+              onRemove={() => removeField(id)}
             />
-          </Button>
-        </CollapsibleTrigger>
-
-        <CollapsibleContent className="pt-3">
-          <div className="rounded-lg border bg-card p-4 space-y-5">
-            {isLoading ? (
-              <div className="flex items-center justify-center py-8">
-                <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-              </div>
-            ) : (
-              <>
-                {/* FIRMOGRAPHIC */}
-                <FilterSection icon={<Building2 className="h-3.5 w-3.5" />} label="Firmographic">
-                  <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                    <div className="space-y-1.5">
-                      <Label className="text-xs text-muted-foreground">Industry</Label>
-                      <MultiSelectCombobox
-                        options={filterOptions?.industries.map((i) => ({ value: i, label: i })) || []}
-                        selected={filters.industries || []}
-                        onToggle={(v) => toggleArrayFilter("industries", v)}
-                        placeholder="Select industries..."
-                      />
-                    </div>
-                    <div className="space-y-1.5">
-                      <Label className="text-xs text-muted-foreground">Company Size (employees)</Label>
-                      <div className="flex items-center gap-2">
-                        <Input
-                          type="number"
-                          min={0}
-                          step={1}
-                          value={filters.minEmployeeCount ?? ""}
-                          onChange={(e) => updateEmployeeMinimum(e.target.value)}
-                          placeholder="Min"
-                          aria-label="Minimum employee count"
-                          className="h-9"
-                        />
-                        <span className="text-muted-foreground">–</span>
-                        <Input
-                          type="number"
-                          min={0}
-                          step={1}
-                          value={filters.maxEmployeeCount ?? ""}
-                          onChange={(e) => updateEmployeeMaximum(e.target.value)}
-                          placeholder="Max"
-                          aria-label="Maximum employee count"
-                          className="h-9"
-                        />
-                      </div>
-                      {filters.companySizes?.length ? (
-                        <div className="pt-1">
-                          <Label className="text-[11px] text-amber-600">Legacy exact bands</Label>
-                          <MultiSelectCombobox
-                            options={COMPANY_SIZE_OPTIONS}
-                            selected={filters.companySizes}
-                            onToggle={(v) => toggleArrayFilter("companySizes", v)}
-                            placeholder="Legacy sizes..."
-                          />
-                        </div>
-                      ) : null}
-                    </div>
-                    <div className="space-y-1.5">
-                      <Label className="text-xs text-muted-foreground">Country</Label>
-                      <MultiSelectCombobox
-                        options={filterOptions?.countries.map((c) => ({ value: c, label: c })) || []}
-                        selected={filters.countries || []}
-                        onToggle={(v) => toggleArrayFilter("countries", v)}
-                        placeholder="Select countries..."
-                        searchable
-                      />
-                    </div>
-                    <div className="space-y-1.5">
-                      <Label className="text-xs text-muted-foreground">City</Label>
-                      <MultiSelectCombobox
-                        options={filterOptions?.cities.map((c) => ({ value: c, label: c })) || []}
-                        selected={filters.cities || []}
-                        onToggle={(v) => toggleArrayFilter("cities", v)}
-                        placeholder="Select cities..."
-                        searchable
-                      />
-                    </div>
-                  </div>
-                </FilterSection>
-
-                {/* ROLE */}
-                <FilterSection icon={<UserCheck className="h-3.5 w-3.5" />} label="Role">
-                  <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                    <div className="space-y-1.5">
-                      <Label className="text-xs text-muted-foreground">Seniority</Label>
-                      <MultiSelectCombobox
-                        options={filterOptions?.seniorities.map((s) => ({ value: s, label: formatSeniority(s) })) || []}
-                        selected={filters.seniorities || []}
-                        onToggle={(v) => toggleArrayFilter("seniorities", v)}
-                        placeholder="Select seniority..."
-                      />
-                    </div>
-                    <div className="space-y-1.5">
-                      <Label className="text-xs text-muted-foreground">Department</Label>
-                      <MultiSelectCombobox
-                        options={filterOptions?.departments.map((d) => ({ value: d, label: formatDepartment(d) })) || []}
-                        selected={filters.departments || []}
-                        onToggle={(v) => toggleArrayFilter("departments", v)}
-                        placeholder="Select departments..."
-                      />
-                    </div>
-                  </div>
-                </FilterSection>
-
-                {/* QUALIFICATION */}
-                <FilterSection icon={<Target className="h-3.5 w-3.5" />} label="Qualification">
-                  <div className="space-y-4">
-                    {/* ICP Score by Product */}
-                    {products && products.length > 0 && (
-                      <div className="space-y-2">
-                        <Label className="text-xs text-muted-foreground">ICP Score by Product</Label>
-                        <div className="flex flex-wrap items-center gap-4">
-                          <Select
-                            value={filters.icpProductId || "_none"}
-                            onValueChange={(v) => {
-                              if (v === "_none") {
-                                onChange({ ...filters, icpProductId: undefined, minIcpScore: undefined, maxIcpScore: undefined, minDmScore: undefined, maxDmScore: undefined });
-                              } else {
-                                onChange({ ...filters, icpProductId: v, minDmScore: undefined, maxDmScore: undefined });
-                              }
-                            }}
-                          >
-                            <SelectTrigger className="w-[220px] h-9">
-                              <SelectValue placeholder="Select product..." />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="_none">
-                                <span className="text-muted-foreground">All products</span>
-                              </SelectItem>
-                              {products.map((product) => (
-                                <SelectItem key={product.id} value={product.id}>
-                                  {product.name}
-                                </SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
-
-                          {filters.icpProductId && (
-                            <>
-                              <div className="flex items-center gap-2">
-                                <Label className="text-xs whitespace-nowrap">Min:</Label>
-                                <Slider
-                                  value={[localMinIcp]}
-                                  onValueChange={([v]) => setLocalMinIcp(v)}
-                                  onValueCommit={([v]) => debouncedUpdateFilter("minIcpScore", v > 0 ? v : undefined)}
-                                  max={100}
-                                  step={5}
-                                  className="w-28"
-                                />
-                                <span className="text-xs text-muted-foreground w-8">{localMinIcp}</span>
-                              </div>
-                              <div className="flex items-center gap-2">
-                                <Label className="text-xs whitespace-nowrap">Max:</Label>
-                                <Slider
-                                  value={[localMaxIcp]}
-                                  onValueChange={([v]) => setLocalMaxIcp(v)}
-                                  onValueCommit={([v]) => debouncedUpdateFilter("maxIcpScore", v < 100 ? v : undefined)}
-                                  max={100}
-                                  step={5}
-                                  className="w-28"
-                                />
-                                <span className="text-xs text-muted-foreground w-8">{localMaxIcp}</span>
-                              </div>
-                            </>
-                          )}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* DM Fit Score — only when a product is selected */}
-                    {filters.icpProductId && !isHidden("minDmScore") && (
-                      <div className="space-y-2">
-                        <Label className="text-xs text-muted-foreground flex items-center gap-1.5">
-                          <UserCheck className="h-3 w-3 text-violet-500" />
-                          Decision-Maker Fit Score
-                        </Label>
-                        <div className="flex flex-wrap items-center gap-4">
-                          <div className="flex items-center gap-2">
-                            <Label className="text-xs whitespace-nowrap">Min:</Label>
-                            <Slider
-                              value={[localMinDm]}
-                              onValueChange={([v]) => setLocalMinDm(v)}
-                              onValueCommit={([v]) => debouncedUpdateFilter("minDmScore", v > 0 ? v : undefined)}
-                              max={100}
-                              step={5}
-                              className="w-28"
-                            />
-                            <span className="text-xs text-muted-foreground w-8">{localMinDm}</span>
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <Label className="text-xs whitespace-nowrap">Max:</Label>
-                            <Slider
-                              value={[localMaxDm]}
-                              onValueChange={([v]) => setLocalMaxDm(v)}
-                              onValueCommit={([v]) => debouncedUpdateFilter("maxDmScore", v < 100 ? v : undefined)}
-                              max={100}
-                              step={5}
-                              className="w-28"
-                            />
-                            <span className="text-xs text-muted-foreground w-8">{localMaxDm}</span>
-                          </div>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Enrichment-based qualification filters */}
-                    {showQualSwitches && (
-                      <div className="flex flex-wrap items-center gap-6">
-                        {!isHidden("isB2b") && (
-                          <div className="flex items-center gap-2">
-                            <Switch
-                              id="is-b2b"
-                              checked={filters.isB2b === true}
-                              onCheckedChange={(checked) =>
-                                updateFilter("isB2b", checked ? true : undefined)
-                              }
-                            />
-                            <Label htmlFor="is-b2b" className="text-sm">
-                              B2B Only
-                            </Label>
-                          </div>
-                        )}
-
-                        {!isHidden("hasOutboundMotion") && (
-                          <div className="flex items-center gap-2">
-                            <Switch
-                              id="has-outbound"
-                              checked={filters.hasOutboundMotion === true}
-                              onCheckedChange={(checked) =>
-                                updateFilter("hasOutboundMotion", checked ? true : undefined)
-                              }
-                            />
-                            <Label htmlFor="has-outbound" className="text-sm">
-                              Has Outbound Motion
-                            </Label>
-                          </div>
-                        )}
-
-                        {!isHidden("hiringSalesRoles") && (
-                          <div className="flex items-center gap-2">
-                            <Switch
-                              id="hiring-sales"
-                              checked={filters.hiringSalesRoles === true}
-                              onCheckedChange={(checked) =>
-                                updateFilter("hiringSalesRoles", checked ? true : undefined)
-                              }
-                            />
-                            <Label htmlFor="hiring-sales" className="text-sm">
-                              Hiring Sales Roles
-                            </Label>
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {/* Revenue Model */}
-                    {!isHidden("revenueModels") && (
-                      <div className="space-y-1.5">
-                        <Label className="text-xs text-muted-foreground">Revenue Model</Label>
-                        <MultiSelectCombobox
-                          options={REVENUE_MODEL_OPTIONS}
-                          selected={filters.revenueModels || []}
-                          onToggle={(v) => toggleArrayFilter("revenueModels", v)}
-                          placeholder="Select revenue models..."
-                        />
-                      </div>
-                    )}
-                  </div>
-                </FilterSection>
-
-                {/* WEBSITE & AD SIGNALS (from detected_technologies) */}
-                {showWebsiteSignals && (
-                <FilterSection icon={<Megaphone className="h-3.5 w-3.5" />} label="Website & Ad Signals">
-                  <div className="space-y-4">
-                    <div className="flex flex-wrap items-center gap-6">
-                      <div className="flex items-center gap-2">
-                        <Label className="text-sm">Runs Paid Ads</Label>
-                        <Select
-                          value={filters.runsAds === undefined ? "_any" : filters.runsAds ? "yes" : "no"}
-                          onValueChange={(v) =>
-                            updateFilter("runsAds", v === "_any" ? undefined : v === "yes")
-                          }
-                        >
-                          <SelectTrigger className="w-[100px] h-8">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="_any">Any</SelectItem>
-                            <SelectItem value="yes">Yes</SelectItem>
-                            <SelectItem value="no">No</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </div>
-                    </div>
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <Label className="text-xs text-muted-foreground">Has Technology / Pixels</Label>
-                        {(filters.detectedTechnologies?.length ?? 0) > 1 && (
-                          <div className="flex items-center gap-1.5">
-                            <span className="text-[10px] text-muted-foreground uppercase tracking-wide">Match</span>
-                            <Select
-                              value={filters.detectedTechMatchAll ? "all" : "any"}
-                              onValueChange={(v) => updateFilter("detectedTechMatchAll", v === "all" ? true : undefined)}
-                            >
-                              <SelectTrigger className="h-7 w-[74px] text-xs">
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent>
-                                <SelectItem value="any">Any</SelectItem>
-                                <SelectItem value="all">All</SelectItem>
-                              </SelectContent>
-                            </Select>
-                          </div>
-                        )}
-                      </div>
-                      <MultiSelectCombobox
-                        options={filterOptions?.detectedTechnologies.map((t) => ({ value: t, label: t })) || []}
-                        selected={filters.detectedTechnologies || []}
-                        onToggle={(v) => toggleArrayFilter("detectedTechnologies", v)}
-                        placeholder="e.g. WordPress, TikTok Pixel, HubSpot..."
-                        searchable
-                        popoverWidth="w-[280px]"
-                      />
-                    </div>
-                    <div className="space-y-1.5">
-                      <Label className="text-xs text-muted-foreground">Excludes Technology / Pixels</Label>
-                      <MultiSelectCombobox
-                        options={filterOptions?.detectedTechnologies.map((t) => ({ value: t, label: t })) || []}
-                        selected={filters.excludedTechnologies || []}
-                        onToggle={(v) => toggleArrayFilter("excludedTechnologies", v)}
-                        placeholder="e.g. Meta Pixel (leads WITHOUT these)..."
-                        searchable
-                        popoverWidth="w-[280px]"
-                      />
-                    </div>
-                  </div>
-                </FilterSection>
-                )}
-
-                {/* CUSTOM QUESTIONS (score filters — multiple, AND-combined) */}
-                {showCustomQuestions && customQuestionOptions.length > 0 && (
-                  <FilterSection icon={<HelpCircle className="h-3.5 w-3.5" />} label="Custom Questions">
-                    <div className="space-y-2">
-                      <p className="text-xs text-muted-foreground">
-                        {customQuestionConds.length === 0
-                          ? "Match leads by AI custom-question answers."
-                          : customQuestionConds.length > 1
-                            ? "Match leads by custom-question answers — all conditions required."
-                            : "Match leads by custom-question answers."}
-                      </p>
-                      {customQuestionConds.map((cond, idx) => (
-                        <div key={idx} className="flex flex-wrap items-center gap-2">
-                          <Select value={cond.question} onValueChange={(v) => updateCq(idx, { question: v })}>
-                            <SelectTrigger className="w-[240px] h-9">
-                              <SelectValue placeholder="Select a question..." />
-                            </SelectTrigger>
-                            <SelectContent>
-                              {customQuestionOptions.map((q) => (
-                                <SelectItem key={q} value={q}>{q}</SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
-                          <div className="flex items-center gap-1.5">
-                            <Label className="text-xs whitespace-nowrap text-muted-foreground">Min score</Label>
-                            <Select
-                              value={String(cond.minScore ?? 0)}
-                              onValueChange={(v) => updateCq(idx, { minScore: Number(v) > 0 ? Number(v) : undefined })}
-                            >
-                              <SelectTrigger className="w-[92px] h-9"><SelectValue /></SelectTrigger>
-                              <SelectContent>
-                                <SelectItem value="0">Any</SelectItem>
-                                <SelectItem value="25">≥ 25</SelectItem>
-                                <SelectItem value="50">≥ 50</SelectItem>
-                                <SelectItem value="75">≥ 75</SelectItem>
-                                <SelectItem value="90">≥ 90</SelectItem>
-                              </SelectContent>
-                            </Select>
-                          </div>
-                          <Button variant="ghost" size="sm" className="h-8 w-8 p-0" onClick={() => removeCq(idx)}>
-                            <X className="h-3.5 w-3.5" />
-                          </Button>
-                        </div>
-                      ))}
-                      {customQuestionConds.length < customQuestionOptions.length && (
-                        <Button variant="outline" size="sm" className="h-8" onClick={addCq}>
-                          <Plus className="h-3.5 w-3.5 mr-1.5" />
-                          Add question
-                        </Button>
-                      )}
-                    </div>
-                  </FilterSection>
-                )}
-
-                {/* CUSTOM FIELDS (org-defined custom variables — multiple, AND-combined) */}
-                {showCustomFields && customFieldDefs && customFieldDefs.length > 0 && (
-                  <FilterSection icon={<ListPlus className="h-3.5 w-3.5" />} label="Custom Fields">
-                    <div className="space-y-2">
-                      <p className="text-xs text-muted-foreground">
-                        {customFieldConds.length === 0
-                          ? "Match leads by one or more custom fields."
-                          : customFieldConds.length > 1
-                            ? "Match leads by custom field — all conditions required."
-                            : "Match leads by custom field."}
-                      </p>
-                      {customFieldConds.map((cond, idx) => (
-                        <div key={idx} className="flex flex-wrap items-center gap-2">
-                          <Select value={cond.fieldKey} onValueChange={(v) => updateCfc(idx, { fieldKey: v })}>
-                            <SelectTrigger className="w-[200px] h-9">
-                              <SelectValue placeholder="Select a field..." />
-                            </SelectTrigger>
-                            <SelectContent>
-                              {customFieldDefs.map((f) => (
-                                <SelectItem key={f.field_key} value={f.field_key}>{f.display_name}</SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
-                          <Select
-                            value={cond.operator}
-                            onValueChange={(v) => updateCfc(idx, { operator: v as typeof cond.operator })}
-                          >
-                            <SelectTrigger className="w-[130px] h-9"><SelectValue /></SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="has_value">Has any value</SelectItem>
-                              <SelectItem value="is_empty">Is empty</SelectItem>
-                              <SelectItem value="equals">Equals</SelectItem>
-                              <SelectItem value="contains">Contains</SelectItem>
-                            </SelectContent>
-                          </Select>
-                          {(cond.operator === "equals" || cond.operator === "contains") && (
-                            <Input
-                              value={cond.value || ""}
-                              onChange={(e) => updateCfc(idx, { value: e.target.value })}
-                              placeholder="Value..."
-                              className="w-[160px] h-9"
-                            />
-                          )}
-                          <Button variant="ghost" size="sm" className="h-8 w-8 p-0" onClick={() => removeCfc(idx)}>
-                            <X className="h-3.5 w-3.5" />
-                          </Button>
-                        </div>
-                      ))}
-                      {customFieldConds.length < customFieldDefs.length && (
-                        <Button variant="outline" size="sm" className="h-8" onClick={addCfc}>
-                          <Plus className="h-3.5 w-3.5 mr-1.5" />
-                          Add condition
-                        </Button>
-                      )}
-                    </div>
-                  </FilterSection>
-                )}
-
-                {/* REACHABILITY */}
-                {showReachability && (
-                <FilterSection icon={<Mail className="h-3.5 w-3.5" />} label="Reachability">
-                  <div className="flex flex-wrap items-center gap-6">
-                    {!isHidden("hasEmail") && (
-                    <div className="flex items-center gap-2">
-                      <Label className="text-sm">Has Email</Label>
-                      <Select
-                        value={filters.hasEmail === undefined ? "_any" : filters.hasEmail ? "yes" : "no"}
-                        onValueChange={(v) =>
-                          updateFilter("hasEmail", v === "_any" ? undefined : v === "yes")
-                        }
-                      >
-                        <SelectTrigger className="w-[100px] h-8">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="_any">Any</SelectItem>
-                          <SelectItem value="yes">Yes</SelectItem>
-                          <SelectItem value="no">No</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </div>
-                    )}
-
-                    {!isHidden("emailVerified") && (
-                    <div className="flex items-center gap-2">
-                      <Switch
-                        id="email-verified"
-                        checked={filters.emailVerified === true}
-                        onCheckedChange={(checked) =>
-                          updateFilter("emailVerified", checked ? true : undefined)
-                        }
-                      />
-                      <Label htmlFor="email-verified" className="text-sm">
-                        Email Verified Only
-                      </Label>
-                    </div>
-                    )}
-
-                    {/* Email status (quality) — multi-select */}
-                    {!isHidden("emailQuality") && (
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <Label className="text-sm whitespace-nowrap">Email Status:</Label>
-                      <div className="flex items-center gap-1 flex-wrap">
-                        {EMAIL_QUALITY_OPTIONS.map((opt) => {
-                          const active = filters.emailQuality?.includes(opt.value) ?? false;
-                          return (
-                            <button
-                              key={opt.value}
-                              type="button"
-                              onClick={() => {
-                                const current = filters.emailQuality ?? [];
-                                const next = active
-                                  ? current.filter((v) => v !== opt.value)
-                                  : [...current, opt.value];
-                                updateFilter("emailQuality", next.length > 0 ? next : undefined);
-                              }}
-                              className={`px-2.5 py-1 text-xs rounded-full border transition-colors ${
-                                active
-                                  ? "bg-primary text-primary-foreground border-primary"
-                                  : "bg-background text-muted-foreground border-border hover:bg-muted"
-                              }`}
-                              title={opt.description}
-                            >
-                              {opt.label}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                    )}
-
-                    {/* Email type (raw provider classification, e.g. MoltSets) — single-select */}
-                    {!isHidden("emailType") && (
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <Label className="text-sm whitespace-nowrap">Email Type:</Label>
-                      <div className="flex items-center gap-1 flex-wrap">
-                        {EMAIL_TYPE_OPTIONS.map((opt) => {
-                          const active = filters.emailType === opt.value;
-                          return (
-                            <button
-                              key={opt.value}
-                              type="button"
-                              onClick={() =>
-                                updateFilter("emailType", active ? undefined : opt.value)
-                              }
-                              className={`px-2.5 py-1 text-xs rounded-full border transition-colors ${
-                                active
-                                  ? "bg-primary text-primary-foreground border-primary"
-                                  : "bg-background text-muted-foreground border-border hover:bg-muted"
-                              }`}
-                            >
-                              {opt.label}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                    )}
-
-                    {!isHidden("minEmailConfidence") && (
-                    <div className="flex items-center gap-3">
-                      <Label className="text-sm whitespace-nowrap">Min Confidence:</Label>
-                      <div className="flex items-center gap-2 w-40">
-                        <Slider
-                          value={[localMinConfidence]}
-                          onValueChange={([v]) => setLocalMinConfidence(v)}
-                          onValueCommit={([v]) =>
-                            debouncedUpdateFilter("minEmailConfidence", v > 0 ? v : undefined)
-                          }
-                          max={100}
-                          step={10}
-                          className="flex-1"
-                        />
-                        <span className="text-sm text-muted-foreground w-10 text-right">
-                          {localMinConfidence}%
-                        </span>
-                      </div>
-                    </div>
-                    )}
-
-                    {!isHidden("hasEnrichmentData") && (
-                    <div className="flex items-center gap-2">
-                      <Label className="text-sm">Enrichment Data</Label>
-                      <Select
-                        value={filters.hasEnrichmentData === undefined ? "_any" : filters.hasEnrichmentData ? "yes" : "no"}
-                        onValueChange={(v) =>
-                          updateFilter("hasEnrichmentData", v === "_any" ? undefined : v === "yes")
-                        }
-                      >
-                        <SelectTrigger className="w-[100px] h-8">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="_any">Any</SelectItem>
-                          <SelectItem value="yes">Yes</SelectItem>
-                          <SelectItem value="no">No</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </div>
-                    )}
-
-                    {!isHidden("hasNotionUrl") && (
-                    <div className="flex items-center gap-2">
-                      <Label className="text-sm">Notion URL</Label>
-                      <Select
-                        value={filters.hasNotionUrl === undefined ? "_any" : filters.hasNotionUrl ? "yes" : "no"}
-                        onValueChange={(v) =>
-                          updateFilter("hasNotionUrl", v === "_any" ? undefined : v === "yes")
-                        }
-                      >
-                        <SelectTrigger className="w-[100px] h-8">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="_any">Any</SelectItem>
-                          <SelectItem value="yes">Yes</SelectItem>
-                          <SelectItem value="no">No</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </div>
-                    )}
-
-                    {!isHidden("segFirewall") && (
-                    <div className="flex items-center gap-2">
-                      <Label className="text-sm flex items-center gap-1.5">
-                        <ShieldAlert className="h-3.5 w-3.5 text-amber-500" />
-                        Email Firewall
-                      </Label>
-                      <Select
-                        value={filters.segFirewall || "_any"}
-                        onValueChange={(v) =>
-                          updateFilter("segFirewall", v === "_any" ? undefined : v as 'behind' | 'clear' | 'unchecked')
-                        }
-                      >
-                        <SelectTrigger className="w-[140px] h-8">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="_any">Any</SelectItem>
-                          <SelectItem value="behind">Behind firewall</SelectItem>
-                          <SelectItem value="clear">No firewall</SelectItem>
-                          <SelectItem value="unchecked">Not checked</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </div>
-                    )}
-
-                    {!isHidden("aiAnalysisStatus") && (
-                    <div className="flex items-center gap-2">
-                      <Label className="text-sm flex items-center gap-1.5">
-                        <Cpu className="h-3.5 w-3.5 text-blue-500" />
-                        AI Analyzed
-                      </Label>
-                      <Select
-                        value={filters.aiAnalysisStatus || "_any"}
-                        onValueChange={(v) =>
-                          updateFilter("aiAnalysisStatus", v === "_any" ? undefined : v as 'not_analyzed' | 'analyzing' | 'analyzed' | 'failed' | 'no_data')
-                        }
-                      >
-                        <SelectTrigger className="w-[140px] h-8">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="_any">Any</SelectItem>
-                          <SelectItem value="not_analyzed">Not Analyzed</SelectItem>
-                          <SelectItem value="analyzing">Analyzing</SelectItem>
-                          <SelectItem value="analyzed">Analyzed</SelectItem>
-                          <SelectItem value="failed">Failed</SelectItem>
-                          <SelectItem value="no_data">No Data</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </div>
-                    )}
-                  </div>
-                </FilterSection>
-                )}
-              </>
-            )}
-          </div>
-        </CollapsibleContent>
-      </Collapsible>
-
-      {/* Active filter pills */}
-      {visibleActiveFilters.length > 0 && (
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs text-muted-foreground">Active:</span>
-          {visibleActiveFilters.map((filter, i) => (
-            <Badge
-              key={`${filter.key}-${filter.value}-${i}`}
-              variant="secondary"
-              className="gap-1 pr-1"
-            >
-              {filter.label}
-              <button
-                onClick={() => removeFilter(filter.key, filter.value)}
-                className="ml-1 rounded-full hover:bg-muted-foreground/20 p-0.5"
-              >
-                <X className="h-3 w-3" />
-              </button>
-            </Badge>
           ))}
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={clearAllFilters}
-            className="h-6 px-2 text-xs"
-          >
+          <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs text-muted-foreground" onClick={clearAll}>
             Clear all
           </Button>
         </div>
@@ -1244,102 +768,526 @@ export function AdvancedFilters({
   );
 }
 
-// Section wrapper for categorized filter groups
-function FilterSection({
-  icon,
-  label,
-  children,
+function summarize(
+  id: FieldId,
+  f: EnrichmentFilters,
+  ctx: { products?: Array<{ id: string; name: string }>; customFieldDefs?: Array<{ field_key: string; display_name: string }> }
+): string {
+  switch (id) {
+    case "industries": return listSummary(f.industries!);
+    case "countries": return listSummary(f.countries!);
+    case "cities": return listSummary(f.cities!);
+    case "revenueModels": return listSummary(f.revenueModels!);
+    case "companySizes": return listSummary(f.companySizes!);
+    case "seniorities": return listSummary(f.seniorities!, formatSeniority);
+    case "departments": return listSummary(f.departments!, formatDepartment);
+    case "technologies": return listSummary(f.technologies!);
+    case "detectedTechnologies": return (f.detectedTechMatchAll ? "all of " : "") + listSummary(f.detectedTechnologies!);
+    case "excludedTechnologies": return listSummary(f.excludedTechnologies!);
+    case "employees": {
+      const { minEmployeeCount: a, maxEmployeeCount: b } = f;
+      return a !== undefined && b !== undefined ? `${a.toLocaleString()}–${b.toLocaleString()}` : a !== undefined ? `${a.toLocaleString()}+` : `up to ${b!.toLocaleString()}`;
+    }
+    case "isB2b": return f.isB2b ? "B2B" : "B2C";
+    case "icp": {
+      const name = ctx.products?.find((p) => p.id === f.icpProductId)?.name ?? "Product";
+      return f.minIcpScore || f.maxIcpScore ? `${name} ${f.minIcpScore ?? 0}–${f.maxIcpScore ?? 100}` : name;
+    }
+    case "dm": return `${f.minDmScore ?? 0}–${f.maxDmScore ?? 100}`;
+    case "hasOutboundMotion": return "detected";
+    case "hiringSalesRoles": return "yes";
+    case "cq": return `${f.customQuestions!.length} condition${f.customQuestions!.length === 1 ? "" : "s"}`;
+    case "cf": return `${f.customFieldConditions!.length} condition${f.customFieldConditions!.length === 1 ? "" : "s"}`;
+    case "runsAds": return f.runsAds ? "running" : "not running";
+    case "hasEmail": return f.hasEmail ? "exists" : "missing";
+    case "hasEnrichmentData": return f.hasEnrichmentData ? "exists" : "missing";
+    case "hasNotionUrl": return f.hasNotionUrl ? "exists" : "missing";
+    case "emailVerified": return f.emailVerified ? "verified" : "not verified";
+    case "emailQuality": return listSummary(f.emailQuality!, (v) => EMAIL_QUALITY_OPTIONS.find((o) => o.value === v)?.label ?? v);
+    case "emailType": return EMAIL_TYPE_OPTIONS.find((o) => o.value === f.emailType)?.label ?? String(f.emailType);
+    case "minEmailConfidence": return `≥ ${f.minEmailConfidence}%`;
+    case "segFirewall": return FIREWALL_OPTIONS.find((o) => o.value === f.segFirewall)?.label ?? String(f.segFirewall);
+    case "aiAnalysisStatus": return AI_STATUS_OPTIONS.find((o) => o.value === f.aiAnalysisStatus)?.label ?? String(f.aiAnalysisStatus);
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Building blocks
+// ─────────────────────────────────────────────────────────────────────────────
+
+function RuleRow({
+  prefix,
+  field,
+  operator,
+  value,
+  onRemove,
 }: {
-  icon: React.ReactNode;
-  label: string;
-  children: React.ReactNode;
+  prefix: string;
+  field: ReactNode;
+  operator: ReactNode;
+  value: ReactNode;
+  onRemove: () => void;
 }) {
+  const narrow = useContext(NarrowContext);
   return (
-    <div className="space-y-2.5">
-      <div className="flex items-center gap-1.5">
-        <span className="text-muted-foreground">{icon}</span>
-        <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-          {label}
-        </span>
-      </div>
-      {children}
+    <div
+      className={cn(
+        "group grid items-center gap-x-2 gap-y-1.5 rounded-lg px-2 py-1.5 transition-colors hover:bg-muted/50",
+        narrow
+          ? "grid-cols-[40px_minmax(0,1fr)_auto_32px]"
+          : "grid-cols-[44px_180px_auto_minmax(0,1fr)_32px]"
+      )}
+    >
+      <span className="text-right text-xs font-medium text-muted-foreground">{prefix}</span>
+      <div className="min-w-0">{field}</div>
+      <div className="min-w-0">{operator}</div>
+      {value != null ? (
+        <div className={cn("min-w-0", narrow && "col-start-2 col-end-4 row-start-2")}>{value}</div>
+      ) : !narrow ? <div /> : null}
+      <button
+        type="button"
+        onClick={onRemove}
+        aria-label="Remove filter"
+        className="col-start-[-2] row-start-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground/60 transition-colors hover:bg-background hover:text-destructive group-hover:text-muted-foreground"
+      >
+        <Trash2 className="h-3.5 w-3.5" />
+      </button>
     </div>
   );
 }
 
-// Multi-select combobox component
-interface MultiSelectComboboxProps {
-  options: Array<{ value: string; label: string }>;
-  selected: string[];
-  onToggle: (value: string) => void;
-  placeholder?: string;
-  searchable?: boolean;
-  popoverWidth?: string;
+const controlBase =
+  "inline-flex h-8 items-center gap-2 rounded-md border border-border bg-background px-2.5 text-sm shadow-[0_1px_0_rgba(0,0,0,0.02)] transition-colors hover:border-foreground/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 data-[state=open]:border-foreground/30";
+
+function OpLabel({ children }: { children: ReactNode }) {
+  return (
+    <span className="inline-flex h-8 items-center whitespace-nowrap rounded-md bg-muted/60 px-2.5 text-sm text-muted-foreground">
+      {children}
+    </span>
+  );
 }
 
-function MultiSelectCombobox({
-  options,
-  selected,
-  onToggle,
-  placeholder = "Select...",
-  searchable = false,
-  popoverWidth,
-}: MultiSelectComboboxProps) {
-  const [open, setOpen] = useState(false);
+function PendingHint({ children }: { children: ReactNode }) {
+  return <span className="text-xs text-muted-foreground">{children}</span>;
+}
 
+function FieldChip({ id }: { id: FieldId }) {
+  const def = FIELD_BY_ID[id];
+  const Icon = def.icon;
+  return (
+    <span className={cn(controlBase, "w-full cursor-default text-muted-foreground hover:border-border")}>
+      <Icon className="h-3.5 w-3.5 shrink-0" />
+      <span className="truncate">{def.label}</span>
+    </span>
+  );
+}
+
+function OpSelect({
+  value,
+  options,
+  onChange,
+}: {
+  value: string;
+  options: ReadonlyArray<{ value: string; label: string }>;
+  onChange: (v: string) => void;
+}) {
+  return (
+    <Select value={value} onValueChange={onChange}>
+      <SelectTrigger className="h-8 w-auto gap-1.5 whitespace-nowrap rounded-md border-transparent bg-muted/60 px-2.5 text-sm text-muted-foreground shadow-none hover:text-foreground [&>svg]:h-3.5 [&>svg]:w-3.5">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {options.map((o) => (
+          <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
+function ValueSelect({
+  value,
+  options,
+  onChange,
+  placeholder,
+  defaultOpen,
+  prefix,
+  wide,
+  icon: Icon,
+  className,
+}: {
+  value?: string;
+  options: ReadonlyArray<{ value: string; label: string }>;
+  onChange: (v: string) => void;
+  placeholder: string;
+  defaultOpen?: boolean;
+  prefix?: string;
+  wide?: boolean;
+  icon?: LucideIcon;
+  className?: string;
+}) {
+  const [open, setOpen] = useState(!!defaultOpen && !value);
+  return (
+    <Select value={value} onValueChange={onChange} open={open} onOpenChange={setOpen}>
+      <SelectTrigger
+        className={cn(
+          "h-8 gap-2 rounded-md px-2.5 text-sm shadow-none [&>svg]:h-3.5 [&>svg]:w-3.5",
+          wide ? "w-full" : "w-full min-w-[120px] max-w-[240px]",
+          className
+        )}
+      >
+        {Icon && <Icon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />}
+        {prefix && value && <span className="shrink-0 text-muted-foreground">{prefix}</span>}
+        <span className="min-w-0 flex-1 truncate text-left">
+          <SelectValue placeholder={<span className="text-muted-foreground">{placeholder}</span>} />
+        </span>
+      </SelectTrigger>
+      <SelectContent>
+        {options.map((o) => (
+          <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
+function Segmented({
+  value,
+  options,
+  onChange,
+}: {
+  value: string;
+  options: ReadonlyArray<{ value: string; label: string }>;
+  onChange: (v: string) => void;
+}) {
+  return (
+    <div role="radiogroup" className="inline-flex h-8 items-center rounded-md border bg-muted/50 p-0.5">
+      {options.map((o) => {
+        const active = o.value === value;
+        return (
+          <button
+            key={o.value}
+            type="button"
+            role="radio"
+            aria-checked={active}
+            onClick={() => onChange(o.value)}
+            className={cn(
+              "h-full rounded-[5px] px-2.5 text-sm transition-all",
+              active ? "bg-background font-medium text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
+            )}
+          >
+            {o.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/** Slider with one or two thumbs; commits only on release so it never floods queries. */
+function ScoreSlider({
+  value,
+  step,
+  format,
+  onCommit,
+}: {
+  value: number[];
+  step: number;
+  format: (v: number[]) => string;
+  onCommit: (v: number[]) => void;
+}) {
+  const [local, setLocal] = useState(value);
+  const key = value.join(",");
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => setLocal(value), [key]);
+  return (
+    <div className="flex h-8 items-center gap-3 pl-1">
+      <SliderPrimitive.Root
+        value={local}
+        onValueChange={setLocal}
+        onValueCommit={onCommit}
+        min={0}
+        max={100}
+        step={step}
+        minStepsBetweenThumbs={1}
+        className="relative flex h-5 min-w-[120px] flex-1 max-w-[260px] touch-none select-none items-center"
+      >
+        <SliderPrimitive.Track className="relative h-1.5 w-full grow overflow-hidden rounded-full bg-muted">
+          <SliderPrimitive.Range className="absolute h-full rounded-full bg-foreground/75" />
+        </SliderPrimitive.Track>
+        {local.map((_, i) => (
+          <SliderPrimitive.Thumb
+            key={i}
+            className="block h-4 w-4 rounded-full border border-foreground/20 bg-background shadow-md transition-shadow focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-foreground/10"
+          />
+        ))}
+      </SliderPrimitive.Root>
+      <span className="shrink-0 whitespace-nowrap rounded-md bg-muted/60 px-2 py-1 text-center text-xs font-medium tabular-nums">
+        {format(local)}
+      </span>
+    </div>
+  );
+}
+
+function EmployeeRange({
+  min,
+  max,
+  onChange,
+  autoFocus,
+}: {
+  min?: number;
+  max?: number;
+  onChange: (min?: number, max?: number) => void;
+  autoFocus?: boolean;
+}) {
+  const parse = (raw: string) => (raw === "" ? undefined : Math.max(0, Math.trunc(Number(raw))));
+  return (
+    <div className="flex items-center gap-1.5">
+        <Input
+          type="number"
+          min={0}
+          value={min ?? ""}
+          autoFocus={autoFocus}
+          onChange={(e) => {
+            const v = parse(e.target.value);
+            onChange(v, v !== undefined && max !== undefined && max < v ? v : max);
+          }}
+          placeholder="Min"
+          aria-label="Minimum employee count"
+          className="h-8 w-20 text-sm tabular-nums"
+        />
+        <span className="text-xs text-muted-foreground">and</span>
+        <Input
+          type="number"
+          min={0}
+          value={max ?? ""}
+          onChange={(e) => {
+            const v = parse(e.target.value);
+            onChange(v !== undefined && min !== undefined && min > v ? v : min, v);
+          }}
+          placeholder="Max"
+          aria-label="Maximum employee count"
+          className="h-8 w-20 text-sm tabular-nums"
+        />
+    </div>
+  );
+}
+
+function FieldMenuList({
+  current,
+  isAvailable,
+  disabledReason,
+  onPick,
+}: {
+  current?: FieldId;
+  isAvailable: (id: FieldId) => boolean;
+  disabledReason: (id: FieldId) => string | undefined;
+  onPick: (id: FieldId) => void;
+}) {
+  return (
+    <Command>
+      <CommandInput placeholder="Search filters…" />
+      <CommandList className="max-h-[340px]">
+        <CommandEmpty>No filter by that name.</CommandEmpty>
+        {GROUP_ORDER.map((group) => {
+          const items = FIELDS.filter((f) => f.group === group && isAvailable(f.id));
+          if (!items.length) return null;
+          return (
+            <CommandGroup key={group} heading={group}>
+              {items.map((f) => {
+                const reason = disabledReason(f.id);
+                const Icon = f.icon;
+                return (
+                  <CommandItem
+                    key={f.id}
+                    value={`${group} ${f.label}`}
+                    disabled={!!reason}
+                    onSelect={() => !reason && onPick(f.id)}
+                    className="gap-2"
+                  >
+                    <Icon className="h-3.5 w-3.5 text-muted-foreground" />
+                    <span className="flex-1 truncate">{f.label}</span>
+                    {reason && <span className="text-[11px] text-muted-foreground">{reason}</span>}
+                    {current === f.id && <Check className="h-3.5 w-3.5" />}
+                  </CommandItem>
+                );
+              })}
+            </CommandGroup>
+          );
+        })}
+      </CommandList>
+    </Command>
+  );
+}
+
+function AddFilterMenu(props: {
+  isAvailable: (id: FieldId) => boolean;
+  disabledReason: (id: FieldId) => string | undefined;
+  onPick: (id: FieldId) => void;
+}) {
+  const [open, setOpen] = useState(false);
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <Button
-          variant="outline"
-          size="sm"
-          className="w-full justify-between h-9 font-normal"
-        >
-          {selected.length > 0 ? (
-            <span className="min-w-0 flex-1 truncate text-left">
-              {selected.length === 1
-                ? options.find((o) => o.value === selected[0])?.label ||
-                  selected[0]
-                : `${selected.length} selected`}
-            </span>
-          ) : (
-            <span className="min-w-0 flex-1 truncate text-left text-muted-foreground">{placeholder}</span>
-          )}
-          <ChevronDown className="h-4 w-4 shrink-0 opacity-50" />
+        <Button type="button" variant="ghost" size="sm" className="h-8 gap-1.5 px-2.5 font-medium">
+          <Plus className="h-3.5 w-3.5" /> Add filter
         </Button>
       </PopoverTrigger>
-      <PopoverContent className={cn(popoverWidth || "w-[200px]", "p-0")} align="start">
-        <Command>
-          {searchable && <CommandInput placeholder="Search..." />}
-          <CommandList>
-            <CommandEmpty>No results found.</CommandEmpty>
-            <CommandGroup>
-              {options.map((option) => (
-                <CommandItem
-                  key={option.value}
-                  value={option.value}
-                  onSelect={() => onToggle(option.value)}
-                >
-                  <div
-                    className={cn(
-                      "mr-2 flex h-4 w-4 items-center justify-center rounded-sm border border-primary",
-                      selected.includes(option.value)
-                        ? "bg-primary text-primary-foreground"
-                        : "opacity-50"
-                    )}
-                  >
-                    {selected.includes(option.value) && (
-                      <Check className="h-3 w-3" />
-                    )}
-                  </div>
-                  <span className="truncate">{option.label}</span>
-                </CommandItem>
+      <PopoverContent align="start" className="w-[280px] p-0">
+        <FieldMenuList {...props} onPick={(id) => { setOpen(false); props.onPick(id); }} />
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+function FieldPicker({
+  current,
+  isAvailable,
+  disabledReason,
+  onPick,
+}: {
+  current: FieldId;
+  isAvailable: (id: FieldId) => boolean;
+  disabledReason: (id: FieldId) => string | undefined;
+  onPick: (id: FieldId) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const def = FIELD_BY_ID[current];
+  const Icon = def.icon;
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button type="button" className={cn(controlBase, "w-full font-medium")}>
+          <Icon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+          <span className="min-w-0 flex-1 truncate text-left">{def.label}</span>
+          <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-50" />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-[280px] p-0">
+        <FieldMenuList
+          current={current}
+          isAvailable={isAvailable}
+          disabledReason={disabledReason}
+          onPick={(id) => { setOpen(false); onPick(id); }}
+        />
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+function MultiValue({
+  options,
+  selected,
+  onToggle,
+  onClear,
+  placeholder,
+  defaultOpen,
+  searchable = true,
+}: {
+  options: Array<{ value: string; label: string; hint?: string; dot?: string }>;
+  selected: string[];
+  onToggle: (value: string) => void;
+  onClear: () => void;
+  placeholder: string;
+  defaultOpen?: boolean;
+  searchable?: boolean;
+}) {
+  const [open, setOpen] = useState(!!defaultOpen && selected.length === 0);
+  const optionOf = (v: string) => options.find((o) => o.value === v);
+  // Selected values first, so what you picked stays in view.
+  const sorted = useMemo(
+    () => [...options].sort((a, b) => Number(selected.includes(b.value)) - Number(selected.includes(a.value))),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [options, open]
+  );
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button type="button" className={cn(controlBase, "w-full min-w-0 justify-between pl-1.5")}>
+          {selected.length === 0 ? (
+            <span className="truncate pl-1 text-muted-foreground">{placeholder}</span>
+          ) : (
+            <span className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
+              {selected.slice(0, 3).map((v) => (
+                <span key={v} className="inline-flex max-w-[160px] shrink-0 items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-xs font-medium">
+                  {optionOf(v)?.dot && <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", optionOf(v)!.dot)} />}
+                  <span className="truncate">{optionOf(v)?.label ?? v}</span>
+                </span>
               ))}
+              {selected.length > 3 && (
+                <span className="shrink-0 text-xs text-muted-foreground">+{selected.length - 3}</span>
+              )}
+            </span>
+          )}
+          <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-50" />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-[var(--radix-popover-trigger-width)] min-w-[260px] max-w-[360px] p-0">
+        <Command>
+          {searchable && <CommandInput placeholder="Search…" />}
+          <CommandList className="max-h-[280px]">
+            <CommandEmpty>{options.length ? "No match." : "No values in your data yet."}</CommandEmpty>
+            <CommandGroup>
+              {sorted.map((o) => {
+                const checked = selected.includes(o.value);
+                return (
+                  <CommandItem key={o.value} value={`${o.label} ${o.value}`} onSelect={() => onToggle(o.value)} className="gap-2">
+                    <span
+                      className={cn(
+                        "flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] border transition-colors",
+                        checked ? "border-foreground bg-foreground text-background" : "border-foreground/25"
+                      )}
+                    >
+                      {checked && <Check className="h-3 w-3" />}
+                    </span>
+                    {o.dot && <span className={cn("h-2 w-2 shrink-0 rounded-full", o.dot)} />}
+                    <span className="truncate">{o.label}</span>
+                    {o.hint && <span className="ml-auto truncate pl-2 text-xs text-muted-foreground">{o.hint}</span>}
+                  </CommandItem>
+                );
+              })}
             </CommandGroup>
           </CommandList>
+          {selected.length > 0 && (
+            <div className="flex items-center justify-between border-t px-3 py-2 text-xs text-muted-foreground">
+              <span>{selected.length} selected</span>
+              <button type="button" onClick={onClear} className="font-medium text-foreground hover:underline">
+                Clear
+              </button>
+            </div>
+          )}
         </Command>
       </PopoverContent>
     </Popover>
+  );
+}
+
+function SummaryChip({
+  label,
+  value,
+  onOpen,
+  onRemove,
+}: {
+  label: string;
+  value: string;
+  onOpen: () => void;
+  onRemove: () => void;
+}) {
+  return (
+    <span className="inline-flex h-7 items-center overflow-hidden rounded-md border bg-background text-xs shadow-sm">
+      <button type="button" onClick={onOpen} className="flex h-full items-center gap-1 px-2 hover:bg-muted/60">
+        <span className="text-muted-foreground">{label}</span>
+        <span className="max-w-[220px] truncate font-medium">{value}</span>
+      </button>
+      <button
+        type="button"
+        onClick={onRemove}
+        aria-label={`Remove ${label} filter`}
+        className="flex h-full items-center border-l px-1.5 text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+      >
+        <X className="h-3 w-3" />
+      </button>
+    </span>
   );
 }
 

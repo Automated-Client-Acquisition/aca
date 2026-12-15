@@ -68,7 +68,6 @@ export interface AddSourceInput {
 export interface AddSourcesParams {
   listId: string;
   sources: AddSourceInput[];
-  accountId?: string | null;
   includeReactors?: boolean;
   includeCommenters?: boolean;
   reactionTypes?: string[];
@@ -136,7 +135,6 @@ export function useAddLeadListSources() {
           source_type: source.sourceType,
           source_url: source.url.trim(),
           source_key: sourceKey,
-          account_id: params.accountId || null,
           config,
           status: "active" as const,
           poll_interval_minutes: source.sourceType === "linkedin_creator" ? 720 : 360,

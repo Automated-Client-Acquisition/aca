@@ -192,6 +192,7 @@ export class HunterAdapter implements EnrichmentAdapter {
         const finderResult = await this.findEmail(apiKey, domain, firstName, lastName);
 
         if (finderResult) {
+          data.rawResponse = finderResult as unknown as Record<string, unknown>;
           if (finderResult.email) {
             data.email = finderResult.email;
             data.emailConfidence = finderResult.score;

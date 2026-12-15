@@ -117,6 +117,8 @@ interface SeedRow {
 interface RunTotals {
   domains_due: number;
   domains_probed: number;
+  domains_skipped_no_seed: number;
+  domains_skipped_no_sender: number;
   probes_sent: number;
   probes_send_failed: number;
   probes_read: number;
@@ -157,7 +159,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
   const minAgeMinutes = clampNumber(body.min_age_minutes, DEFAULT_MIN_AGE_MINUTES, 0, 24 * 60);
 
   const totals: RunTotals = {
-    domains_due: 0, domains_probed: 0, probes_sent: 0, probes_send_failed: 0,
+    domains_due: 0, domains_probed: 0, domains_skipped_no_seed: 0, domains_skipped_no_sender: 0, probes_sent: 0, probes_send_failed: 0,
     probes_read: 0, probes_resolved: 0, probes_pending: 0, probes_expired: 0,
     domains_burned: 0, domains_recovered: 0,
   };
@@ -218,11 +220,12 @@ async function runSendPhase(ctx: {
 
   // Seeds are org-scoped; fetch once per org rather than per domain.
   const orgIds = [...new Set(domains.map((d) => d.organization_id as string))];
-  const { data: seedRows } = await supabase
+  const { data: seedRows, error: seedError } = await supabase
     .from('email_domain_probe_seeds')
     .select('organization_id, email, provider')
     .in('organization_id', orgIds)
     .eq('active', true);
+  if (seedError) throw new Error(`organization seed lookup: ${seedError.message}`);
 
   const seedsByOrg = new Map<string, SeedRow[]>();
   for (const s of seedRows ?? []) {
@@ -234,11 +237,12 @@ async function runSendPhase(ctx: {
   // Platform seeds (organization_id NULL) cover every org without its own. Only
   // one org ever configured seeds, so until 2026-09-28 every other org's domains
   // were never probed — and a burned domain that is never probed never recovers.
-  const { data: platformSeedRows } = await supabase
+  const { data: platformSeedRows, error: platformSeedError } = await supabase
     .from('email_domain_probe_seeds')
     .select('email, provider')
     .is('organization_id', null)
     .eq('active', true);
+  if (platformSeedError) throw new Error(`platform seed lookup: ${platformSeedError.message}`);
   const platformSeeds: SeedRow[] = (platformSeedRows ?? []).map((s) => ({
     email: s.email as string,
     provider: (s.provider as string) ?? null,
@@ -268,11 +272,22 @@ async function runSendPhase(ctx: {
     if (Date.now() > deadline) break;
 
     const seeds = seedsByOrg.get(domain.organization_id) ?? [];
-    if (!seeds.length) continue;
+    if (!seeds.length) {
+      totals.domains_skipped_no_seed++;
+      if (!dryRun) await recordSkip(supabase, domain.id, 'no_probe_seed', errors);
+      continue;
+    }
 
-    const mailbox = await pickProbeMailbox(supabase, domain.id);
+    let mailbox: MailboxRow | null;
+    try {
+      mailbox = await pickProbeMailbox(supabase, domain.id);
+    } catch (error) {
+      errors.push({ scope: 'probe-sender-lookup', domain_id: domain.id, error: errText(error) });
+      continue;
+    }
     if (!mailbox) {
-      errors.push({ scope: 'probe', domain: domain.domain, error: 'no mailbox on domain to probe from' });
+      totals.domains_skipped_no_sender++;
+      if (!dryRun) await recordSkip(supabase, domain.id, 'no_probe_sender', errors);
       continue;
     }
 
@@ -331,23 +346,11 @@ async function runSendPhase(ctx: {
       const cls = classifyDeliveryFailure(result.error);
       const outcome = cls.isReputationBlock ? 'failed_550' : 'send_failed';
 
-      await supabase
-        .from('email_domain_probes')
-        .update({
-          transport: result.transport,
-          send_error: (result.error ?? '').slice(0, 2000),
-          outcome,
-          checked_at: new Date().toISOString(),
-        })
-        .eq('id', probe.id);
-
-      if (outcome === 'failed_550') {
-        await applyOutcome(supabase, domain, 'failed_550', cls.diagnostic, totals, errors);
-      } else {
-        // No health signal, but the cadence still has to advance or this domain
-        // is retried on every single run.
-        await touchProbeSchedule(supabase, domain.id, 'send_failed');
-      }
+      await finalizeProbe(supabase, domain, probe.id as string, {
+        outcome,
+        transport: result.transport,
+        diagnostic: cls.diagnostic ?? result.error ?? null,
+      }, totals, errors);
     }
   }
 }
@@ -362,7 +365,7 @@ async function runSendPhase(ctx: {
  * same path real mail does.
  */
 async function pickProbeMailbox(supabase: SupabaseClient, domainId: string): Promise<MailboxRow | null> {
-  const { data } = await supabase
+  const { data, error } = await supabase
     .from('email_mailboxes')
     .select('id, email_address, display_name, organization_id, connection_type, status, metadata')
     .eq('sending_domain_id', domainId)
@@ -374,6 +377,7 @@ async function pickProbeMailbox(supabase: SupabaseClient, domainId: string): Pro
     .order('status', { ascending: false })
     .limit(25);
 
+  if (error) throw new Error(error.message);
   const rows = (data ?? []) as MailboxRow[];
   if (!rows.length) return null;
 
@@ -471,7 +475,7 @@ async function runReadPhase(ctx: {
 
   let query = supabase
     .from('email_domain_probes')
-    .select('id, organization_id, domain_id, mailbox_id, seed_email, probe_token, subject, sent_at, trace_attempts')
+    .select('id, organization_id, domain_id, mailbox_id, seed_email, probe_token, subject, sent_at, transport, trace_attempts')
     .eq('outcome', 'pending')
     .not('sent_at', 'is', null)
     .lte('sent_at', cutoff)
@@ -519,37 +523,35 @@ async function runReadPhase(ctx: {
     // Too old to ever resolve — stop carrying it.
     if ((probe.sent_at as string) < expiry) {
       totals.probes_expired++;
-      if (!dryRun) {
-        await supabase
-          .from('email_domain_probes')
-          .update({ outcome: 'no_trace', checked_at: new Date().toISOString() })
-          .eq('id', probe.id);
-        if (domain) await touchProbeSchedule(supabase, domain.id, 'no_trace');
+      if (!dryRun && domain) {
+        await finalizeProbe(supabase, domain, probe.id as string, { outcome: 'no_trace' }, totals, errors);
       }
       continue;
     }
 
-    if (!mailbox || !domain) {
-      totals.probes_pending++;
+    if (!domain) { totals.probes_pending++; continue; }
+
+    // Only the recorded send transport determines what an acknowledgement
+    // means. Losing a Graph tenant mapping or mailbox doesn't become SMTP.
+    if (probe.transport === 'smtp') {
+      if (!dryRun) {
+        await finalizeProbe(supabase, domain, probe.id as string, {
+          outcome: 'smtp_accepted',
+          traceStatus: 'SmtpAccepted',
+          diagnostic: 'SMTP server accepted the message',
+        }, totals, errors);
+      }
       continue;
     }
+    if (!mailbox) { totals.probes_pending++; continue; }
 
     const adminEmail = (mailbox.metadata ?? {}).m365_admin_email as string | undefined;
     const tenantId = adminEmail ? tenantByAdmin.get(`${mailbox.organization_id}:${adminEmail}`) : undefined;
 
-    if (!tenantId) {
-      // Non-M365 (BYO SMTP): there is no trace to read. The send-time SMTP
-      // response was the whole signal, and a clean handoff there means the
-      // receiving MX accepted it — record that rather than leaving it pending
-      // forever.
-      totals.probes_resolved++;
-      if (!dryRun) {
-        await supabase
-          .from('email_domain_probes')
-          .update({ outcome: 'delivered', checked_at: new Date().toISOString(), trace_status: 'SmtpAccepted' })
-          .eq('id', probe.id);
-        await applyOutcome(supabase, domain, 'delivered', 'SMTP handoff accepted by recipient MX', totals, errors);
-      }
+    if (!tenantId || probe.transport !== 'graph') {
+      // A missing tenant/transport is not evidence. Keep it pending so a
+      // temporarily missing mapping can recover before the normal expiry.
+      totals.probes_pending++;
       continue;
     }
 
@@ -568,36 +570,25 @@ async function runReadPhase(ctx: {
         totals.probes_pending++;
         if (!dryRun) {
           if (attempts >= MAX_TRACE_ATTEMPTS) {
-            await supabase
-              .from('email_domain_probes')
-              .update({ outcome: 'no_trace', trace_attempts: attempts, checked_at: new Date().toISOString() })
-              .eq('id', probe.id);
-            await touchProbeSchedule(supabase, domain.id, 'no_trace');
+            await finalizeProbe(supabase, domain, probe.id as string, { outcome: 'no_trace', attempts }, totals, errors);
           } else {
             await supabase
               .from('email_domain_probes')
               .update({ trace_attempts: attempts, checked_at: new Date().toISOString() })
-              .eq('id', probe.id);
+              .eq('id', probe.id).eq('outcome', 'pending');
           }
         }
         continue;
       }
 
-      totals.probes_resolved++;
       if (dryRun) continue;
-
-      await supabase
-        .from('email_domain_probes')
-        .update({
-          outcome: resolved.outcome,
-          trace_status: resolved.traceStatus,
-          trace_detail: (resolved.diagnostic ?? '').slice(0, 2000),
-          trace_attempts: (probe.trace_attempts as number) + 1,
-          checked_at: new Date().toISOString(),
-        })
-        .eq('id', probe.id);
-
-      await applyOutcome(supabase, domain, resolved.outcome, resolved.diagnostic, totals, errors);
+      await finalizeProbe(supabase, domain, probe.id as string, {
+        outcome: resolved.outcome === 'delivered' && (resolved.traceStatus ?? '').trim().toLowerCase() !== 'delivered'
+          ? 'no_trace' : resolved.outcome,
+        traceStatus: resolved.traceStatus,
+        diagnostic: resolved.diagnostic,
+        attempts: (probe.trace_attempts as number) + 1,
+      }, totals, errors);
     } catch (err) {
       errors.push({ scope: 'trace', domain: domain.domain, error: errText(err) });
     }
@@ -719,45 +710,37 @@ function summarizeEvents(events: TraceDetailEvent[]): string {
 // Shared helpers
 // ============================================================================
 
-async function applyOutcome(
+async function finalizeProbe(
   supabase: SupabaseClient,
   domain: DomainRow,
-  outcome: string,
-  reason: string | null,
+  probeId: string,
+  detail: { outcome: string; traceStatus?: string; diagnostic?: string | null; transport?: 'graph' | 'smtp'; attempts?: number },
   totals: RunTotals,
   errors: Array<Record<string, unknown>>,
 ): Promise<void> {
-  const { data, error } = await supabase.rpc('apply_domain_probe_outcome', {
-    p_domain_id: domain.id,
-    p_outcome: outcome,
-    p_reason: reason,
-    p_source: 'probe',
+  const { data, error } = await supabase.rpc('finish_domain_health_probe', {
+    p_probe_id: probeId,
+    p_outcome: detail.outcome,
+    p_trace_status: detail.traceStatus ?? null,
+    p_diagnostic: detail.diagnostic ?? null,
+    p_transport: detail.transport ?? null,
+    p_trace_attempts: detail.attempts ?? null,
   });
-
   if (error) {
-    errors.push({ scope: 'apply', domain: domain.domain, error: error.message });
+    errors.push({ scope: 'finalize', domain_id: domain.id, error: error.message });
     return;
   }
-
-  const next = data as string | null;
-  if (next === 'burned' && domain.health_status !== 'burned') {
-    totals.domains_burned++;
-    console.error(`[DomainProbe] BURNED ${domain.domain}: ${reason ?? outcome}`);
-  }
-  if (next === 'healthy' && domain.health_status === 'recovering') {
-    totals.domains_recovered++;
-    console.log(`[DomainProbe] RECOVERED ${domain.domain}`);
-  }
+  if (data === null) return; // already finalized by a concurrent/retried worker
+  totals.probes_resolved++;
+  const next = data as string;
+  if (next === 'burned' && domain.health_status !== 'burned') totals.domains_burned++;
+  if (next === 'healthy' && domain.health_status === 'recovering') totals.domains_recovered++;
+  domain.health_status = next;
 }
 
-/** Advance the cadence without asserting anything about health. */
-async function touchProbeSchedule(supabase: SupabaseClient, domainId: string, result: string): Promise<void> {
-  await supabase.rpc('apply_domain_probe_outcome', {
-    p_domain_id: domainId,
-    p_outcome: result,
-    p_reason: null,
-    p_source: 'probe',
-  });
+async function recordSkip(supabase: SupabaseClient, domainId: string, reason: 'no_probe_seed' | 'no_probe_sender', errors: Array<Record<string, unknown>>) {
+  const { error } = await supabase.rpc('note_domain_probe_skip', { p_domain_id: domainId, p_reason: reason });
+  if (error) errors.push({ scope: 'skip', domain_id: domainId, error: error.message });
 }
 
 async function loadTenantMap(supabase: SupabaseClient, orgIds: string[]): Promise<Map<string, string>> {

@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { toast } from "sonner";
-import { normalizeEmailEnrollmentResult, type EmailEnrollmentResult } from "@/lib/email-enrollment-result";
+import { normalizeEmailEnrollmentResult, readEnrollmentFunctionError, type EmailEnrollmentResult } from "@/lib/email-enrollment-result";
 
 /**
  * Audiences (lists or hand-picked contacts) above this size enroll as a
@@ -13,7 +13,7 @@ import { normalizeEmailEnrollmentResult, type EmailEnrollmentResult } from "@/li
  */
 export const BACKGROUND_ENROLL_THRESHOLD = 2500;
 
-export type EmailEnrollmentJobStatus = "pending" | "snapshotting" | "running" | "completed" | "failed" | "cancelled";
+export type EmailEnrollmentJobStatus = "queued" | "pending" | "snapshotting" | "running" | "completed" | "failed" | "cancelled";
 
 export interface EmailEnrollmentJob {
   id: string;
@@ -28,29 +28,39 @@ export interface EmailEnrollmentJob {
   completed_at: string | null;
 }
 
-export const isActiveEnrollmentJob = (job?: Pick<EmailEnrollmentJob, "status"> | null) =>
-  !!job && (job.status === "pending" || job.status === "snapshotting" || job.status === "running");
+const LIVE_STATUSES: EmailEnrollmentJobStatus[] = ["pending", "snapshotting", "running"];
 
-/** The sequence's most recent background enrollment, polled while it runs. */
+/** Live or waiting its turn: still polled, still stoppable. */
+export const isActiveEnrollmentJob = (job?: Pick<EmailEnrollmentJob, "status"> | null) =>
+  !!job && (job.status === "queued" || LIVE_STATUSES.includes(job.status));
+
+/**
+ * The sequence's background enrollment to show, polled while it runs: the live
+ * job, else the next queued one, else the most recent. A second audience
+ * enrolled while one runs waits as a 'queued' job; `queuedBehind` counts those
+ * still waiting after the one shown.
+ */
 export function useLatestEmailEnrollmentJob(sequenceId: string | undefined) {
   const { currentOrganization } = useAuth();
   const queryClient = useQueryClient();
 
   const query = useQuery({
     queryKey: ["email-enrollment-job", sequenceId, currentOrganization?.id],
-    queryFn: async (): Promise<EmailEnrollmentJob | null> => {
+    queryFn: async (): Promise<(EmailEnrollmentJob & { queuedBehind: number }) | null> => {
       const { data, error } = await supabase
         .from("email_enrollment_jobs" as never)
         .select("id, sequence_id, status, total, processed, results, error_message, attempts, created_at, completed_at")
         .eq("sequence_id", sequenceId!)
         .eq("organization_id", currentOrganization!.id)
         .order("created_at", { ascending: false })
-        .limit(1)
-        .maybeSingle();
+        .limit(20);
       if (error) throw error;
-      if (!data) return null;
-      const row = data as unknown as EmailEnrollmentJob;
-      return { ...row, results: normalizeEmailEnrollmentResult(row.results) };
+      const rows = (data ?? []) as unknown as EmailEnrollmentJob[];
+      if (!rows.length) return null;
+      const queued = rows.filter((r) => r.status === "queued").reverse(); // oldest first
+      const row = rows.find((r) => LIVE_STATUSES.includes(r.status)) ?? queued[0] ?? rows[0];
+      const queuedBehind = queued.filter((r) => r.id !== row.id).length;
+      return { ...row, queuedBehind, results: normalizeEmailEnrollmentResult(row.results) };
     },
     enabled: !!sequenceId && !!currentOrganization,
     refetchInterval: (q) => (isActiveEnrollmentJob(q.state.data) ? 3000 : false),
@@ -101,17 +111,21 @@ export function useStartEmailEnrollmentJob() {
           ...(delay_hours ? { delayHours: delay_hours } : {}),
         },
       });
-      if (error) throw error;
+      if (error) throw await readEnrollmentFunctionError(error);
       if (data?.error) throw new Error(data.error);
       // An older deployment ignores `background` and enrolls synchronously.
       if (!data?.jobId) throw new Error("Background enrollment isn't available yet. Please retry in a minute.");
-      return { jobId: data.jobId as string, existing: data.existing === true, sequence_id };
+      return { jobId: data.jobId as string, existing: data.existing === true, queued: data.queued === true, sequence_id };
     },
-    onSuccess: ({ existing, sequence_id }) => {
+    onSuccess: ({ existing, queued, sequence_id }) => {
       queryClient.invalidateQueries({ queryKey: ["email-enrollment-job", sequence_id] });
       if (existing) {
-        toast.info("An enrollment is already running for this sequence", {
+        toast.info("This audience is already being enrolled", {
           description: "Its progress is shown at the top of the sequence page.",
+        });
+      } else if (queued) {
+        toast.success("Enrollment queued", {
+          description: "Another enrollment is running on this sequence. This one starts as soon as it finishes.",
         });
       } else {
         toast.success("Enrollment started", {

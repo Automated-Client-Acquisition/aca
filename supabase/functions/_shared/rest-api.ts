@@ -261,7 +261,7 @@ export function encodeCursor(value: string): string {
   return btoa(value);
 }
 
-export function decodeCursor(url: URL): string | null {
+export function decodeCursor(url: URL, pattern = UUID_RE): string | null {
   const raw = url.searchParams.get('cursor');
   if (!raw) return null;
 
@@ -272,9 +272,7 @@ export function decodeCursor(url: URL): string | null {
     throw new ApiError('cursor is not a valid pagination cursor');
   }
 
-  // Every resource keys on a uuid id. Validating here keeps a hand-edited cursor
-  // from reaching Postgres and surfacing as a 500 with a raw type-cast error.
-  if (!UUID_RE.test(decoded)) {
+  if (!pattern.test(decoded)) {
     throw new ApiError('cursor is not a valid pagination cursor');
   }
   return decoded;

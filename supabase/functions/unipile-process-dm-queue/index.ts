@@ -5,6 +5,7 @@ import { decryptApiKey, parseUnipileError, normalizeDsnUrl } from '../_shared/un
 import { UnipileV2Client } from '../_shared/unipile/v2-client.ts';
 import { v2ApiKeyForAccount } from '../_shared/unipile/v2-accounts.ts';
 import { sendDirectMessage } from '../_shared/unipile/messaging-v2.ts';
+import { sendLinkedInMessage } from '../_shared/unipile/linkedin-v2.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -233,11 +234,16 @@ serve(async (req) => {
           let sendResult: Record<string, unknown>;
 
           if (v2Client) {
-            // Into the known chat when there is one, otherwise start it (Instagram: the recipient is the
-            // messaging identifier poll-comments stored as commenter_id).
-            const sent = await sendDirectMessage(v2Client, account.unipile_account_id, String(recipientId), message.message_text, {
-              chatId: existingChatId ?? undefined,
-            });
+            // Into the known chat when there is one, otherwise start it. LinkedIn starts chats from its
+            // classic inbox (the generic chat route is not served for LinkedIn); Instagram's recipient is
+            // the messaging identifier poll-comments stored as commenter_id.
+            const sent = account.provider === 'LINKEDIN'
+              ? await sendLinkedInMessage(v2Client, account.unipile_account_id, String(recipientId), message.message_text, {
+                chatId: existingChatId ?? undefined,
+              })
+              : await sendDirectMessage(v2Client, account.unipile_account_id, String(recipientId), message.message_text, {
+                chatId: existingChatId ?? undefined,
+              });
             if (!sent.success) throw new Error(sent.error || 'Unipile v2 send failed');
             sendResult = { chat_id: sent.externalId || existingChatId || '', message_id: sent.messageId || '' };
           } else if (existingChatId) {

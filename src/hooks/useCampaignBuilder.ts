@@ -41,8 +41,7 @@ import {
 // Wizard steps
 export type WizardStep =
   | "name"
-  | "leads"
-  | "triggers"
+  | "entry"
   | "senders"
   | "sequence"
   | "settings"
@@ -50,8 +49,7 @@ export type WizardStep =
 
 export const WIZARD_STEPS: WizardStep[] = [
   "name",
-  "leads",
-  "triggers",
+  "entry",
   "senders",
   "sequence",
   "settings",
@@ -60,8 +58,7 @@ export const WIZARD_STEPS: WizardStep[] = [
 
 export const STEP_LABELS: Record<WizardStep, string> = {
   name: "Overview",
-  leads: "Audience",
-  triggers: "Triggers",
+  entry: "Entry",
   senders: "Senders",
   sequence: "Sequence",
   settings: "Settings",
@@ -149,6 +146,25 @@ export function cloneCampaignNodeData(
 }
 
 /** Copy ordinary descendants; a Go To destination remains a jump, not a child. */
+// Copied branches survive reloads and can be pasted into another campaign.
+const SEQUENCE_CLIPBOARD_KEY = "aca.sequence-branch-clipboard";
+
+export interface SequenceBranchClipboard {
+  rootId: string;
+  nodes: SequenceNode[];
+  edges: SequenceEdge[];
+}
+
+function readSequenceClipboard(): SequenceBranchClipboard | null {
+  try {
+    const raw = window.localStorage.getItem(SEQUENCE_CLIPBOARD_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return parsed?.rootId && Array.isArray(parsed.nodes) && Array.isArray(parsed.edges) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 export function cloneCampaignBranchGraph(
   nodes: SequenceNode[],
   edges: SequenceEdge[],
@@ -609,6 +625,58 @@ export function useCampaignBuilder(
     [setStateWithUndo],
   );
 
+  // Copy a step and everything after it; paste it under any free outcome.
+  const [branchClipboard, setBranchClipboard] = useState<SequenceBranchClipboard | null>(readSequenceClipboard);
+
+  const copyBranch = useCallback(
+    (rootNodeId: string) => {
+      const branch = cloneCampaignBranchGraph(state.sequenceNodes, state.sequenceEdges, rootNodeId, id => id);
+      if (!branch) return 0;
+      const ids = new Set(branch.nodes.map(node => node.id));
+      const clipboard: SequenceBranchClipboard = {
+        rootId: rootNodeId,
+        nodes: JSON.parse(JSON.stringify(state.sequenceNodes.filter(node => ids.has(node.id))
+          .map(({ selected: _selected, ...node }) => node))),
+        // Links that leave the branch (Go To targets elsewhere) cannot be pasted.
+        edges: JSON.parse(JSON.stringify(state.sequenceEdges.filter(edge => ids.has(edge.source) && ids.has(edge.target)))),
+      };
+      setBranchClipboard(clipboard);
+      try {
+        window.localStorage.setItem(SEQUENCE_CLIPBOARD_KEY, JSON.stringify(clipboard));
+      } catch {
+        // Storage full or blocked: the copy still works in this tab.
+      }
+      return clipboard.nodes.length;
+    },
+    [state.sequenceNodes, state.sequenceEdges],
+  );
+
+  const pasteBranch = useCallback(
+    (from: { nodeId: string; handleId?: string }) => {
+      const clipboard = branchClipboard;
+      if (!clipboard) return 0;
+      const copy = cloneCampaignBranchGraph(clipboard.nodes, clipboard.edges, clipboard.rootId);
+      if (!copy) return 0;
+      setStateWithUndo((prev) => {
+        if (!prev.sequenceNodes.some((node) => node.id === from.nodeId)) return prev;
+        const handle = from.handleId || "default";
+        const newRoot = copy.idMap.get(clipboard.rootId)!;
+        return {
+          ...prev,
+          sequenceNodes: [...prev.sequenceNodes, ...copy.nodes],
+          sequenceEdges: [
+            ...prev.sequenceEdges,
+            ...copy.edges,
+            createEdge(from.nodeId, newRoot, handle),
+          ],
+          selectedNodeId: newRoot,
+        };
+      });
+      return copy.nodes.length;
+    },
+    [branchClipboard, setStateWithUndo],
+  );
+
   const selectNode = useCallback((nodeId: string | null) => {
     setState((prev) => ({ ...prev, selectedNodeId: nodeId }));
   }, []);
@@ -693,10 +761,8 @@ export function useCampaignBuilder(
       switch (step) {
         case "name":
           return validation.steps.name.valid;
-        case "leads":
-          return validation.steps.leads.valid;
-        case "triggers":
-          return validation.steps.triggers.valid;
+        case "entry":
+          return validation.steps.leads.valid && validation.steps.triggers.valid;
         case "senders":
           return validation.steps.senders.valid;
         case "sequence":
@@ -787,6 +853,9 @@ export function useCampaignBuilder(
     removeNode,
     duplicateNode,
     duplicateBranch,
+    copyBranch,
+    pasteBranch,
+    branchClipboardSize: branchClipboard?.nodes.length || 0,
     selectNode,
     updateNodePosition,
     selectedNode,

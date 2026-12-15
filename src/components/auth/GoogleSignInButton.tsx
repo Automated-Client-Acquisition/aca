@@ -5,14 +5,21 @@ import { Loader2 } from "lucide-react";
 interface GoogleSignInButtonProps {
   onSuccess?: () => void;
   onError?: (error: Error) => void;
+  /** Rendered button width in px (Google caps it at 400). */
+  width?: number;
 }
 
-export function GoogleSignInButton({ onSuccess, onError }: GoogleSignInButtonProps) {
+export function GoogleSignInButton({ onSuccess, onError, width = 300 }: GoogleSignInButtonProps) {
   const clientId = import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined;
+  const containerRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLDivElement>(null);
   const nonceRef = useRef<string>("");
   const [isLoading, setIsLoading] = useState(false);
-  const [isInitialized, setIsInitialized] = useState(false);
+  const callbacks = useRef({ onSuccess, onError });
+
+  useEffect(() => {
+    callbacks.current = { onSuccess, onError };
+  }, [onSuccess, onError]);
 
   // Generate a secure nonce for token verification
   const generateNonce = useCallback(async () => {
@@ -32,15 +39,25 @@ export function GoogleSignInButton({ onSuccess, onError }: GoogleSignInButtonPro
   useEffect(() => {
     if (!clientId) return;
 
+    // Only authentication screens need GIS; avoid loading it on every public page.
+    if (!window.google && !document.querySelector('script[src="https://accounts.google.com/gsi/client"]')) {
+      const script = document.createElement("script");
+      script.src = "https://accounts.google.com/gsi/client";
+      script.async = true;
+      document.head.appendChild(script);
+    }
+
     let isMounted = true;
     let checkInterval: NodeJS.Timeout | null = null;
+    let loadTimeout: ReturnType<typeof setTimeout> | null = null;
+    let resizeObserver: ResizeObserver | undefined;
 
     const handleCredentialResponse = async (response: google.accounts.id.CredentialResponse) => {
       if (!isMounted) return;
 
       setIsLoading(true);
       try {
-        const { data, error } = await supabase.auth.signInWithIdToken({
+        const { error } = await supabase.auth.signInWithIdToken({
           provider: "google",
           token: response.credential,
           nonce: nonceRef.current,
@@ -48,11 +65,11 @@ export function GoogleSignInButton({ onSuccess, onError }: GoogleSignInButtonPro
 
         if (error) throw error;
         if (isMounted) {
-          onSuccess?.();
+          callbacks.current.onSuccess?.();
         }
       } catch (error) {
         if (isMounted) {
-          onError?.(error as Error);
+          callbacks.current.onError?.(error as Error);
         }
       } finally {
         if (isMounted) {
@@ -71,39 +88,48 @@ export function GoogleSignInButton({ onSuccess, onError }: GoogleSignInButtonPro
         use_fedcm_for_prompt: true,
       });
 
-      window.google.accounts.id.renderButton(buttonRef.current, {
-        type: "standard",
-        theme: "outline",
-        size: "large",
-        text: "continue_with",
-        locale: "en",
-        shape: "rectangular",
-        width: 300,
-      });
-
-      if (isMounted) {
-        setIsInitialized(true);
+      let renderedWidth = 0;
+      const render = () => {
+        if (!containerRef.current || !buttonRef.current) return;
+        const nextWidth = Math.min(width, 400, containerRef.current.clientWidth);
+        if (!nextWidth || nextWidth === renderedWidth) return;
+        renderedWidth = nextWidth;
+        buttonRef.current.replaceChildren();
+        window.google.accounts.id.renderButton(buttonRef.current, {
+          type: "standard",
+          theme: "outline",
+          size: "large",
+          text: "continue_with",
+          locale: "en",
+          shape: "rectangular",
+          width: nextWidth,
+        });
+      };
+      render();
+      if (containerRef.current && typeof ResizeObserver !== "undefined") {
+        resizeObserver = new ResizeObserver(render);
+        resizeObserver.observe(containerRef.current);
       }
     };
 
     const initializeGoogle = async () => {
       const hashedNonce = await generateNonce();
+      if (!isMounted) return;
 
       // Wait for Google script to load
       if (!window.google) {
         checkInterval = setInterval(() => {
           if (window.google && isMounted) {
             if (checkInterval) clearInterval(checkInterval);
+            if (loadTimeout) clearTimeout(loadTimeout);
             initButton(hashedNonce);
           }
         }, 100);
 
         // Timeout after 10 seconds
-        setTimeout(() => {
+        loadTimeout = setTimeout(() => {
           if (checkInterval) clearInterval(checkInterval);
-          if (!isInitialized && isMounted) {
-            console.error("Google Identity Services failed to load");
-          }
+          if (isMounted) console.error("Google Identity Services failed to load");
         }, 10000);
       } else {
         initButton(hashedNonce);
@@ -115,20 +141,21 @@ export function GoogleSignInButton({ onSuccess, onError }: GoogleSignInButtonPro
     return () => {
       isMounted = false;
       if (checkInterval) clearInterval(checkInterval);
+      if (loadTimeout) clearTimeout(loadTimeout);
+      resizeObserver?.disconnect();
     };
-  }, [clientId, generateNonce, onSuccess, onError, isInitialized]);
+  }, [clientId, generateNonce, width]);
 
   if (!clientId) return null;
 
   return (
-    <div className="w-full flex justify-center min-h-[44px] items-center">
-      {isLoading ? (
+    <div ref={containerRef} className="w-full min-w-0 flex justify-center min-h-[44px] items-center" aria-busy={isLoading}>
+      <div ref={buttonRef} hidden={isLoading} />
+      {isLoading && (
         <div className="flex items-center gap-2 text-muted-foreground">
           <Loader2 className="h-4 w-4 animate-spin" />
           <span className="text-sm">Signing in...</span>
         </div>
-      ) : (
-        <div ref={buttonRef} />
       )}
     </div>
   );

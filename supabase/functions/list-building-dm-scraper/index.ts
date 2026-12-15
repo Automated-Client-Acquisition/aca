@@ -38,6 +38,7 @@ import { decryptApiKey } from '../_shared/apify-leads-utils.ts';
 import { isPlausibleHumanName } from '../_shared/list-building/name-validator.ts';
 import { triggerSignalExport } from '../_shared/list-building/signal-export-trigger.ts';
 import { resolveApiKey } from '../_shared/resolve-api-key.ts';
+import { loadIcpContext, scoreRecord, type IcpContext } from '../_shared/list-building/discovery-pipeline.ts';
 import { isServiceRoleRequest } from '../_shared/org-access.ts';
 import { authenticateRequest, unauthorized } from '../_shared/cli-auth.ts';
 import { HOUSE_ORG_ID } from "../_shared/site-config.ts";
@@ -142,19 +143,61 @@ interface HarvestEmail {
  * any link in the chain is missing — keeps existing subs (no dm_filter
  * key yet) on senior-only Full+email mode automatically.
  */
+function mergeDmFilter(cfg: Partial<DmFilter> | null | undefined): DmFilter {
+  return {
+    seniorityLevelIds: cfg?.seniorityLevelIds ?? DEFAULT_DM_FILTER.seniorityLevelIds,
+    functionIds: cfg?.functionIds ?? DEFAULT_DM_FILTER.functionIds,
+    jobTitles: cfg?.jobTitles ?? DEFAULT_DM_FILTER.jobTitles,
+    maxItemsPerCompany: cfg?.maxItemsPerCompany ?? DEFAULT_DM_FILTER.maxItemsPerCompany,
+    profileScraperMode: cfg?.profileScraperMode ?? DEFAULT_DM_FILTER.profileScraperMode,
+  };
+}
+
+/**
+ * ICP gate for list-building jobs (not signal jobs, which score before
+ * the job exists). Set by the job wizard: list_building_jobs.icp_id +
+ * metadata.min_icp_score. Companies scoring below the threshold are never
+ * sent to the paid DM lookup.
+ */
+interface IcpGate {
+  icpId: string;
+  minScore: number;
+}
+
+interface JobSettings {
+  filter: DmFilter;
+  allowHouseQuickenrich: boolean;
+  icpGate: IcpGate | null;
+}
+
+type JobMetadata = {
+  pack_subscription_id?: string;
+  dm_filter?: Partial<DmFilter>;
+  min_icp_score?: number;
+};
+
 async function loadDmSettings(
   supabase: SupabaseClient,
   jobId: string,
-): Promise<{ filter: DmFilter; allowHouseQuickenrich: boolean }> {
+): Promise<JobSettings> {
   try {
     const { data: job } = await supabase
       .from('list_building_jobs')
-      .select('metadata')
+      .select('metadata, icp_id')
       .eq('id', jobId)
       .maybeSingle();
-    const subId = (job as { metadata?: { pack_subscription_id?: string } } | null)?.metadata
-      ?.pack_subscription_id;
-    if (!subId) return { filter: DEFAULT_DM_FILTER, allowHouseQuickenrich: false };
+    const jobRow = job as { metadata?: JobMetadata | null; icp_id?: string | null } | null;
+    const meta = jobRow?.metadata ?? {};
+    const subId = meta.pack_subscription_id;
+    if (!subId) {
+      // Wizard-created job: its own DM filter + ICP threshold live on the job.
+      const minScore = typeof meta.min_icp_score === 'number' ? meta.min_icp_score : null;
+      return {
+        filter: mergeDmFilter(meta.dm_filter),
+        allowHouseQuickenrich: false,
+        icpGate: jobRow?.icp_id && minScore != null ? { icpId: jobRow.icp_id, minScore } : null,
+      };
+    }
 
     const { data: sub } = await supabase
       .from('pack_subscriptions')
@@ -167,18 +210,66 @@ async function loadDmSettings(
     const cfg = config?.dm_filter;
 
     return {
-      filter: {
-        seniorityLevelIds: cfg?.seniorityLevelIds ?? DEFAULT_DM_FILTER.seniorityLevelIds,
-        functionIds: cfg?.functionIds ?? DEFAULT_DM_FILTER.functionIds,
-        jobTitles: cfg?.jobTitles ?? DEFAULT_DM_FILTER.jobTitles,
-        maxItemsPerCompany: cfg?.maxItemsPerCompany ?? DEFAULT_DM_FILTER.maxItemsPerCompany,
-        profileScraperMode: cfg?.profileScraperMode ?? DEFAULT_DM_FILTER.profileScraperMode,
-      },
+      filter: mergeDmFilter(cfg),
       allowHouseQuickenrich: config?.provider === 'aca_engine',
+      icpGate: null,
     };
   } catch {
-    return { filter: DEFAULT_DM_FILTER, allowHouseQuickenrich: false };
+    return { filter: DEFAULT_DM_FILTER, allowHouseQuickenrich: false, icpGate: null };
   }
+}
+
+// One ICP context per (org, icp) per invocation: avoids re-decrypting the
+// OpenRouter key and re-reading the ICP for every company in a batch.
+const icpContextCache = new Map<string, Promise<IcpContext | null>>();
+
+/**
+ * Score the company against the job's ICP with the same scorer signals use.
+ * Returns pass=false when it scores below the threshold, or when scoring is
+ * impossible (fail closed: an unscorable ICP must not turn into paid,
+ * unfiltered DM lookups).
+ */
+async function checkIcpGate(
+  supabase: SupabaseClient,
+  item: DmWorkItem,
+  gate: IcpGate,
+): Promise<{ pass: boolean; score: number | null; reason: string }> {
+  const cacheKey = `${item.organization_id}:${gate.icpId}`;
+  if (!icpContextCache.has(cacheKey)) {
+    icpContextCache.set(cacheKey, loadIcpContext(supabase, item.organization_id, { icpId: gate.icpId }));
+  }
+  const ctx = await icpContextCache.get(cacheKey)!;
+  if (!ctx) {
+    return { pass: false, score: null, reason: 'icp_unavailable (missing ICP or OpenRouter key)' };
+  }
+  const { data: company } = await supabase
+    .from('lb_discovered_companies')
+    .select('company_name, domain, website_url, linkedin_url, country, employee_signal, employee_count_estimate')
+    .eq('id', item.payload.company_id)
+    .maybeSingle();
+  const c = (company ?? item.payload) as Record<string, unknown>;
+  const result = await scoreRecord(
+    {
+      company: {
+        company_name: String(c.company_name ?? item.payload.company_name ?? ''),
+        domain: (c.domain as string | null) ?? null,
+        website_url: (c.website_url as string | null) ?? null,
+        linkedin_url: (c.linkedin_url as string | null) ?? null,
+        country: (c.country as string | null) ?? null,
+        employee_signal: (c.employee_signal as string | null) ?? null,
+        employee_count_estimate: (c.employee_count_estimate as number | null) ?? null,
+      },
+      source: 'list_building_job',
+      source_url: '',
+    } as Parameters<typeof scoreRecord>[0],
+    ctx,
+  );
+  if (!result) return { pass: false, score: null, reason: 'icp_scoring_failed' };
+  return {
+    pass: result.score >= gate.minScore,
+    score: result.score,
+    reason: result.reasoning,
+  };
 }
 
 interface HarvestCandidate {
@@ -1107,7 +1198,31 @@ async function processItem(supabase: SupabaseClient, item: DmWorkItem): Promise<
   // Per-sub filter (seniority, function, jobTitles, profileScraperMode).
   // Falls back to senior-only Full+email defaults when the sub doesn't have
   // a dm_filter key yet — keeps existing subs auto-upgraded.
-  const { filter, allowHouseQuickenrich } = await loadDmSettings(supabase, item.job_id);
+  const { filter, allowHouseQuickenrich, icpGate } = await loadDmSettings(supabase, item.job_id);
+
+  if (icpGate) {
+    const gate = await checkIcpGate(supabase, item, icpGate);
+    await supabase
+      .from('lb_discovered_companies')
+      .update({ icp_score: gate.score, icp_reasoning: gate.reason })
+      .eq('id', payload.company_id)
+      .then(() => undefined, () => undefined);
+    await supabase.from('lb_job_logs').insert({
+      job_id: item.job_id,
+      stage: 'icp',
+      level: gate.pass ? 'info' : 'warn',
+      message: gate.pass
+        ? `ICP ${gate.score} >= ${icpGate.minScore}: ${payload.company_name}`
+        : `skipped ${payload.company_name}: ICP ${gate.score ?? 'n/a'} < ${icpGate.minScore} (${gate.reason})`,
+    }).then(() => undefined, () => undefined);
+    if (!gate.pass) {
+      // Terminal: below threshold is a decision, not a transient failure, so
+      // the recover/rerun paths must not re-enqueue it.
+      await markDmDead(supabase, payload.company_id, 'below_icp_threshold');
+      await completeItem(supabase, item.id, true, `below_icp_threshold:${gate.score ?? 'n/a'}`);
+      return { ok: true, reason: 'below_icp_threshold', dms_inserted: 0 };
+    }
+  }
 
   const maxPeople = Math.min(TOP_DMS_PER_COMPANY, Math.max(1, filter.maxItemsPerCompany));
   const companyDomain = normalizeDomain(payload.domain ?? payload.website_url);

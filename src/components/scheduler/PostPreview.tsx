@@ -28,7 +28,7 @@ interface PreviewProps {
   handle?: string;
   firstComment?: string;
   format?: PostFormat;
-  /** LinkedIn through GHL turns several pictures into a PDF document; native posts a multi-image post. */
+  /** LinkedIn turns several pictures into one PDF document (GHL and native alike). False shows them as a grid. */
   linkedinDocument?: boolean;
 }
 
@@ -68,7 +68,8 @@ function FoldedText({
   );
 }
 
-function MediaGrid({ media, rounded = "rounded-none", aspect = "aspect-[4/3]" }: { media: Media; rounded?: string; aspect?: string }) {
+/** `natural` shows a lone picture at its own shape, as LinkedIn does with a 4:5 post, instead of cropping it to `aspect`. */
+function MediaGrid({ media, rounded = "rounded-none", aspect = "aspect-[4/3]", natural = false }: { media: Media; rounded?: string; aspect?: string; natural?: boolean }) {
   if (media.video) {
     return (
       <div className={cn("relative grid w-full place-items-center overflow-hidden bg-black", aspect, rounded)}>
@@ -81,7 +82,7 @@ function MediaGrid({ media, rounded = "rounded-none", aspect = "aspect-[4/3]" }:
   }
   const imgs = media.images;
   if (!imgs.length) return null;
-  if (imgs.length === 1) return <img src={imgs[0]} alt="" className={cn("w-full object-cover", aspect, rounded)} />;
+  if (imgs.length === 1) return <img src={imgs[0]} alt="" className={cn("w-full", natural ? "h-auto" : cn("object-cover", aspect), rounded)} />;
   const shown = imgs.slice(0, 4);
   return (
     <div className={cn("grid w-full gap-0.5 overflow-hidden", aspect, rounded, shown.length === 2 ? "grid-cols-2" : "grid-cols-2 grid-rows-2")}>
@@ -216,7 +217,7 @@ function LinkedInPreview({ caption, media, accountName, avatarUrl, firstComment,
         <MoreHorizontal className="h-4 w-4 text-zinc-500" />
       </div>
       <FoldedText text={caption} fold={ruleFor("linkedin").fold} className="px-3 pb-2 leading-snug" />
-      {linkedinDocument && !media.video && media.images.length > 1 ? <LinkedInDocument images={media.images} title={caption.split("\n")[0]} /> : <MediaGrid media={media} />}
+      {linkedinDocument && !media.video && media.images.length > 1 ? <LinkedInDocument images={media.images} title={caption.split("\n")[0]} /> : <MediaGrid media={media} natural />}
       <div className="flex justify-around border-t px-2 py-1.5 text-[12px] font-medium text-zinc-500">
         {[[ThumbsUp, "Like"], [MessageCircle, "Comment"], [Repeat2, "Repost"], [Send, "Send"]].map(([Icon, label]) => {
           const I = Icon as typeof ThumbsUp;

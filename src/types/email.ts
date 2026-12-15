@@ -50,6 +50,9 @@ export interface EmailMailbox {
   owner_user_id: string | null;
   warmup_enabled: boolean;
   warmup_day: number | null;
+  warmup_start_date?: string | null;
+  warmup_last_send_at?: string | null;
+  warmup_weekdays_only?: boolean | null;
   tags: string[];
   sending_domain_id: string | null;
   metadata: Record<string, unknown>;
@@ -124,6 +127,8 @@ export interface ABVariantDraft {
  */
 export interface MailboxSelectionConfig {
   mode: "manual" | "auto";
+  /** Snapshot label only. Dispatch always uses the copied mailbox_ids. */
+  saved_group?: { id: string; name: string } | null;
   /**
    * Emails/day this sequence should place. Sizes the pool (enough healthy
    * inboxes to cover it) AND is mirrored into `settings.daily_limit`, which is
@@ -144,6 +149,11 @@ export const DEFAULT_MAILBOX_SELECTION: MailboxSelectionConfig = {
 };
 
 export interface EmailSequenceSettings {
+  /** Per-sequence exclusions, enforced at enrollment by _shared/enrollment-guards (both enroll paths). */
+  exclusions?: { list_ids?: string[]; cooldown_days?: number };
+  /** 'workflow' = fed only by workflow "Enroll in sequence" steps; no lead list. */
+  lead_source?: "workflow";
+
   // Mailbox Selection
   mailbox_ids: string[];
   /** Undefined on legacy sequences — treated as { mode: "manual" }. */
@@ -311,6 +321,8 @@ export interface EmailSequence {
 export interface CreateEmailSequenceInput {
   name: string;
   campaign_id?: string;
+  lead_list_ids?: string[];
+  auto_enroll_new_members?: boolean;
   steps?: EmailSequenceStep[];
   settings?: Partial<EmailSequenceSettings>;
 }
@@ -346,6 +358,15 @@ export type EnrollmentStatus =
   | "spam"
   | "sender_disconnected";
 
+export type SequenceSenderWaitReason =
+  | "paused" | "disconnected" | "removed" | "domain_hold" | "unavailable"
+  | "daily_limit" | "missing_thread" | "replacement_unavailable";
+
+export interface SequenceSenderWait {
+  reason: SequenceSenderWaitReason;
+  mailbox_id: string | null;
+}
+
 export interface EmailSequenceEnrollment {
   id: string;
   sequence_id: string;
@@ -366,6 +387,7 @@ export interface EmailSequenceEnrollment {
   lead_position?: string;
   lead_company?: string;
   mailbox_email?: string;
+  sender_wait?: SequenceSenderWait | null;
   crm_contact_id?: string;
 }
 

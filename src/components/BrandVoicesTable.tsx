@@ -8,7 +8,7 @@ import { BrandVoiceDetailsDialog } from "./BrandVoiceDetailsDialog";
 import { BulkActionsToolbar } from "./BulkActionsToolbar";
 import { TablePagination } from "./TablePagination";
 import { useTablePagination } from "@/hooks/useTablePagination";
-import { AssetEmptyState } from "./assets/AssetEmptyState";
+import { AssetAddButton, AssetEmptyState, AssetLoadError } from "./assets/AssetEmptyState";
 import type { SortConfig } from "@/lib/tableUtils";
 import { sortData, loadColumnConfig, saveColumnConfig, formatDate } from "@/lib/tableUtils";
 import type { ColumnConfig } from "./ColumnSelector";
@@ -19,7 +19,7 @@ interface BrandVoicesTableProps {
 }
 
 export function BrandVoicesTable({ onAdd }: BrandVoicesTableProps) {
-  const { brandVoices, isLoading, updateBrandVoice, deleteBrandVoice, isUpdating, deleteBulkBrandVoices, isDeletingBulk } = useBrandVoices();
+  const { brandVoices, isLoading, error, updateBrandVoice, deleteBrandVoice, isUpdating, deleteBulkBrandVoices, isDeletingBulk } = useBrandVoices();
   const [searchQuery, setSearchQuery] = useState("");
   const [sortConfig, setSortConfig] = useState<SortConfig>({ column: null, direction: null });
   const [visibleColumns, setVisibleColumns] = useState<string[]>(["name", "tone", "description", "created_at"]);
@@ -122,9 +122,14 @@ export function BrandVoicesTable({ onAdd }: BrandVoicesTableProps) {
 
   if (isLoading) return <div className="space-y-4"><Skeleton className="h-12 w-full" /><Skeleton className="h-[600px] w-full" /></div>;
 
+  if (error && !brandVoices.length) return <AssetLoadError />;
+  if (brandVoices.length === 0 && onAdd) return <AssetEmptyState type="brands" onAdd={onAdd} />;
+
   return (
     <div className="space-y-4">
       <ContentToolbar
+        responsive
+        actions={onAdd && <AssetAddButton type="brands" onAdd={onAdd} />}
         searchValue={searchQuery}
         onSearchChange={setSearchQuery}
         columns={columnConfigs}
@@ -144,7 +149,6 @@ export function BrandVoicesTable({ onAdd }: BrandVoicesTableProps) {
           setDetailsDialogOpen(true);
         }}
         emptyMessage="No brands found. Create your first brand to get started."
-        emptyState={onAdd ? <AssetEmptyState type="brands" onAdd={onAdd} /> : undefined}
         selectable
         selectedIds={selectedIds}
         onSelectionChange={setSelectedIds}

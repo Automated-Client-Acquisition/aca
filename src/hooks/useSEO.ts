@@ -2,16 +2,17 @@ import { Helmet } from "react-helmet-async";
 import { createElement } from "react";
 import { useLocation } from "react-router-dom";
 import { PUBLIC_SITE_URL } from "@/config/site";
+import { SEO_TITLE_OVERRIDES } from "@/data/seoTitleOverrides";
 
 const SITE_NAME = "ACA";
 // The apex domain redirects to www, so canonical/og:url must name the www URL.
 const SITE_URL = PUBLIC_SITE_URL;
-const DEFAULT_OG_IMAGE = "/og-image-v2.png";
+const DEFAULT_OG_IMAGE = "/og-image-v3.png";
 const DEFAULT_DESCRIPTION =
   "We attract or identify warm leads and nurture them, until they buy or book. Content, outreach and AI agents in one machine. Bring your own keys, never pay per credit.";
 
 const MAX_TITLE = 60;
-const MAX_DESCRIPTION = 160;
+const MAX_DESCRIPTION = 159;
 
 /** Cut at a word boundary so search results don't truncate mid-word. */
 function clamp(text: string, max: number): string {
@@ -53,9 +54,11 @@ export function useSEO(options: SEOOptions) {
     article,
   } = options;
 
-  // The brand suffix is the first thing to go when a title would be truncated.
-  const withSuffix = `${title} | ${SITE_NAME}`;
-  const fullTitle = absoluteTitle || withSuffix.length > MAX_TITLE ? title : withSuffix;
+  // A search title can be shorter than the visible H1. Reviewed per-page titles
+  // preserve the full query/topic rather than chopping a headline mid-thought.
+  const searchTitle = (!noindex && SEO_TITLE_OVERRIDES[pathname.replace(/\/+$/, "") || "/"]) || title;
+  const withSuffix = `${searchTitle} | ${SITE_NAME}`;
+  const fullTitle = absoluteTitle || withSuffix.length > MAX_TITLE ? searchTitle : withSuffix;
   const metaDescription = clamp(description, MAX_DESCRIPTION);
   const canonicalUrl = canonical.startsWith("http") ? canonical : `${SITE_URL}${canonical}`;
   const ogImageUrl = ogImage.startsWith("http") ? ogImage : `${SITE_URL}${ogImage}`;
@@ -97,7 +100,7 @@ export function useSEO(options: SEOOptions) {
     ogImage === DEFAULT_OG_IMAGE
       ? createElement("meta", {
           name: "twitter:image:alt",
-          content: "Ember the ACA fox waving from a clay world of tiny workers, next to the ACA motto",
+          content: "ACA: Your pipeline, run by agents. Cold email, LinkedIn, lead magnets, content and AI agents in one system you own.",
         })
       : null,
 

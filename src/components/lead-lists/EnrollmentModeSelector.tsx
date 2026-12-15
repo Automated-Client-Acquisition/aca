@@ -88,7 +88,7 @@ export function EnrollmentModeSelector({
       <p className="text-xs leading-relaxed text-muted-foreground">
         {context === "campaign"
           ? "Direct sources use the campaign’s exclusions, enrollment filters and product fit rules."
-          : "Direct sources use the sequence’s enrollment filters, suppression rules and email availability checks."}
+          : "Sequence enrollment checks for suppression and email availability."}
         {awaitingProcessing > 0 && ` ${awaitingProcessing.toLocaleString()} source memberships are still in lead processing; processing routes admit members only after approval.`}
       </p>
     </div>

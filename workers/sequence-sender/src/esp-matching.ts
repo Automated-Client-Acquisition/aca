@@ -99,6 +99,7 @@ export interface AdvancedSelectionOptions {
   organizationId: string;
   recipientEmail: string;
   mailboxIds?: string[] | null;
+  excludeMailboxId?: string | null;
   providerMatching?: boolean;
   espRoutingRules?: ESPRoutingRule[];
   sisrEnabled?: boolean;
@@ -111,7 +112,7 @@ export async function selectMailboxAdvanced(
   opts: AdvancedSelectionOptions
 ): Promise<MailboxCandidate | null> {
   const {
-    organizationId, recipientEmail, mailboxIds,
+    organizationId, recipientEmail, mailboxIds, excludeMailboxId,
     providerMatching, espRoutingRules, sisrEnabled,
     hypersendMode, leadId,
   } = opts;
@@ -139,6 +140,7 @@ export async function selectMailboxAdvanced(
   let candidates = await getMailboxCandidates(supabase, organizationId, {
     providerFilter: forcedProvider,
     mailboxIds: mailboxIds || null,
+    excludeMailboxId,
     hypersendMode,
   });
 
@@ -146,6 +148,7 @@ export async function selectMailboxAdvanced(
     console.log(`[ESP] No ${forcedProvider} mailbox available, falling back to any`);
     candidates = await getMailboxCandidates(supabase, organizationId, {
       mailboxIds: mailboxIds || null,
+      excludeMailboxId,
       hypersendMode,
     });
   }

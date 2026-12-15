@@ -24,6 +24,19 @@ export function plainTextToEmailEditorHtml(text: string): string {
     .join("");
 }
 
+/**
+ * A real list item that also starts with a typed "- " / "* " / "•" renders two bullets.
+ * Pasting a markdown-ish list (chat apps, notes) produces exactly that. Drop the typed marker.
+ */
+export function stripListItemMarkers(root: ParentNode): void {
+  root.querySelectorAll("li").forEach((li) => {
+    const walker = document.createTreeWalker(li, NodeFilter.SHOW_TEXT);
+    let node = walker.nextNode() as Text | null;
+    while (node && !node.data.trim()) node = walker.nextNode() as Text | null;
+    if (node) node.data = node.data.replace(/^\s*[-*•–—▪◦·]\s+/, "");
+  });
+}
+
 /** Make saved/preview HTML render with the same paragraph spacing as the editor. */
 export function normalizeEmailEditorHtml(html: string): string {
   const container = document.createElement("div");

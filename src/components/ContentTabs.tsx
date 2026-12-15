@@ -1,15 +1,19 @@
 import { NavLink } from "react-router-dom";
 import { cn } from "@/lib/utils";
+import { useHub } from "@/components/hub/hubs";
 
 /**
  * One "Content" place for everything that's been made: runs (jobs) and saved
- * pieces. Rendered at the top of each of those pages. Scheduled posts live in
+ * pieces, plus Work (what is waiting for the org's agent). Rendered at the top of each of those pages. Scheduled posts live in
  * the Scheduler (/scheduler), which has its own sidebar item.
  */
 export function ContentTabs() {
+  // Inside Strategy / Calendar the screen's own switcher replaces these tabs.
+  if (useHub()) return null;
   const tabs = [
-    { href: "/jobs", label: "Runs" },
-    { href: "/saved", label: "Saved" },
+    { href: "/calendar/runs", label: "Runs" },
+    { href: "/calendar/saved", label: "Saved" },
+    { href: "/calendar/queue", label: "Work" },
   ];
   return (
     <nav aria-label="Content" className="mb-6 flex gap-1 border-b">

@@ -108,7 +108,7 @@ export function evaluateBlueprintHealth(
     if (!isHardRequirement(provider)) continue;
     if (provider === "openrouter" && textOnOllama && OLLAMA_EXEMPT_PIPELINES.has(pipeline)) continue;
     const row = env.apiKeys.find((k) => k.provider === provider);
-    const keys = { label: "Fix key", href: "/settings?tab=integrations" };
+    const keys = { label: "Fix key", href: "/settings?tab=api-keys" };
     if (!row) {
       issues.push({ severity: "blocker", status: "needs_setup", message: `Add a ${providerLabel(provider)} API key to run this.`, action: { ...keys, label: "Add key" } });
     } else if (row.is_valid === false) {
@@ -125,7 +125,7 @@ export function evaluateBlueprintHealth(
     const label = KEYED_PROVIDERS[provider];
     if (!label) continue;
     const row = env.apiKeys.find((k) => k.provider === provider);
-    const keys = { label: "Fix key", href: "/settings?tab=integrations" };
+    const keys = { label: "Fix key", href: "/settings?tab=api-keys" };
     const message = !row
       ? `Add a ${label} API key to run this. The blueprint's ${slot === "tts" ? "voice" : slot === "image_generator" ? "image model" : "model settings"} use${slot === "tts" ? "s" : ""} ${label}.`
       : row.is_valid === false
@@ -171,7 +171,7 @@ export function evaluateBlueprintHealth(
         severity: "blocker",
         status: "needs_setup",
         message: `This blueprint uses a ${KIND_LABEL[kind].toLowerCase()}, and the Brand Kit has none yet.`,
-        action: { label: "Open Brand Kit", href: `/assets?tab=${KIND_ASSETS_TAB[kind]}` },
+        action: { label: "Open Brand Kit", href: `/strategy/brand-kit?tab=${KIND_ASSETS_TAB[kind]}` },
       });
     }
   }

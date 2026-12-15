@@ -7,7 +7,6 @@ import {
   Trash2,
   RefreshCw,
   AlertCircle,
-  BookOpen,
   Pencil,
   Upload,
 } from "lucide-react";
@@ -66,6 +65,7 @@ import {
   type KnowledgeDocument,
 } from "@/hooks/useKnowledgeBase";
 import { Skeleton } from "@/components/ui/skeleton";
+import { AssetAddButton, AssetEmptyState } from "@/components/assets/AssetEmptyState";
 import { ContentToolbar } from "@/components/ContentToolbar";
 
 interface KnowledgeDocumentsTableProps {
@@ -232,21 +232,7 @@ export function KnowledgeDocumentsTable({ onUploadClick }: KnowledgeDocumentsTab
     );
   }
 
-  if (!documents || documents.length === 0) {
-    return (
-      <div className="flex flex-col items-center justify-center py-16 text-center border rounded-xl bg-card">
-        <BookOpen className="h-12 w-12 text-muted-foreground mb-4" />
-        <h3 className="text-lg font-medium mb-2">No documents yet</h3>
-        <p className="text-muted-foreground mb-6 max-w-sm">
-          Upload PDFs, Word or Markdown files about your business. The AI reads them when it generates ideas, writes email sequences and drafts replies.
-        </p>
-        <Button variant="cta" onClick={onUploadClick}>
-          <Upload className="h-4 w-4 mr-2" />
-          Upload document
-        </Button>
-      </div>
-    );
-  }
+  if (!documents?.length) return <AssetEmptyState type="knowledge" onAdd={onUploadClick} />;
 
   return (
     <>
@@ -259,7 +245,12 @@ export function KnowledgeDocumentsTable({ onUploadClick }: KnowledgeDocumentsTab
         onChange={handleFileSelected}
       />
 
-      <ContentToolbar searchValue={searchQuery} onSearchChange={setSearchQuery} />
+      <ContentToolbar
+        responsive
+        searchValue={searchQuery}
+        onSearchChange={setSearchQuery}
+        actions={<AssetAddButton type="knowledge" onAdd={onUploadClick} />}
+      />
 
       {/* Bulk actions bar */}
       {selectedIds.size > 0 && (
@@ -365,7 +356,7 @@ export function KnowledgeDocumentsTable({ onUploadClick }: KnowledgeDocumentsTab
                       <p className="text-xs text-destructive flex items-center gap-1">
                         <AlertCircle className="h-3 w-3 shrink-0" />
                         OpenRouter key needs embedding access.{" "}
-                        <Link to="/settings?tab=integrations" className="underline underline-offset-2 hover:text-destructive/80">
+                        <Link to="/settings?tab=api-keys" className="underline underline-offset-2 hover:text-destructive/80">
                           Update in Settings
                         </Link>
                       </p>

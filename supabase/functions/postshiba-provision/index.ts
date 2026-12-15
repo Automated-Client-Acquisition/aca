@@ -18,6 +18,12 @@
  *                    domain's volume across its senders (DB functions; triggers rerun them)
  *   - domain_candidates: the org's Cloudflare zones that add_domain would accept
  *   - replay_inbound: re-send the inbox's stored replies through postshiba-inbound
+ *   - set_domain_cluster: send the domain through another of the org's clusters;
+ *                    its senders take that cluster's SMTP credential
+ *
+ * A domain sends through its own cluster (postshiba_cluster_id, else the
+ * connection's default). Its senders carry that cluster's SMTP credential, and its
+ * volume counts against that cluster's cap (tasks/postshiba-multi-cluster-2026-11-04.md).
  *
  * The inbox is created at verify time because PostShiba refuses an inbox host that is
  * not under a verified sending domain, or that already has MX. A domain's senders
@@ -78,7 +84,7 @@ const DOMAIN_COLUMNS =
   'postshiba_connection_id, postshiba_domain_id, postshiba_sending_allowed, postshiba_return_path_verified, ' +
   'postshiba_inbox_id, postshiba_inbox_host, postshiba_inbox_mx_status, postshiba_inbox_token, postshiba_last_error, ' +
   'postshiba_inbox_secret_encrypted, ' +
-  'postshiba_daily_volume, postshiba_volume_mode, postshiba_sender_cap';
+  'postshiba_daily_volume, postshiba_volume_mode, postshiba_sender_cap, postshiba_cluster_id';
 
 type DnsRecord = { type: 'CNAME' | 'TXT' | 'MX'; name: string; value: string; ttl: number; priority?: number; description: string };
 
@@ -111,6 +117,7 @@ function publicDomain(row: any) {
     daily_volume: row.postshiba_daily_volume ?? null,
     volume_mode: row.postshiba_volume_mode ?? 'auto',
     sender_cap: row.postshiba_sender_cap ?? 500,
+    cluster_id: row.postshiba_cluster_id ?? null,
     created_at: row.created_at,
   };
 }
@@ -178,9 +185,89 @@ async function loadDomain(supabase: SupabaseClient, organizationId: string, doma
   return data;
 }
 
+/**
+ * The connection as seen from one of its clusters: the cluster's caps, SMTP
+ * endpoint and credential in place of the default cluster's. Null when the org
+ * has not added that cluster.
+ */
 // deno-lint-ignore no-explicit-any
-async function addDomain(supabase: SupabaseClient, connection: any, rawDomain: unknown) {
+async function connectionOnCluster(supabase: SupabaseClient, connection: any, clusterId: string | null): Promise<any | null> {
+  const id = clusterId || connection.cluster_id;
+  const { data: cluster, error } = await supabase
+    .from('postshiba_connection_clusters')
+    .select('cluster_id, cluster_name, emails_per_day, emails_per_hour, smtp_endpoint, smtp_credential_id, smtp_username, smtp_password_encrypted')
+    .eq('connection_id', connection.id)
+    .eq('cluster_id', id)
+    .maybeSingle();
+  if (error) throw new Error(`Cluster lookup failed: ${error.message}`);
+  if (!cluster) return id === connection.cluster_id ? connection : null;
+  return { ...connection, ...cluster };
+}
+
+/** SMTP settings for a sender on the connection's (cluster-scoped) credential. */
+// deno-lint-ignore no-explicit-any
+async function senderSmtpMetadata(connection: any, postshibaDomainId: string | null) {
+  const smtp = parseSmtpEndpoint(connection.smtp_endpoint);
+  const smtpPassword = await decryptValue(connection.smtp_password_encrypted);
+  return {
+    smtp_credentials: await encryptCredentials({
+      smtp_host: smtp.host,
+      smtp_port: smtp.port,
+      smtp_username: connection.smtp_username,
+      smtp_password: smtpPassword,
+    }),
+    smtp_host: smtp.host,
+    smtp_port: smtp.port,
+    postshiba: { tenant_id: connection.tenant_id, cluster_id: connection.cluster_id, sending_domain_id: postshibaDomainId },
+  };
+}
+
+/** Move a domain to another of the org's clusters and re-key its senders. */
+// deno-lint-ignore no-explicit-any
+async function setDomainCluster(supabase: SupabaseClient, connection: any, row: any, rawClusterId: unknown) {
+  const clusterId = typeof rawClusterId === 'string' ? rawClusterId.trim() : '';
+  if (!clusterId) return json({ error: 'cluster_id is required' }, 400);
+  const scoped = await connectionOnCluster(supabase, connection, clusterId);
+  if (!scoped) return json({ error: 'Add that cluster on the PostShiba connection first.', error_code: 'cluster_not_added' }, 400);
+  if ((row.postshiba_cluster_id ?? connection.cluster_id) === clusterId) return json({ ok: true, domain: publicDomain(row), senders_updated: 0 });
+
+  const smtpMetadata = await senderSmtpMetadata(scoped, row.postshiba_domain_id);
+  const { data: mailboxes } = await supabase
+    .from('email_mailboxes')
+    .select('id, metadata')
+    .eq('sending_domain_id', row.id)
+    .eq('connection_type', 'postshiba');
+  for (const m of mailboxes ?? []) {
+    // deno-lint-ignore no-explicit-any
+    const metadata = (m.metadata ?? {}) as Record<string, any>;
+    const { error } = await supabase
+      .from('email_mailboxes')
+      .update({
+        metadata: { ...metadata, ...smtpMetadata, postshiba: { ...(metadata.postshiba ?? {}), ...smtpMetadata.postshiba } },
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', m.id);
+    if (error) throw new Error(`Failed to update sender ${m.id}: ${error.message}`);
+  }
+
+  // trg_postshiba_rebalance_on_domain_settings reshares both clusters' volumes.
+  const { data: saved, error } = await supabase
+    .from('email_sending_domains')
+    .update({ postshiba_cluster_id: clusterId, updated_at: new Date().toISOString() })
+    .eq('id', row.id)
+    .select(DOMAIN_COLUMNS)
+    .single();
+  if (error) throw new Error(`Failed to move the domain: ${error.message}`);
+  return json({ ok: true, domain: publicDomain(saved), senders_updated: (mailboxes ?? []).length });
+}
+
+// deno-lint-ignore no-explicit-any
+async function addDomain(supabase: SupabaseClient, connection: any, rawDomain: unknown, rawClusterId: unknown) {
   const organizationId = connection.organization_id;
+  const clusterId = typeof rawClusterId === 'string' && rawClusterId.trim() ? rawClusterId.trim() : connection.cluster_id;
+  if (!(await connectionOnCluster(supabase, connection, clusterId))) {
+    return json({ error: 'Add that cluster on the PostShiba connection first.', error_code: 'cluster_not_added' }, 400);
+  }
   const domain = normalizeDomain(rawDomain);
   if (!DOMAIN_RE.test(domain)) {
     return json({ error: 'Enter a domain like acme-mail.com.', error_code: 'invalid_domain' }, 400);
@@ -249,6 +336,7 @@ async function addDomain(supabase: SupabaseClient, connection: any, rawDomain: u
     dns_records: sendingRecords(sd),
     ...sendingDomainColumns(sd),
     postshiba_connection_id: connection.id,
+    postshiba_cluster_id: existing?.postshiba_cluster_id ?? clusterId,
     postshiba_domain_id: sd.id,
     postshiba_inbox_token: existing?.postshiba_inbox_token ?? crypto.randomUUID().replace(/-/g, '') + crypto.randomUUID().replace(/-/g, ''),
     postshiba_last_error: sd.last_verification_error,
@@ -550,8 +638,7 @@ async function addSenders(supabase: SupabaseClient, connection: any, row: any, b
     return json({ error: 'Those addresses already exist in ACA as other mailboxes.', error_code: 'senders_in_use', skipped }, 409);
   }
 
-  const smtp = parseSmtpEndpoint(connection.smtp_endpoint);
-  const smtpPassword = await decryptValue(connection.smtp_password_encrypted);
+  const smtpMetadata = await senderSmtpMetadata(connection, row.postshiba_domain_id);
   const now = new Date().toISOString();
   const rows = await Promise.all(toSave.map(async (email) => {
     const s = senders.get(email)!;
@@ -578,17 +665,7 @@ async function addSenders(supabase: SupabaseClient, connection: any, row: any, b
       health_score: 1.0,
       // Sendable only while the domain can receive replies and report bounces.
       imap_connected: sendingReady(connection, row),
-      metadata: {
-        smtp_credentials: await encryptCredentials({
-          smtp_host: smtp.host,
-          smtp_port: smtp.port,
-          smtp_username: connection.smtp_username,
-          smtp_password: smtpPassword,
-        }),
-        smtp_host: smtp.host,
-        smtp_port: smtp.port,
-        postshiba: { tenant_id: connection.tenant_id, sending_domain_id: row.postshiba_domain_id },
-      },
+      metadata: smtpMetadata,
       updated_at: now,
     };
   }));
@@ -727,19 +804,25 @@ Deno.serve(async (req) => {
       return json({ error: connection.last_error || `The PostShiba connection is ${connection.status}.`, error_code: 'connection_inactive' }, 400);
     }
 
-    if (action === 'add_domain') return await addDomain(supabase, connection, body.domain);
+    if (action === 'add_domain') return await addDomain(supabase, connection, body.domain, body.cluster_id);
 
-    if (action === 'verify' || action === 'add_senders' || action === 'set_daily_volume' || action === 'replay_inbound') {
+    if (['verify', 'add_senders', 'set_daily_volume', 'replay_inbound', 'set_domain_cluster'].includes(action ?? '')) {
       const row = await loadDomain(supabase, organization_id, body.domain_id);
       if (!row) return json({ error: 'Domain not found', error_code: 'not_found' }, 404);
       if (row.postshiba_connection_id !== connection.id) {
         return json({ error: 'This domain was set up on a different PostShiba connection. Remove it and add it again.', error_code: 'connection_mismatch' }, 409);
       }
-      if (action === 'set_daily_volume') return await setDailyVolume(supabase, connection, row, body);
+      if (action === 'set_domain_cluster') return await setDomainCluster(supabase, connection, row, body.cluster_id);
+      // The domain's own cluster: its caps and SMTP credential.
+      const scoped = await connectionOnCluster(supabase, connection, row.postshiba_cluster_id);
+      if (!scoped) {
+        return json({ error: 'This domain sends through a cluster that is no longer on the connection. Move it to another cluster.', error_code: 'cluster_not_added' }, 409);
+      }
+      if (action === 'set_daily_volume') return await setDailyVolume(supabase, scoped, row, body);
       if (action === 'replay_inbound') return await replayInbound(connection, row);
       return action === 'verify'
         ? await verify(supabase, connection, row, body.force !== false)
-        : await addSenders(supabase, connection, row, body);
+        : await addSenders(supabase, scoped, row, body);
     }
 
     return json({ error: `Unknown action: ${action}` }, 400);

@@ -376,7 +376,6 @@ async function fetchAllSearchMatchIds(orgId: string, searchTerm: string): Promis
   // Safety valve against a truly pathological broad term walking the whole org.
   const HARD_CAP = 100_000;
   while (ids.length < HARD_CAP) {
-    // @ts-ignore - RPC exists but not in generated types
     const { data, error } = await supabase.rpc('search_crm_contacts_keyset', {
       p_org_id: orgId,
       p_query: searchTerm,
@@ -546,7 +545,6 @@ async function filterCandidateIds(candidateIds: string[], filters: ContactsFilte
   const matched: string[][] = new Array(chunks.length);
   for (let b = 0; b < chunks.length; b += ID_FILTER_PARALLEL) {
     await Promise.all(chunks.slice(b, b + ID_FILTER_PARALLEL).map(async (chunk, j) => {
-      // @ts-ignore - crm_contacts table exists but not in generated types
       let query = supabase
         .from('crm_contacts')
         .select(selectClause)
@@ -911,7 +909,6 @@ export function useFetchAllFilteredContactIds() {
       let candidateIds: string[] | null = null;
 
       if (hasListFilter || hasNotInListFilter) {
-        // @ts-ignore - RPC exists but not in generated types
         const { data: rpcIds, error: rpcError } = await supabase
           .rpc('get_contact_ids_for_list_filter', {
             p_organization_id: orgId,
@@ -953,7 +950,6 @@ export function useFetchAllFilteredContactIds() {
         // No list or search filters — paginate normally
         let from = 0;
         while (true) {
-          // @ts-ignore
           let query = supabase
             .from('crm_contacts')
             .select(selectClause)
@@ -1015,9 +1011,7 @@ export function useContacts(filters?: ContactsFilters, options?: { enabled?: boo
       // Fetch pipelines and stages once — used to resolve pipeline/stage objects
       // client-side instead of via slow PostgREST embedded resource joins.
       const [{ data: pipelinesData }, { data: stagesData }] = await Promise.all([
-        // @ts-ignore
         supabase.from('crm_pipelines').select('*').eq('organization_id', orgId),
-        // @ts-ignore
         supabase.from('crm_pipeline_stages').select('*').eq('organization_id', orgId),
       ]);
       const pipelineById: Record<string, CrmPipeline> = Object.fromEntries(
@@ -1033,7 +1027,6 @@ export function useContacts(filters?: ContactsFilters, options?: { enabled?: boo
       // ================================================================
       let searchIds: string[] | null = null;
       if (searchTerm) {
-        // @ts-ignore - RPC exists but not in generated types
         const { data: searchRpcIds, error: searchError } = await supabase
           .rpc('search_crm_contacts', {
             p_org_id: orgId,
@@ -1062,7 +1055,6 @@ export function useContacts(filters?: ContactsFilters, options?: { enabled?: boo
         let candidateIds: string[];
 
         if (hasListFilter || hasNotInListFilter) {
-          // @ts-ignore - RPC exists but not in generated types
           const { data: rpcIds, error: rpcError } = await supabase
             .rpc('get_contact_ids_for_list_filter', {
               p_organization_id: orgId,
@@ -1125,7 +1117,6 @@ export function useContacts(filters?: ContactsFilters, options?: { enabled?: boo
         if (hasLinkedAccountFilter) joinParts.push('linked_identities:crm_contact_identities!inner(channel, linked_account_ids)');
         const baseSelect = ['*', ...joinParts].join(',\n          ');
 
-        // @ts-ignore
         let pageQuery = supabase
           .from('crm_contacts')
           .select(baseSelect)
@@ -1180,13 +1171,11 @@ export function useContacts(filters?: ContactsFilters, options?: { enabled?: boo
       // threshold instead of a full COUNT(*) scan — orgs with 500k+ contacts were
       // seeing this exact-count query alone exceed the 8s statement_timeout,
       // which (via Promise.all below) failed the whole contacts fetch.
-      // @ts-ignore - crm_contacts table exists but not in generated types
       let countQuery = supabase
         .from('crm_contacts')
         .select(countSelect, { count: 'estimated', head: true })
         .eq('organization_id', orgId);
 
-      // @ts-ignore - crm_contacts table exists but not in generated types
       let query = supabase
         .from('crm_contacts')
         .select(baseSelect)

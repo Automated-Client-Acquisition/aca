@@ -17,7 +17,7 @@ import { decryptApiKey } from '../unipile-client.ts';
 // Provider Types
 // ============================================================================
 
-export type EnrichmentProvider = 'apollo' | 'hunter' | 'clearbit' | 'rocketreach' | 'prospeo' | 'moltsets' | 'quickenrich';
+export type EnrichmentProvider = 'apollo' | 'hunter' | 'clearbit' | 'rocketreach' | 'prospeo' | 'moltsets' | 'quickenrich' | 'blitzapi' | 'getleads';
 
 export type EnrichmentType = 'email' | 'phone' | 'company' | 'social' | 'full';
 
@@ -117,6 +117,8 @@ export interface EnrichedCompany {
   website?: string;
   description?: string;
   location?: string;
+  /** Company switchboard number. */
+  phone?: string;
   foundedYear?: number;
   technologies?: string[];
 }
@@ -552,3 +554,5 @@ export { HunterAdapter } from './hunter.ts';
 export { ProspeoAdapter } from './prospeo.ts';
 export { MoltsetsAdapter } from './moltsets.ts';
 export { QuickenrichAdapter } from './quickenrich.ts';
+export { BlitzapiAdapter } from './blitzapi.ts';
+export { GetleadsAdapter } from './getleads.ts';

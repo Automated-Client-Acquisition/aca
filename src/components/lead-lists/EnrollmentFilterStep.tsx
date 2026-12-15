@@ -49,11 +49,14 @@ export function EnrollmentFilterStep({
     () => criteriaToEnrichment(criteria ?? {}),
     [criteria],
   );
-  const activeCount = Object.keys(criteria ?? {}).length;
+  // ai_fit is edited by AiFitCriteriaBox and has its own counts; this panel
+  // and its preview cover the structured filters only.
+  const { ai_fit: aiFit, ...structured } = criteria ?? {};
+  const activeCount = Object.keys(structured).length;
   const inherited = useInheritedProcessingFilters(listIds);
 
   const debouncedKey = useDebouncedValue(
-    JSON.stringify([listIds, criteria ?? {}]),
+    JSON.stringify([listIds, structured]),
     400,
   );
 
@@ -100,7 +103,7 @@ export function EnrollmentFilterStep({
             variant="ghost"
             size="sm"
             className="h-7 px-2 text-xs text-muted-foreground"
-            onClick={() => onChange({})}
+            onClick={() => onChange(aiFit ? { ai_fit: aiFit } : {})}
           >
             Clear
           </Button>

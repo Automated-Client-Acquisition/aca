@@ -191,30 +191,3 @@ export async function processUser(
 
   return 'imported';
 }
-
-/**
- * Decrypt an AES-GCM encrypted Unipile access token (hex key, iv-prefixed).
- * Same implementation the importer used inline.
- */
-export async function decryptApiKey(encryptedBase64: string, encryptionKeyHex: string): Promise<string> {
-  const combined = Uint8Array.from(atob(encryptedBase64), c => c.charCodeAt(0));
-  const iv = combined.slice(0, 12);
-  const ciphertextWithTag = combined.slice(12);
-
-  const keyBytes = new Uint8Array(encryptionKeyHex.match(/.{1,2}/g)!.map(byte => parseInt(byte, 16)));
-  const cryptoKey = await crypto.subtle.importKey(
-    'raw',
-    keyBytes,
-    { name: 'AES-GCM', length: 256 },
-    false,
-    ['decrypt']
-  );
-
-  const decrypted = await crypto.subtle.decrypt(
-    { name: 'AES-GCM', iv },
-    cryptoKey,
-    ciphertextWithTag
-  );
-
-  return new TextDecoder().decode(decrypted);
-}

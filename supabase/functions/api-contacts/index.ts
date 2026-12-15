@@ -25,7 +25,9 @@ import {
   paginated,
   requireUuid,
 } from '../_shared/rest-api.ts';
-import { insertContactsBulk, type BulkContactInput } from '../_shared/bulk-contacts.ts';
+import {
+  insertContactsBulk, enqueueContactsImport, getImportJob, ASYNC_IMPORT_MAX, type BulkContactInput,
+} from '../_shared/bulk-contacts.ts';
 
 const MAX_CREATE_BATCH = 1000;
 
@@ -193,6 +195,14 @@ function rethrowConflict(error: { code?: string; message: string }): never {
 Deno.serve(createResource({
   /* ── Read ────────────────────────────────────────────────────── */
   GET: async ({ url, supabase, caller }) => {
+    // GET /v1/imports/{id}: status of a queued import (POST over 1,000 rows).
+    const importId = url.searchParams.get('import_id');
+    if (importId) {
+      const job = await getImportJob(supabase, caller.organization_id, requireUuid(importId, 'import_id'));
+      if (!job) throw new ApiError('Import not found', 404);
+      return json({ success: true, data: job });
+    }
+
     const id = url.searchParams.get('id');
 
     if (id) {
@@ -261,10 +271,32 @@ Deno.serve(createResource({
     if (!Array.isArray(contacts) || contacts.length === 0) {
       throw new ApiError('contacts[] is required and must be non-empty');
     }
-    if (contacts.length > MAX_CREATE_BATCH) {
+    if (contacts.length > ASYNC_IMPORT_MAX) {
       throw new ApiError(
-        `Maximum ${MAX_CREATE_BATCH} contacts per request (received ${contacts.length})`,
+        `Maximum ${ASYNC_IMPORT_MAX} contacts per request (received ${contacts.length})`,
       );
+    }
+
+    // Over 1,000 rows: queue a background import (1 running per org, global
+    // cap) and answer 202 with its id. Poll GET /v1/imports/{id}.
+    if (contacts.length > MAX_CREATE_BATCH) {
+      try {
+        const queued = await enqueueContactsImport(
+          supabase,
+          caller.organization_id,
+          contacts as BulkContactInput[],
+          {
+            dedupeOnEmail: body.dedupe_on_email !== false,
+            logActivity: body.log_activity !== false,
+            defaultSource: typeof body.source === 'string' && body.source ? body.source : 'api',
+          },
+        );
+        return json({ success: true, ...queued, status_url: `/v1/imports/${queued.job_id}` }, 202);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        if (/needs a display_name|required|Maximum/.test(message)) throw new ApiError(message);
+        throw err;
+      }
     }
 
     const result = await insertContactsBulk(

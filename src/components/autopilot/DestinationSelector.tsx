@@ -97,7 +97,7 @@ export function DestinationSelector({ value, onChange }: DestinationSelectorProp
                 <a href="/settings?tab=wordpress">Add WordPress Site</a>
               </Button>
               <Button variant="outline" size="sm" asChild>
-                <a href="/settings?tab=ghl">
+                <a href="/settings?tab=integrations">
                   <LinkIcon className="h-4 w-4 mr-2" />
                   Connect GHL
                 </a>
@@ -128,7 +128,7 @@ export function DestinationSelector({ value, onChange }: DestinationSelectorProp
                 : "Your GHL connection has expired."}
             </p>
             <Button variant="outline" size="sm" className="mt-2" asChild>
-              <a href="/settings?tab=ghl">
+              <a href="/settings?tab=integrations">
                 <LinkIcon className="h-4 w-4 mr-2" />
                 {needsGHLOAuth ? "Connect GHL" : "Reconnect"}
               </a>

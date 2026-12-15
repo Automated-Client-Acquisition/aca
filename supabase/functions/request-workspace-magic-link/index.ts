@@ -55,7 +55,7 @@ Deno.serve(async (req) => {
     // Look up the user from the provisioning_jobs row
     const { data: job, error: jobErr } = await supabase
       .from("provisioning_jobs")
-      .select("user_id, organization_id")
+      .select("user_id, organization_id, started_at")
       .eq("id", payload.jobId)
       .maybeSingle();
 
@@ -63,6 +63,21 @@ Deno.serve(async (req) => {
       return new Response(
         JSON.stringify({ error: "Provisioning job not found" }),
         { status: 404, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    // A provisioning token proves "this browser just created this account",
+    // nothing more. Only mint a sign-in link when the job created the user;
+    // an account that already existed signs in through its own email. This
+    // closes the takeover where typing someone's email on /get-started
+    // yielded a token, and this endpoint turned it into a session.
+    const { data: authUser } = await supabase.auth.admin.getUserById(job.user_id);
+    const userCreatedAt = authUser?.user?.created_at ? Date.parse(authUser.user.created_at) : NaN;
+    const jobStartedAt = job.started_at ? Date.parse(job.started_at) : NaN;
+    if (!Number.isFinite(userCreatedAt) || !Number.isFinite(jobStartedAt) || jobStartedAt - userCreatedAt > 15 * 60 * 1000) {
+      return new Response(
+        JSON.stringify({ error: "This workspace already has an account. Sign in with your email to continue." }),
+        { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
     }
 

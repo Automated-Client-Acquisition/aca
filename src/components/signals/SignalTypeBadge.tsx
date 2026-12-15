@@ -1,5 +1,6 @@
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
+import { signalTypeMeta } from "@/components/signals/trigger-meta";
 
 /** Soft color coding per signal type so tables scan at a glance. */
 const TYPE_STYLES: Record<string, string> = {
@@ -32,15 +33,17 @@ export function SignalTypeBadge({
   label?: string | null;
   className?: string;
 }) {
+  const Icon = signalTypeMeta(type).icon;
   return (
     <Badge
       variant="secondary"
       className={cn(
-        "border-transparent font-medium whitespace-nowrap",
+        "border-transparent font-medium whitespace-nowrap gap-1",
         TYPE_STYLES[type] ?? "",
         className,
       )}
     >
+      <Icon className="h-3 w-3 shrink-0" />
       {label || humanizeSignalType(type)}
     </Badge>
   );

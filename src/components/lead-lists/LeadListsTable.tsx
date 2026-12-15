@@ -27,6 +27,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
+import { EmptyState } from "@/components/EmptyState";
+import { SurfaceCard } from "@/components/surfaces";
 import {
   Search,
   MoreVertical,
@@ -237,7 +239,7 @@ export function LeadListsTable({
           <Skeleton className="h-10 w-40" />
           <Skeleton className="h-10 w-40" />
         </div>
-        <div className="border rounded-lg">
+        <SurfaceCard className="overflow-hidden">
           <Table>
             <TableHeader>
               <TableRow className="[&>th]:h-9 [&>th]:py-2 [&>th]:text-[10px] [&>th]:font-bold [&>th]:uppercase [&>th]:tracking-wider [&>th]:text-muted-foreground [&>th]:border-b-2 [&>th]:border-foreground/70 bg-muted/30 hover:bg-muted/30">
@@ -260,7 +262,7 @@ export function LeadListsTable({
               ))}
             </TableBody>
           </Table>
-        </div>
+        </SurfaceCard>
       </div>
     );
   }
@@ -347,7 +349,7 @@ export function LeadListsTable({
       </div>
 
       {/* Table */}
-      <div className="border rounded-lg overflow-x-auto">
+      <SurfaceCard className="overflow-x-auto">
         <Table style={getTableProps(visibleColumnKeys).style}>
           <TableHeader>
             <TableRow className="[&>th]:h-9 [&>th]:py-2 [&>th]:text-[10px] [&>th]:font-bold [&>th]:uppercase [&>th]:tracking-wider [&>th]:text-muted-foreground [&>th]:border-b-2 [&>th]:border-foreground/70 bg-muted/30 hover:bg-muted/30">
@@ -379,11 +381,18 @@ export function LeadListsTable({
           </TableHeader>
           <TableBody>
             {paginatedLists.length === 0 ? (
-              <TableRow>
+              <TableRow className="hover:bg-transparent">
                 <TableCell colSpan={6} className="text-center py-8 text-muted-foreground">
                   {searchQuery || statusFilter !== "all" || typeFilter !== "all"
                     ? "No lists match your filters"
-                    : "No lead lists yet. Create your first list to get started."}
+                    : (
+                      <EmptyState
+                        concept="leadLists"
+                        size="compact"
+                        title="Create your first list"
+                        description="Group the people you want to reach, then enrich them and start outreach."
+                      />
+                    )}
                 </TableCell>
               </TableRow>
             ) : (
@@ -451,7 +460,9 @@ export function LeadListsTable({
                     )}
                   </TableCell>
                   <TableCell>
-                    {importJobsByListId[list.id] ? (
+                    {importJobsByListId[list.id]?.status === "pending" ? (
+                      <div className="text-xs text-muted-foreground">Import queued</div>
+                    ) : importJobsByListId[list.id] ? (
                       <div className="space-y-1">
                         <div className="flex items-center gap-2">
                           <Progress value={importJobsByListId[list.id].progress} className="h-1.5 w-24" />
@@ -550,7 +561,7 @@ export function LeadListsTable({
             )}
           </TableBody>
         </Table>
-      </div>
+      </SurfaceCard>
 
       {/* Pagination */}
       {filteredLists.length > 0 && (

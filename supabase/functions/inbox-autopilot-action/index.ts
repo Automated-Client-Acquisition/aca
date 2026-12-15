@@ -2,6 +2,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.81.1';
 import { createChannelRouter } from '../_shared/channels/index.ts';
 import type { OutboundMessage } from '../_shared/channels/types.ts';
 import { plainTextToHtml } from '../_shared/email-tracking.ts';
+import { isPlusVibeConversation, sendPlusVibeReply } from '../_shared/plusvibe-send.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -146,7 +147,7 @@ Deno.serve(async (req) => {
     // 1. Get the conversation details (for channel, mailbox_id, external_participant_id)
     const { data: conversation, error: convError } = await supabase
       .from('crm_conversations')
-      .select('id, channel, mailbox_id, external_participant_id, channel_account_id')
+      .select('id, channel, mailbox_id, external_participant_id, channel_account_id, provider, messaging_sender_id')
       .eq('id', queueItem.conversation_id)
       .eq('organization_id', organizationId)
       .single();
@@ -260,7 +261,46 @@ Deno.serve(async (req) => {
 
     // 5. Send directly via channel router (bypasses crm-send-message auth requirement)
     // Conversation metadata update happens AFTER successful send to avoid stale state on race
-    if (conversation.channel_account_id || conversation.mailbox_id) {
+    // Twilio threads (SMS / WhatsApp Business) have no Unipile account or mailbox:
+    // the router resolves their sender from the conversation itself.
+    const isTwilio = conversation.provider === 'twilio' && !!conversation.messaging_sender_id;
+    const isPlusVibe = isPlusVibeConversation(conversation);
+    if (isPlusVibe) {
+      // PlusVibe threads reply through PlusVibe's Unibox.
+      const pv = await sendPlusVibeReply(supabase, {
+        organizationId,
+        conversationId: queueItem.conversation_id,
+        messageId: message.id,
+        html: plainTextToHtml(sendContent),
+        subject: emailSubject,
+      });
+      const now = new Date().toISOString();
+      if (pv.success) {
+        const { data: sentMsg } = await supabase.from('crm_messages').select('metadata').eq('id', message.id).maybeSingle();
+        await supabase.from('crm_messages').update({
+          status: 'sent',
+          status_updated_at: now,
+          metadata: {
+            ...((sentMsg?.metadata as Record<string, unknown>) || {}),
+            autopilot_queue_id: body.queueItemId,
+            trigger_intent: queueItem.trigger_intent,
+            approved_by: user.id,
+            edited: !!body.editedMessage,
+          },
+        }).eq('id', message.id);
+        await supabase.from('crm_conversations').update({
+          last_message_at: now,
+          last_message_preview: messageContent.substring(0, 100),
+          last_message_direction: 'outbound',
+          updated_at: now,
+        }).eq('id', queueItem.conversation_id).eq('organization_id', organizationId);
+      } else {
+        console.error('[Autopilot Action] PlusVibe send failed:', pv.error);
+        await supabase.from('crm_messages')
+          .update({ status: 'failed', error_message: pv.error?.message, status_updated_at: now })
+          .eq('id', message.id);
+      }
+    } else if (conversation.channel_account_id || conversation.mailbox_id || isTwilio) {
       try {
         // Update status to 'sending'
         await supabase
@@ -317,7 +357,7 @@ Deno.serve(async (req) => {
         const router = createChannelRouter();
         const sendResult = isSmtpEmail
           ? await router.sendViaSMTP(outboundMessage)
-          : await router.sendMessage(conversation.channel_account_id!, outboundMessage);
+          : await router.sendMessage(conversation.channel_account_id ?? '', outboundMessage);
 
         if (!sendResult.success) {
           console.error('[Autopilot Action] Send failed:', sendResult.error);

@@ -703,14 +703,14 @@ export function SceneImageGrid({
 
       {/* Expanded Image Lightbox */}
       <Dialog open={expandedImage !== null} onOpenChange={(open) => !open && setExpandedImage(null)}>
-        <DialogContent className="max-w-[90vw] max-h-[90vh] p-0 overflow-hidden bg-black/95 border-none">
+        <DialogContent className="max-h-[90dvh] max-w-[90vw] overflow-y-auto border-none bg-black/95 p-0 [&>button]:text-white">
           <DialogTitle className="sr-only">
             Scene {expandedImage?.sceneNumber} - Expanded View
           </DialogTitle>
           {expandedImage && (
             <div className="relative w-full h-full flex flex-col">
               {/* Header with scene info and actions */}
-              <div className="absolute top-0 left-0 right-0 z-10 flex items-center justify-between p-4 bg-gradient-to-b from-black/80 to-transparent">
+              <div className="absolute inset-x-0 top-0 z-10 flex items-center justify-between bg-gradient-to-b from-black/80 to-transparent p-4 pr-12">
                 <div className="flex items-center gap-3">
                   <Badge variant="secondary" className="bg-white/20 text-white border-none">
                     Scene {expandedImage.sceneNumber}
@@ -723,8 +723,8 @@ export function SceneImageGrid({
                     className="text-white hover:bg-white/20"
                     onClick={() => handleDownloadImage(expandedImage.url, expandedImage.sceneNumber)}
                   >
-                    <Download className="h-4 w-4 mr-2" />
-                    Download
+                    <Download className="h-4 w-4 sm:mr-2" />
+                    <span className="sr-only sm:not-sr-only">Download</span>
                   </Button>
                   <Button
                     size="sm"
@@ -732,8 +732,8 @@ export function SceneImageGrid({
                     className="text-white hover:bg-white/20"
                     onClick={() => handleCopyPrompt(expandedImage.prompt)}
                   >
-                    <Copy className="h-4 w-4 mr-2" />
-                    Copy Prompt
+                    <Copy className="h-4 w-4 sm:mr-2" />
+                    <span className="sr-only sm:not-sr-only">Copy Prompt</span>
                   </Button>
                 </div>
               </div>
@@ -743,7 +743,7 @@ export function SceneImageGrid({
                 <img
                   src={expandedImage.url}
                   alt={`Scene ${expandedImage.sceneNumber}`}
-                  className="max-w-full max-h-[70vh] object-contain"
+                  className="max-h-[clamp(4rem,calc(90dvh-10rem),70dvh)] max-w-full object-contain"
                 />
               </div>
 

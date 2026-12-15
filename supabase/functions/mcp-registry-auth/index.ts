@@ -1,5 +1,5 @@
 const PROOF_RECORD =
-  "v=MCPv1; k=ed25519; p=a9oIHVQ04KzrGURK/4vUv2B54RjlIeRhAPLnSBKom5M=";
+  "v=MCPv1; k=ed25519; p=sxG70hPQByh35biPi0tw32Wi05ms4aKcPrAXTDfPUXM=";
 
 Deno.serve((_req) => {
   return new Response(PROOF_RECORD, {

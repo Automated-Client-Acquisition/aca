@@ -114,6 +114,12 @@ serve(async (req) => {
       case 'quickenrich':
         result = await validateQuickenrich(apiKey);
         break;
+      case 'blitzapi':
+        result = await validateBlitzapi(apiKey);
+        break;
+      case 'getleads':
+        result = await validateGetleads(apiKey);
+        break;
       // Email infrastructure
       case 'zapmail':
         result = await validateZapMail(apiKey);
@@ -137,6 +143,10 @@ serve(async (req) => {
       case 'porkbun':
         result = await validatePorkbun(apiKey, secondaryKey);
         break;
+      // Web scraping (VC referrals): API username + password
+      case 'oxylabs':
+        result = await validateOxylabs(apiKey, secondaryKey);
+        break;
       default:
         throw new Error(`Unsupported provider: ${provider}`);
     }
@@ -155,7 +165,7 @@ serve(async (req) => {
 
       // Encrypt secondary key for registrar providers (password/secret) and
       // Alibaba (optional DashScope workspace id)
-      if (secondaryKey && (provider === 'porkbun' || provider === 'alibaba')) {
+      if (secondaryKey && (provider === 'porkbun' || provider === 'alibaba' || provider === 'oxylabs')) {
         result.encryptedSecondaryKey = await encryptApiKey(secondaryKey, encryptionKey);
       }
     }
@@ -711,6 +721,42 @@ async function validateQuickenrich(apiKey: string) {
   }
 }
 
+/** BlitzAPI's key-info is free (0 records) and returns the plan and per-second rate limit. */
+async function validateBlitzapi(apiKey: string) {
+  try {
+    const response = await fetch('https://api.blitz-api.ai/v2/account/key-info', {
+      headers: { 'x-api-key': apiKey, Accept: 'application/json' },
+    });
+    if (response.status === 401 || response.status === 403) return { valid: false, error: 'Invalid BlitzAPI key' };
+    if (!response.ok) return { valid: false, error: `BlitzAPI returned ${response.status}` };
+    const data = await response.json().catch(() => ({}));
+    if (data?.valid === false) return { valid: false, error: 'BlitzAPI says this key is not valid' };
+    return {
+      valid: true,
+      records_remaining: data?.records_remaining ?? null,
+      max_requests_per_second: data?.max_requests_per_seconds ?? null,
+      plans: Array.isArray(data?.active_plans) ? data.active_plans.map((p: any) => p?.name).filter(Boolean) : [],
+    };
+  } catch (error) {
+    return { valid: false, error: error instanceof Error ? error.message : 'Could not reach BlitzAPI' };
+  }
+}
+
+/** GetLeads' fair-use endpoint is free and authenticated; it also says whether the plan is unlimited. */
+async function validateGetleads(apiKey: string) {
+  try {
+    const response = await fetch('https://app.getleads.io/api/v1/usage/fair-use', {
+      headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
+    });
+    if (response.status === 401 || response.status === 403) return { valid: false, error: 'Invalid GetLeads API key' };
+    if (!response.ok) return { valid: false, error: `GetLeads returned ${response.status}` };
+    const data = await response.json().catch(() => ({}));
+    return { valid: true, plan: data?.plan ?? null, credits_remaining: data?.credits_remaining ?? null };
+  } catch (error) {
+    return { valid: false, error: error instanceof Error ? error.message : 'Could not reach GetLeads' };
+  }
+}
+
 // ============================================================================
 // Email Infrastructure Provider Validators
 // ============================================================================
@@ -900,6 +946,35 @@ async function validatePixabay(apiKey: string) {
 // ============================================================================
 // Domain Registrar Validators
 // ============================================================================
+
+// A key alone is an Oxylabs Web API key (Bearer). A key plus a password is an older
+// Web Scraper API username + password (Basic). See _shared/oxylabs-client.ts.
+async function validateOxylabs(keyOrUsername: string, password?: string) {
+  try {
+    // One tiny request: the cheapest way to prove the credentials work.
+    const response = password
+      ? await fetch('https://realtime.oxylabs.io/v1/queries', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Basic ${btoa(`${keyOrUsername}:${password}`)}` },
+        body: JSON.stringify({ source: 'universal', url: 'https://example.com' }),
+        signal: AbortSignal.timeout(60_000),
+      })
+      : await fetch('https://webapi.oxylabs.io/v1/search', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${keyOrUsername}` },
+        body: JSON.stringify({ query: 'oxylabs', max_results: 1 }),
+        signal: AbortSignal.timeout(60_000),
+      });
+    if (response.status === 401 || response.status === 403) {
+      return { valid: false, error: password ? 'Oxylabs rejected the username or password' : 'Oxylabs rejected the API key' };
+    }
+    if (response.status === 429) return { valid: false, error: 'Oxylabs says this account is rate limited or out of quota' };
+    if (!response.ok) return { valid: false, error: `Oxylabs returned ${response.status}` };
+    return { valid: true };
+  } catch (error) {
+    return { valid: false, error: error instanceof Error ? error.message : 'Could not reach Oxylabs' };
+  }
+}
 
 async function validatePorkbun(apiKey: string, secretKey?: string) {
   try {

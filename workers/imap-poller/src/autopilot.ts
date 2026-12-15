@@ -33,6 +33,14 @@ export interface AutopilotConfig {
   escalation_rules?: EscalationRule[];
   booking_timezone?: string;
   ghl_calendar_id?: string;
+  /** Let the drafter offer 2 concrete call slots from `availability` (no calendar access). */
+  propose_times?: boolean;
+  /** Plain-text window the drafter may offer slots from, e.g. "Mon-Thu, 9-11am US Eastern". */
+  availability?: string;
+  /** Real person who closes. Drafts are signed with this name, with a one-line handover from the thread's sender. */
+  closer_name?: string;
+  /** Facts the drafter may state (price, terms). Anything not here it must not invent. */
+  offer_facts?: string;
 }
 
 export interface AutopilotRule {
@@ -80,7 +88,11 @@ export interface ProcessAutopilotResult {
 }
 
 const DEFAULT_DRAFTER_MODEL = DEFAULT_FAST_TEXT_MODEL;
-const DRAFTER_TIMEOUT_MS = 15_000;
+// Reasoning models (the org default qwen3.7-flash, grok) spend their thinking
+// against max_tokens first, so a small cap returns empty content. Floor the
+// budget and give the call room to think.
+const DRAFTER_TIMEOUT_MS = 60_000;
+const DRAFTER_MIN_MAX_TOKENS = 4000;
 
 // ============================================================================
 // Config Normalization
@@ -123,6 +135,10 @@ export function normalizeAgentConfig(raw: unknown): AutopilotConfig {
       : undefined,
     booking_timezone: typeof r.booking_timezone === 'string' ? r.booking_timezone : undefined,
     ghl_calendar_id: typeof r.ghl_calendar_id === 'string' ? r.ghl_calendar_id : undefined,
+    propose_times: r.propose_times === true,
+    availability: typeof r.availability === 'string' && r.availability ? r.availability : undefined,
+    closer_name: typeof r.closer_name === 'string' && r.closer_name ? r.closer_name : undefined,
+    offer_facts: typeof r.offer_facts === 'string' && r.offer_facts ? r.offer_facts : undefined,
   };
 
   if (
@@ -187,6 +203,22 @@ export async function processAutopilot(
     }
     if (!config && sequence?.autopilot_config) {
       config = normalizeAgentConfig(sequence.autopilot_config);
+      // Sequences default to autopilot_config = {} which normalizes to a config
+      // with no rules: that is "no agent", not an agent that does nothing.
+      if (!config.rules.length) config = null;
+    }
+    // No agent on this sequence: use the org's default agent, so a reply to any
+    // sequence still gets handled. Without this, sequences created without an
+    // agent left every positive reply sitting unanswered.
+    if (!config) {
+      const { data: defaultProfile } = await supabase
+        .from('ai_agent_profiles')
+        .select('id')
+        .eq('organization_id', input.organizationId)
+        .eq('is_default', true)
+        .limit(1)
+        .maybeSingle();
+      if (defaultProfile?.id) config = await loadProfileConfig(defaultProfile.id);
     }
     if (!config) return noAction;
   } else if (input.campaignId) {
@@ -503,8 +535,30 @@ async function handleAutoReply(
 
   const draft = rule.message_template || await generateAgentDraft(supabase, input, config, state, apiKey, input.model);
   if (!draft) return { action: 'auto_reply', queued: false, sent: false };
+  if (await escalateIfFlagged(supabase, input, config, state, draft)) {
+    return { action: 'escalate', queued: true, sent: false };
+  }
   await queueForApproval(supabase, input, config, draft, 'auto_reply', !config.require_approval);
   return { action: 'auto_reply', queued: true, sent: false };
+}
+
+/**
+ * The drafter answers "ESCALATE: <reason>" when the inbound isn't a prospect
+ * buying (a "close file", an RFQ, someone pitching us, a question it has no
+ * facts for). Route those to a human instead of drafting a reply.
+ */
+async function escalateIfFlagged(
+  supabase: SupabaseClient, input: ProcessAutopilotInput,
+  config: AutopilotConfig, state: AutopilotConversationState | null, draft: string,
+): Promise<boolean> {
+  const m = draft.match(/^\s*ESCALATE\s*:?\s*(.*)$/is);
+  if (!m) return false;
+  const reason = `agent:${(m[1] || 'needs a human').trim().slice(0, 200)}`;
+  try {
+    await updateConversationState(supabase, input.conversationId, state, 'escalated', reason);
+  } catch { /* non-fatal */ }
+  await queueForApproval(supabase, input, config, '', 'escalate', false, reason);
+  return true;
 }
 
 async function handleSendCalendly(
@@ -545,6 +599,9 @@ async function handleDraftForApproval(
 ): Promise<ProcessAutopilotResult> {
   const draft = await generateAgentDraft(supabase, input, config, state, apiKey, input.model);
   if (!draft) return { action: 'draft_for_approval', queued: false, sent: false };
+  if (await escalateIfFlagged(supabase, input, config, state, draft)) {
+    return { action: 'escalate', queued: true, sent: false };
+  }
   await queueForApproval(supabase, input, config, draft, 'draft_for_approval');
   return { action: 'draft_for_approval', queued: true, sent: false };
 }
@@ -566,19 +623,50 @@ async function generateAgentDraft(
     .order('created_at', { ascending: false })
     .limit(10);
 
-  const thread = (messages || [])
+  // Only the contact is "them": the AI agent's own replies (ai) and campaign sends
+  // (automation) are our side too, same as _shared/ai-reply-drafter.ts formatThread.
+  // Bodies are stored as raw HTML with the quoted thread underneath, so strip both;
+  // a 300-char cut of the raw body used to drop the prospect's actual question.
+  const turns: DraftTurn[] = (messages || [])
     .reverse()
-    // Only the contact is "them": the AI agent's own replies (ai) and campaign sends
-    // (automation) are our side too, same as _shared/ai-reply-drafter.ts formatThread
-    .map((m: any) => `${m.sender_type === 'contact' ? 'them' : 'you'}: ${(m.content || '').slice(0, 300)}`)
-    .join('\n');
+    .map((m: any) => ({
+      who: m.sender_type === 'contact' ? 'them' as const : 'us' as const,
+      text: cleanMessageBody(m.content || '').slice(0, 1500),
+    }))
+    .filter((t) => t.text);
+
+  const offTopic = await checkReplyMatchesOffer(apiKey, model, turns, config.offer_facts);
+  if (offTopic) return offTopic;
 
   // Fetch full contact data
   const { data: contact } = await supabase
     .from('crm_contacts')
-    .select('first_name, last_name, company, job_title, lead_score, tags, enrichment_data')
+    .select('first_name, last_name, company, job_title, lead_score, tags, enrichment_data, company_website, company_id')
     .eq('id', input.contactId)
     .single();
+
+  // The person whose name the thread went out under (cold-email persona).
+  let threadSenderName = '';
+  if (input.mailboxId) {
+    const { data: mb } = await supabase
+      .from('email_mailboxes')
+      .select('first_name, display_name')
+      .eq('id', input.mailboxId)
+      .maybeSingle();
+    threadSenderName = (mb?.first_name || mb?.display_name || '').trim().split(/\s+/)[0] || '';
+  }
+
+  // Their website, so the draft can name who we'd target instead of asking them.
+  let websiteUrl: string = (contact as any)?.company_website || '';
+  if (!websiteUrl && (contact as any)?.company_id) {
+    const { data: co } = await supabase
+      .from('crm_companies')
+      .select('website_url, domain')
+      .eq('id', (contact as any).company_id)
+      .maybeSingle();
+    websiteUrl = co?.website_url || co?.domain || '';
+  }
+  const websiteText = websiteUrl ? await fetchWebsiteText(websiteUrl) : '';
 
   const contactName = contact?.first_name || 'there';
   const contactLastName = contact?.last_name || '';
@@ -644,33 +732,210 @@ async function generateAgentDraft(
     if (state.goal_progress) phaseContext += `\nGoal Progress: ${state.goal_progress}`;
   }
 
-  // Build the enhanced system prompt
-  let systemPrompt = `You are an AI sales assistant drafting a reply in a ${input.channel} conversation.`;
+  const systemPrompt = buildAgentDraftPrompt({
+    channel: input.channel, config, contactContext, phaseContext, toneContext, kbContext,
+    websiteUrl, websiteText, threadSenderName, turns, today: new Date(),
+  });
 
-  if (config.conversation_goal) {
-    systemPrompt += `\n\nConversation Goal: ${config.conversation_goal}`;
+  return callLLM(apiKey, systemPrompt, 'Draft the reply.', model, 600);
+}
+
+export interface DraftTurn { who: 'us' | 'them'; text: string }
+
+/** Their last message and the message of ours it answers. */
+export function lastExchange(turns: DraftTurn[]): { ours: string; theirs: string } {
+  const i = turns.map((t) => t.who).lastIndexOf('them');
+  if (i < 0) return { ours: '', theirs: '' };
+  const ours = [...turns.slice(0, i)].reverse().find((t) => t.who === 'us')?.text || '';
+  return { ours, theirs: turns[i].text };
+}
+
+export function buildReplyCheckPrompt(ours: string, theirs: string, offerFacts: string): string {
+  return `A prospect replied to our cold email. Decide what their reply says yes to or asks for, reading it together with our message it answers. A short "sure", "yes", "ok", "go ahead" or "send it" accepts whatever our message offered.
+
+OUR MESSAGE:
+"""${ours || '(none)'}"""
+
+THEIR REPLY:
+"""${theirs}"""
+
+THE OFFER OUR REPLY AGENT CAN DELIVER:
+"""${offerFacts}"""
+
+Answer with JSON only: {"they_want": "<what they said yes to or asked for, in a few words>", "case": "A" | "B" | "C"}
+A = they accepted or asked for something our message offered that is not the offer above (for example a rebuilt website, an audit, a video, a sample, a document, a link).
+B = not interest in the offer above: stop or close the file, a request for a quote or proposal from us, pitching or fundraising, a forwarded document with no question, or a question the offer above doesn't answer.
+C = they are interested in, or asking about, the offer above.`;
+}
+
+/**
+ * Before drafting, settle what the prospect said yes to. The org default agent
+ * answers every sequence without its own agent, so it sees replies to offers it
+ * can't deliver ("Want me to send the rebuilt site?" "sure."). Folded into the
+ * long drafting prompt, a flash model with reasoning off ignored that 5/5 and
+ * pitched the agent's own offer with two call slots; this short check doesn't.
+ * Returns an "ESCALATE: ..." line for cases A and B, or null to draft.
+ */
+async function checkReplyMatchesOffer(
+  apiKey: string, model: string | undefined, turns: DraftTurn[], offerFacts: string | undefined,
+): Promise<string | null> {
+  const { ours, theirs } = lastExchange(turns);
+  if (!theirs || !offerFacts) return null;
+  const raw = await callLLM(apiKey, buildReplyCheckPrompt(ours, theirs, offerFacts), 'JSON only.', model, 200, 0);
+  if (!raw) return null; // the drafter's own case rules still apply
+  const m = raw.match(/\{[\s\S]*\}/);
+  try {
+    const v = JSON.parse(m ? m[0] : raw) as { they_want?: string; case?: string };
+    const want = (v.they_want || '').trim().replace(/[.\s]+$/, '');
+    if (v.case === 'A') return `ESCALATE: They said yes to ${want || 'something we offered'}, which the reply agent can't send. Send it to them.`;
+    if (v.case === 'B') return `ESCALATE: ${want || 'Reply is not about the offer'}`;
+  } catch {
+    console.warn(`[Autopilot] Reply check returned non-JSON: ${raw.slice(0, 120)}`);
+  }
+  return null;
+}
+
+export interface AgentDraftPromptInput {
+  channel: string;
+  config: AutopilotConfig;
+  contactContext: string;
+  phaseContext: string;
+  toneContext: string;
+  kbContext: string;
+  websiteUrl: string;
+  websiteText: string;
+  threadSenderName: string;
+  /** Oldest first, bodies already cleaned. */
+  turns: DraftTurn[];
+  today: Date;
+}
+
+/**
+ * The drafter's system prompt. Pure, so it can be tested against a real thread.
+ *
+ * The prospect's reply only means something next to the message it answers:
+ * "sure" to "Want me to send the rebuilt site?" asks for the site. The prompt
+ * makes the model settle what they said yes to before anything else, and to
+ * escalate when that isn't the agent's offer. The org default agent answers
+ * every sequence without its own agent, so it sees threads for offers it can't
+ * deliver; before this, its pitch-and-two-slots rules won on every such reply.
+ */
+export function buildAgentDraftPrompt(p: AgentDraftPromptInput): string {
+  const { config, contactContext, phaseContext, toneContext, kbContext, websiteUrl, websiteText, threadSenderName, turns, today } = p;
+
+  const { ours: lastOurs, theirs: lastTheirs } = lastExchange(turns);
+  const thread = turns.map((t) => `${t.who}: ${t.text}`).join('\n\n');
+
+  let prompt = `You draft the next reply, on our side, in a cold outreach ${p.channel} thread.
+
+THE CONVERSATION (oldest first; "us" is our side, "them" is the prospect):
+${thread}`;
+
+  if (lastTheirs) {
+    prompt += `\n\nTheir reply:\n"""${lastTheirs}"""`;
+    if (lastOurs) prompt += `\n\nIt answers our message:\n"""${lastOurs}"""`;
   }
 
-  if (config.system_instructions) {
-    systemPrompt += `\n\nInstructions: ${config.system_instructions}`;
+  prompt += `\n\nWHAT WE CAN OFFER (the only thing you can deliver or talk about):\n${config.offer_facts || '(not given)'}`;
+
+  prompt += `\n\nSTEP 1. Work out what their reply says yes to or asks for. Read it together with the message it answers: a short "sure", "yes", "ok", "go ahead" or "send it" accepts whatever that message offered.
+
+STEP 2. Decide which case this is:
+A. They accepted or asked for something our messages offered that is not the offer above (for example a rebuilt website or page, an audit or breakdown, a video, a sample, a document, a link). You don't have it and must not pitch something else instead. Reply with exactly "ESCALATE: They said yes to <what they accepted>. Send it to them." and nothing else.
+B. Their reply is not interest in the offer above: they ask to stop or close the file, ask us for a quote or proposal, pitch us or fundraise, forward a document with no question, or ask something the facts above don't answer. Reply with exactly "ESCALATE: <one-line reason>" and nothing else.
+C. They are interested in, or asking about, the offer above. Draft the reply following everything below.`;
+
+  // Everything below applies to case C only.
+  if (config.conversation_goal) prompt += `\n\nGOAL (case C): ${config.conversation_goal}`;
+  if (config.system_instructions) prompt += `\n\nAGENT INSTRUCTIONS (case C):\n${config.system_instructions}`;
+  prompt += `\n\n${contactContext}`;
+  prompt += phaseContext;
+  prompt += toneContext;
+  prompt += kbContext;
+  if (websiteText) {
+    prompt += `\n\nTheir website (${websiteUrl}), for working out who their buyers are:\n${websiteText}`;
+  }
+  if (config.closer_name) {
+    prompt += `\n\nSign the reply as ${config.closer_name}.`;
+    if (threadSenderName && threadSenderName.toLowerCase() !== config.closer_name.toLowerCase()) {
+      prompt += ` The thread so far went out under the name ${threadSenderName}; in your first reply in this thread, add one short line: "I'm ${config.closer_name}, I run the team ${threadSenderName} works with." Do not repeat it if the thread already has a reply from ${config.closer_name}.`;
+    }
   }
 
-  systemPrompt += `\n\n${contactContext}`;
-  systemPrompt += phaseContext;
-  systemPrompt += toneContext;
-  systemPrompt += kbContext;
+  const todayLabel = today.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' });
+  const nextDaysLabel = Array.from({ length: 7 }, (_, i) => new Date(today.getTime() + (i + 1) * 86_400_000))
+    .map((d) => d.toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric', timeZone: 'UTC' }))
+    .join(', ');
 
-  systemPrompt += `\n\nConversation:\n${thread}`;
+  const schedulingRule = config.propose_times && config.availability
+    ? `5. To move to a call, offer exactly 2 concrete slots. Allowed window: ${config.availability}. Today is ${todayLabel}. The next days are: ${nextDaysLabel}. Pick the 2 earliest days from that list that fall inside the window (never a day outside it), give the time with its timezone, and say you'll send the invite to their address. Never claim a time is confirmed or booked; you are offering, they choose.`
+    : `5. NEVER agree to specific meeting times, propose time slots, confirm availability, or promise to send calendar invites. You do NOT have calendar access. If the contact wants to schedule, say you'd love to find a time and that you'll have someone follow up with booking details shortly.`;
 
-  systemPrompt += `\n\nRULES:
-1. Reply to the LAST message only
-2. Keep it concise (1-3 sentences)
-3. Be professional and helpful
-4. Do not fabricate facts or make commitments
-5. NEVER agree to specific meeting times, propose time slots, confirm availability, or promise to send calendar invites. You do NOT have calendar access. If the contact wants to schedule, say you'd love to find a time and that you'll have someone follow up with booking details shortly.
-6. Return ONLY the reply text — no JSON, no explanation`;
+  prompt += `\n\nRULES FOR A CASE C DRAFT:
+1. Start with "Hi <their first name>,". Reply to their last message, carry on from what we already said, and answer every question in it
+2. Keep it short: 3 to 6 plain sentences, no bullet points, no subject line
+3. Be direct and human, no hype, no em dashes
+4. Do not fabricate facts or make commitments beyond the facts given above
+${schedulingRule}
+6. If their website is given, say in one sentence who you'd target for them, phrased as a yes/no check ("From your site, we'd go after X. Right?"). Never send them a questionnaire.
+7. Return ONLY the reply text, no JSON, no explanation`;
 
-  return callLLM(apiKey, systemPrompt, 'Draft the reply.', model, 500);
+  return prompt;
+}
+
+/** Strip HTML and the quoted thread from a stored email body. */
+function stripHtml(raw: string): string {
+  return raw
+    .replace(/<(style|script)[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<br\s*\/?>|<\/p>|<\/div>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"').replace(/&#39;|&#x27;/g, "'").replace(/&#?[a-z0-9]+;/gi, ' ');
+}
+
+export function cleanMessageBody(raw: string): string {
+  let t = stripHtml(raw);
+  const cutMarkers = [
+    /\n\s*On .{3,120}wrote:/i,
+    /\bOn (Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*,? .{3,100}wrote:/i,
+    /\bOn \d{1,2} [A-Z][a-z]+ \d{4}.{0,60}wrote:/,
+    /-{3,}\s*Original Message\s*-{3,}/i,
+    /\n\s*From:\s.+\n\s*(Sent|Date):/i,
+    /\bFrom: .{3,80} Sent: /i,
+    /\n\s*>/,
+    /\bOn [^\n]{0,40}\d[^\n]{0,100}?\bwrote:/,
+    /\bSent (from|via) my (iPhone|iPad|Android|phone)/i,
+    /\bGet Outlook for (iOS|Android)/i,
+  ];
+  for (const re of cutMarkers) {
+    const m = t.match(re);
+    if (m && m.index !== undefined && m.index > 0) t = t.slice(0, m.index);
+  }
+  return t.replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim();
+}
+
+/** Visible text of a homepage, capped, or '' on any failure. */
+async function fetchWebsiteText(url: string): Promise<string> {
+  const href = /^https?:\/\//i.test(url) ? url : `https://${url.replace(/^\/+/, '')}`;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 6_000);
+  try {
+    const res = await fetch(href, {
+      signal: controller.signal,
+      redirect: 'follow',
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; ReplyAgent/1.0)' },
+    });
+    if (!res.ok || !(res.headers.get('content-type') || '').includes('html')) return '';
+    const html = (await res.text()).slice(0, 300_000);
+    const title = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || '';
+    const desc = html.match(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']*)/i)?.[1] || '';
+    const body = stripHtml(html.replace(/<(nav|footer|noscript|svg)[\s\S]*?<\/\1>/gi, ' '));
+    return `${title.trim()}\n${desc.trim()}\n${body}`.replace(/\s+/g, ' ').slice(0, 2500);
+  } catch {
+    return '';
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 async function generateCalendlyDraft(
@@ -715,25 +980,36 @@ RULES:
 
 async function callLLM(
   apiKey: string, systemPrompt: string, userPrompt: string,
-  model?: string, maxTokens?: number,
+  model?: string, maxTokens?: number, temperature = 0.7,
 ): Promise<string | null> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), DRAFTER_TIMEOUT_MS);
   try {
-    const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+    const post = (withReasoningOff: boolean) => fetch('https://openrouter.ai/api/v1/chat/completions', {
       method: 'POST',
       headers: { 'Authorization': `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         model: model || DEFAULT_DRAFTER_MODEL,
         messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: userPrompt }],
-        temperature: 0.7,
-        max_tokens: maxTokens || 300,
+        temperature,
+        max_tokens: Math.max(maxTokens || 300, DRAFTER_MIN_MAX_TOKENS),
+        // A short email reply needs no thinking pass. With reasoning on, the org
+        // default (qwen3.7-flash) spent the whole budget thinking and returned
+        // nothing (finish_reason=length), even at effort "low".
+        ...(withReasoningOff && { reasoning: { enabled: false } }),
       }),
       signal: controller.signal,
     });
-    if (!response.ok) return null;
+    let response = await post(true);
+    // Models that can't turn reasoning off reject the param: retry without it.
+    if (response.status === 400) response = await post(false);
+    if (!response.ok) {
+      console.error(`[Autopilot] Drafter HTTP ${response.status}: ${(await response.text()).slice(0, 200)}`);
+      return null;
+    }
     const data = await response.json();
     const raw = data.choices?.[0]?.message?.content?.trim();
+    if (!raw) console.error(`[Autopilot] Drafter returned empty content (finish_reason=${data.choices?.[0]?.finish_reason})`);
     return raw ? sanitizeAIOutput(raw) : null;
   } catch {
     return null;

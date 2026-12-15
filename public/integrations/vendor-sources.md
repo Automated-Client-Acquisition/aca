@@ -12,6 +12,7 @@ QuickEnrich, ZapMail, Unipile, and LeadConnector are horizontal wordmarks.
 | --- | --- | --- |
 | `vendor-hunter.svg` | https://hunter.io (inline `svg.main-header__logo`) | Official header wordmark. SVG geometry and colors unchanged; stripped nonvisual RDF metadata with undeclared XML prefixes and normalized HTML `viewbox` spelling to SVG `viewBox`. |
 | `vendor-quickenrich.png` | https://cdn.prod.website-files.com/68a8d5178b411a5c65b33def/68a8d86882c71a2fa083eca7_quickenrich.png | https://quickenrich.io header, blue wordmark. |
+| `vendor-quickenrich-mark.png` | Cropped from `vendor-quickenrich.png` | Icon mark only, padded square on white (128px), for logo tiles. |
 | `vendor-moltsets.svg` | https://moltsets.com (inline `.mh-logo svg`) | Actual orange/green terminal mark accompanying typed company name in official header. |
 | `vendor-zapmail.svg` | https://zapmail.ai/assets/fulllogo.svg | https://zapmail.ai header wordmark. |
 | `vendor-mailtester-ninja.png` | https://mailtester.ninja/wp-content/uploads/2025/02/mailtester_logo.png | https://mailtester.ninja header mark, black ninja on red circle. |

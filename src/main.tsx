@@ -8,15 +8,16 @@ import App from "./App.tsx";
 import "./index.css";
 import { captureAttribution } from "./lib/attribution";
 import { initTracking } from "./lib/tracking";
+import { installStaleChunkReload } from "./lib/stale-chunk-reload";
+
+// A tab left open across a deploy asks for chunks that no longer exist. Reload
+// it onto the new build instead of leaving a blank page.
+installStaleChunkReload();
 
 // Stamp first-touch attribution before React renders. Click ids live on the
 // landing URL only; by the time someone finishes the wizard the query string
 // is long gone, and every paid signup would look organic.
 captureAttribution();
-
-// Load whichever ad pixels are configured. No-ops when none are, so local dev
-// and preview builds stay silent instead of writing into a real ad account.
-initTracking();
 
 const container = document.getElementById("root")!;
 const app = (
@@ -37,3 +38,7 @@ if (container.getAttribute("data-prerendered") === currentPath) {
 } else {
   createRoot(container).render(app);
 }
+
+// Let the initial content paint before third-party pixels compete for bandwidth.
+// Funnel events emitted during that first render are queued by the tracking module.
+requestAnimationFrame(() => requestAnimationFrame(() => initTracking()));

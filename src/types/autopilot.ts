@@ -110,6 +110,8 @@ export interface Autopilot {
   /** Why it paused itself (bad key, repeated failures). Cleared on resume. */
   paused_reason?: string | null;
   folder_id?: string | null;
+  /** 'slots': lays out open slots for Claude to fill instead of generating posts. */
+  engine?: "pipeline" | "slots";
 
   // Content mix configuration
   content_mix: ContentMixItem[];

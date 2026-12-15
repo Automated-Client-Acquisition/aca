@@ -370,7 +370,7 @@ export function UnifiedAIInsightsEditor({
 
   // Hook selection
   const handleHookToggle = (index: number, checked: boolean) => {
-    let newIndices = checked
+    const newIndices = checked
       ? [...(currentValue.selectedHookIndices || []), index].sort((a, b) => a - b)
       : (currentValue.selectedHookIndices || []).filter((i) => i !== index);
 
@@ -382,7 +382,7 @@ export function UnifiedAIInsightsEditor({
 
   // Talking point selection
   const handleTalkingPointToggle = (index: number, checked: boolean) => {
-    let newIndices = checked
+    const newIndices = checked
       ? [...(currentValue.selectedTalkingPointIndices || []), index].sort((a, b) => a - b)
       : (currentValue.selectedTalkingPointIndices || []).filter((i) => i !== index);
 
@@ -394,7 +394,7 @@ export function UnifiedAIInsightsEditor({
 
   // CTA selection (now supports multiple)
   const handleCtaToggle = (index: number, checked: boolean) => {
-    let newIndices = checked
+    const newIndices = checked
       ? [...(currentValue.selectedCtaIndices || []), index].sort((a, b) => a - b)
       : (currentValue.selectedCtaIndices || []).filter((i) => i !== index);
 

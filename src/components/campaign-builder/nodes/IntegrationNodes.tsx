@@ -84,6 +84,35 @@ function SendToInstantlyNodeComponent({ data, selected }: SendToInstantlyNodePro
 
 export const SendToInstantlyNode = memo(SendToInstantlyNodeComponent);
 
+// Send to PlusVibe Node
+type SendToPlusVibeNodeProps = NodeProps<Node<SendToEmailToolNodeData & Record<string, unknown>>>;
+
+function SendToPlusVibeNodeComponent({ data, selected }: SendToPlusVibeNodeProps) {
+  const validation = data.__validation as NodeValidation | undefined;
+  const nodeData = data as unknown as SendToEmailToolNodeData;
+  const isPromptMode = nodeData.messageMode === "prompt";
+  const preview = campaignNodeCopyPreview(nodeData);
+
+  return (
+    <BaseNode
+      icon={isPromptMode ? <Sparkles className="h-3.5 w-3.5" /> : <Send className="h-3.5 w-3.5" />}
+      label="Send to PlusVibe"
+      customLabel={nodeData.customLabel}
+      sublabel={getEmailToolSublabel(nodeData, true)}
+      category="action"
+      selected={selected}
+      handles={{ source: ["default"], target: true }}
+      channel="email"
+      variant="plusvibe"
+      validation={validation}
+    >
+      {(preview.content || preview.subject) && <NodeCopyPreview content={preview.content} subject={preview.subject} isPrompt={preview.isPrompt} />}
+    </BaseNode>
+  );
+}
+
+export const SendToPlusVibeNode = memo(SendToPlusVibeNodeComponent);
+
 // Send to LeadConnector Node
 type SendToLeadConnectorNodeProps = NodeProps<Node<SendToEmailToolNodeData & Record<string, unknown>>>;
 
@@ -297,13 +326,21 @@ type ConditionIcpScoreNodeProps = NodeProps<Node<ConditionIcpScoreNodeData & Rec
 function ConditionIcpScoreNodeComponent({ data, selected }: ConditionIcpScoreNodeProps) {
   const validation = data.__validation as NodeValidation | undefined;
   const nodeData = data as unknown as ConditionIcpScoreNodeData;
-  const scoreLabel = nodeData.scoreType === "dm" ? "DM" : "ICP";
+  const fit = nodeData.fitText?.replace(/\s+/g, " ").trim();
+  // Legacy steps (no description) keep their product-score label.
+  const legacy = !fit && !!nodeData.productId;
+  const label = legacy && nodeData.scoreType === "dm" ? "If DM Score" : "If ICP Fit";
+  const sublabel = fit
+    ? fit.length > 42 ? `${fit.slice(0, 42)}…` : fit
+    : legacy
+      ? `Score ≥ ${nodeData.minScore ?? 50}`
+      : "Describe who should pass";
   return (
     <BaseNode
       icon={<Target className="h-3.5 w-3.5" />}
-      label={`If ${scoreLabel} Score`}
+      label={label}
       customLabel={nodeData.customLabel}
-      sublabel={`≥ ${nodeData.minScore ?? 50}`}
+      sublabel={sublabel}
       category="condition"
       selected={selected}
       handles={{ source: ["pass", "fail"], target: true }}

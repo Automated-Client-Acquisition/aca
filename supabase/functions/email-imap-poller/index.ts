@@ -28,7 +28,7 @@ import {
   processReplyForConversationEnrollments,
   processReplyForEnrollment,
 } from '../_shared/reply-processing.ts';
-import { classifyReply } from '../_shared/reply-classifier.ts';
+import { classifyReply, buildConversationThreadContext, setConversationIntentIfLatest } from '../_shared/reply-classifier.ts';
 import { evaluateFollowupRules } from '../_shared/followup-rule-engine.ts';
 import { computeMomentum } from '../_shared/momentum-calculator.ts';
 import { processAutopilot } from '../_shared/conversation-autopilot.ts';
@@ -621,17 +621,22 @@ async function processInboundEmail(
           .maybeSingle();
         const orgModel = orgSettings?.default_llm_model || undefined;
 
+        // The LLM needs to see what this reply answers: a bare "Yes" to "reply
+        // yes and it's yours", or a bare "No" to "do you have a calendar
+        // link?" mid-thread. Use the real back-and-forth when there is one,
+        // and fall back to the original outbound email on a first reply.
+        const conversationContext = await buildConversationThreadContext(
+          supabase, crmResult.conversationId, crmResult.messageId,
+        );
         const classification = await classifyReply({
           from_email: email.from_email,
           subject: email.subject || '',
           body_text: email.text_body || '',
           original_outbound_subject: matchedSendLog.subject,
-          // Without the outbound body, a bare "Yes" reply to "reply yes and
-          // it's yours" reads as an unclassifiable acknowledgment — the LLM
-          // needs to see what it's actually replying to.
-          thread_context: matchedSendLog.body
-            ? `Original outbound email:\n${String(matchedSendLog.body).slice(0, 1500)}`
-            : undefined,
+          thread_context: conversationContext
+            || (matchedSendLog.body
+              ? `Original outbound email:\n${String(matchedSendLog.body).slice(0, 1500)}`
+              : undefined),
         }, openRouterKey, orgModel);
 
         debugLog.push(`  Classification: ${classification.intent} (${classification.confidence.toFixed(2)})`);
@@ -660,10 +665,13 @@ async function processInboundEmail(
             .eq('id', crmResult.messageId);
         }
 
-        // Update conversation lead_intent
-        await supabase.from('crm_conversations')
-          .update({ lead_intent: classification.intent })
-          .eq('id', crmResult.conversationId);
+        // Update conversation lead_intent, unless a newer reply already exists
+        // (replies are classified concurrently; an older one finishing last
+        // must not overwrite the latest reply's intent).
+        const intentApplied = await setConversationIntentIfLatest(
+          supabase, crmResult.conversationId, crmResult.messageId, classification.intent,
+        );
+        if (!intentApplied) debugLog.push('  Newer reply exists; conversation intent left unchanged');
 
         // Unsubscribe / Do-Not-Contact — mirror email-unsubscribe edge function logic
         if ((classification.intent === 'unsubscribe' || classification.intent === 'do_not_contact') && matchedSendLog.lead_id) {

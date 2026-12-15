@@ -25,6 +25,16 @@
       "destination": "__SUPABASE_URL__/functions/v1/api-contacts"
     },
     {
+      "source": "/v1/imports/:id",
+      "has": [
+        {
+          "type": "host",
+          "value": "__API_HOST__"
+        }
+      ],
+      "destination": "__SUPABASE_URL__/functions/v1/api-contacts?import_id=:id"
+    },
+    {
       "source": "/v1/contacts/:id",
       "has": [
         {
@@ -43,6 +53,46 @@
         }
       ],
       "destination": "__SUPABASE_URL__/functions/v1/api-signals"
+    },
+    {
+      "source": "/v1/tables",
+      "has": [
+        {
+          "type": "host",
+          "value": "__API_HOST__"
+        }
+      ],
+      "destination": "__SUPABASE_URL__/functions/v1/api-tables"
+    },
+    {
+      "source": "/v1/tables/:tableId/rows",
+      "has": [
+        {
+          "type": "host",
+          "value": "__API_HOST__"
+        }
+      ],
+      "destination": "__SUPABASE_URL__/functions/v1/api-tables?table_id=:tableId&resource=rows"
+    },
+    {
+      "source": "/v1/tables/:tableId/columns",
+      "has": [
+        {
+          "type": "host",
+          "value": "__API_HOST__"
+        }
+      ],
+      "destination": "__SUPABASE_URL__/functions/v1/api-tables?table_id=:tableId"
+    },
+    {
+      "source": "/v1/tables/:tableId/columns/:columnId",
+      "has": [
+        {
+          "type": "host",
+          "value": "__API_HOST__"
+        }
+      ],
+      "destination": "__SUPABASE_URL__/functions/v1/api-tables?table_id=:tableId&column_id=:columnId"
     },
     {
       "source": "/v1/lists/members",
@@ -185,6 +235,298 @@
       "destination": "__SUPABASE_URL__/functions/v1/api-conversations?id=:id"
     },
     {
+      "source": "/v1/plusvibe/campaigns",
+      "has": [
+        {
+          "type": "host",
+          "value": "__API_HOST__"
+        }
+      ],
+      "destination": "__SUPABASE_URL__/functions/v1/plusvibe-campaigns"
+    },
+    {
+      "source": "/api/v1/plusvibe/campaigns",
+      "destination": "__SUPABASE_URL__/functions/v1/plusvibe-campaigns"
+    },
+    {
+      "source": "/v1/plusvibe/mailboxes",
+      "has": [
+        {
+          "type": "host",
+          "value": "__API_HOST__"
+        }
+      ],
+      "destination": "__SUPABASE_URL__/functions/v1/plusvibe-mailboxes"
+    },
+    {
+      "source": "/api/v1/plusvibe/mailboxes",
+      "destination": "__SUPABASE_URL__/functions/v1/plusvibe-mailboxes"
+    },
+    {
+      "source": "/v1/plusvibe/leads",
+      "has": [
+        {
+          "type": "host",
+          "value": "__API_HOST__"
+        }
+      ],
+      "destination": "__SUPABASE_URL__/functions/v1/push-to-plusvibe"
+    },
+    {
+      "source": "/api/v1/plusvibe/leads",
+      "destination": "__SUPABASE_URL__/functions/v1/push-to-plusvibe"
+    },
+    {
+      "source": "/v1/creative/:resource/:id/:action",
+      "has": [
+        {
+          "type": "host",
+          "value": "__API_HOST__"
+        }
+      ],
+      "destination": "__SUPABASE_URL__/functions/v1/api-creative?resource=:resource&id=:id&action=:action"
+    },
+    {
+      "source": "/v1/creative/:resource/:id",
+      "has": [
+        {
+          "type": "host",
+          "value": "__API_HOST__"
+        }
+      ],
+      "destination": "__SUPABASE_URL__/functions/v1/api-creative?resource=:resource&id=:id"
+    },
+    {
+      "source": "/v1/creative/:resource",
+      "has": [
+        {
+          "type": "host",
+          "value": "__API_HOST__"
+        }
+      ],
+      "destination": "__SUPABASE_URL__/functions/v1/api-creative?resource=:resource"
+    },
+    {
+      "source": "/v1/context/log",
+      "has": [
+        {
+          "type": "host",
+          "value": "__API_HOST__"
+        }
+      ],
+      "destination": "__SUPABASE_URL__/functions/v1/api-context?resource=log"
+    },
+    {
+      "source": "/v1/context",
+      "has": [
+        {
+          "type": "host",
+          "value": "__API_HOST__"
+        }
+      ],
+      "destination": "__SUPABASE_URL__/functions/v1/api-context"
+    },
+    {
+      "source": "/v1/agent/tasks/next",
+      "has": [
+        {
+          "type": "host",
+          "value": "__API_HOST__"
+        }
+      ],
+      "destination": "__SUPABASE_URL__/functions/v1/api-agent-tasks?resource=tasks&action=next"
+    },
+    {
+      "source": "/v1/agent/tasks/:id/complete",
+      "has": [
+        {
+          "type": "host",
+          "value": "__API_HOST__"
+        }
+      ],
+      "destination": "__SUPABASE_URL__/functions/v1/api-agent-tasks?resource=tasks&id=:id&action=complete"
+    },
+    {
+      "source": "/v1/agent/tasks/:id/skip",
+      "has": [
+        {
+          "type": "host",
+          "value": "__API_HOST__"
+        }
+      ],
+      "destination": "__SUPABASE_URL__/functions/v1/api-agent-tasks?resource=tasks&id=:id&action=skip"
+    },
+    {
+      "source": "/v1/agent/tasks/:id/release",
+      "has": [
+        {
+          "type": "host",
+          "value": "__API_HOST__"
+        }
+      ],
+      "destination": "__SUPABASE_URL__/functions/v1/api-agent-tasks?resource=tasks&id=:id&action=release"
+    },
+    {
+      "source": "/v1/agent/tasks/:id",
+      "has": [
+        {
+          "type": "host",
+          "value": "__API_HOST__"
+        }
+      ],
+      "destination": "__SUPABASE_URL__/functions/v1/api-agent-tasks?resource=tasks&id=:id"
+    },
+    {
+      "source": "/v1/agent/tasks",
+      "has": [
+        {
+          "type": "host",
+          "value": "__API_HOST__"
+        }
+      ],
+      "destination": "__SUPABASE_URL__/functions/v1/api-agent-tasks?resource=tasks"
+    },
+    {
+      "source": "/v1/agent/media",
+      "has": [
+        {
+          "type": "host",
+          "value": "__API_HOST__"
+        }
+      ],
+      "destination": "__SUPABASE_URL__/functions/v1/api-agent-tasks?resource=media"
+    },
+    {
+      "source": "/v1/scheduler/slots/:id/fill",
+      "has": [
+        {
+          "type": "host",
+          "value": "__API_HOST__"
+        }
+      ],
+      "destination": "__SUPABASE_URL__/functions/v1/api-scheduler?resource=slots&id=:id&action=fill"
+    },
+    {
+      "source": "/v1/scheduler/slots",
+      "has": [
+        {
+          "type": "host",
+          "value": "__API_HOST__"
+        }
+      ],
+      "destination": "__SUPABASE_URL__/functions/v1/api-scheduler?resource=slots"
+    },
+    {
+      "source": "/v1/scheduler/formats/:id",
+      "has": [
+        {
+          "type": "host",
+          "value": "__API_HOST__"
+        }
+      ],
+      "destination": "__SUPABASE_URL__/functions/v1/api-scheduler?resource=formats&id=:id"
+    },
+    {
+      "source": "/v1/scheduler/formats",
+      "has": [
+        {
+          "type": "host",
+          "value": "__API_HOST__"
+        }
+      ],
+      "destination": "__SUPABASE_URL__/functions/v1/api-scheduler?resource=formats"
+    },
+    {
+      "source": "/v1/scheduler/accounts/connect",
+      "has": [
+        {
+          "type": "host",
+          "value": "__API_HOST__"
+        }
+      ],
+      "destination": "__SUPABASE_URL__/functions/v1/api-scheduler?resource=accounts&action=connect"
+    },
+    {
+      "source": "/v1/scheduler/accounts",
+      "has": [
+        {
+          "type": "host",
+          "value": "__API_HOST__"
+        }
+      ],
+      "destination": "__SUPABASE_URL__/functions/v1/api-scheduler?resource=accounts"
+    },
+    {
+      "source": "/v1/scheduler/plan",
+      "has": [
+        {
+          "type": "host",
+          "value": "__API_HOST__"
+        }
+      ],
+      "destination": "__SUPABASE_URL__/functions/v1/api-scheduler?resource=plan"
+    },
+    {
+      "source": "/v1/scheduler/posts/approve",
+      "has": [
+        {
+          "type": "host",
+          "value": "__API_HOST__"
+        }
+      ],
+      "destination": "__SUPABASE_URL__/functions/v1/api-scheduler?resource=posts&action=approve"
+    },
+    {
+      "source": "/v1/scheduler/posts/:id/publish",
+      "has": [
+        {
+          "type": "host",
+          "value": "__API_HOST__"
+        }
+      ],
+      "destination": "__SUPABASE_URL__/functions/v1/api-scheduler?resource=posts&id=:id&action=publish"
+    },
+    {
+      "source": "/v1/scheduler/posts/:id/retry",
+      "has": [
+        {
+          "type": "host",
+          "value": "__API_HOST__"
+        }
+      ],
+      "destination": "__SUPABASE_URL__/functions/v1/api-scheduler?resource=posts&id=:id&action=retry"
+    },
+    {
+      "source": "/v1/scheduler/posts/:id/stats",
+      "has": [
+        {
+          "type": "host",
+          "value": "__API_HOST__"
+        }
+      ],
+      "destination": "__SUPABASE_URL__/functions/v1/api-scheduler?resource=stats&id=:id"
+    },
+    {
+      "source": "/v1/scheduler/posts/:id",
+      "has": [
+        {
+          "type": "host",
+          "value": "__API_HOST__"
+        }
+      ],
+      "destination": "__SUPABASE_URL__/functions/v1/api-scheduler?resource=posts&id=:id"
+    },
+    {
+      "source": "/v1/scheduler/posts",
+      "has": [
+        {
+          "type": "host",
+          "value": "__API_HOST__"
+        }
+      ],
+      "destination": "__SUPABASE_URL__/functions/v1/api-scheduler?resource=posts"
+    },
+    {
       "source": "/v1/enrollments",
       "has": [
         {
@@ -303,6 +645,10 @@
         }
       ],
       "destination": "__SUPABASE_URL__/functions/v1/mcp-v1"
+    },
+    {
+      "source": "/oauth/meta/callback",
+      "destination": "__SUPABASE_URL__/functions/v1/meta-ads"
     },
     {
       "source": "/.well-known/oauth-protected-resource",
@@ -435,6 +781,42 @@
       "destination": "__SUPABASE_URL__/functions/v1/crm-n8n-response"
     },
     {
+      "source": "/api/v1/scheduler/accounts/connect",
+      "destination": "__SUPABASE_URL__/functions/v1/api-scheduler?resource=accounts&action=connect"
+    },
+    {
+      "source": "/api/v1/scheduler/accounts",
+      "destination": "__SUPABASE_URL__/functions/v1/api-scheduler?resource=accounts"
+    },
+    {
+      "source": "/api/v1/scheduler/plan",
+      "destination": "__SUPABASE_URL__/functions/v1/api-scheduler?resource=plan"
+    },
+    {
+      "source": "/api/v1/scheduler/posts/approve",
+      "destination": "__SUPABASE_URL__/functions/v1/api-scheduler?resource=posts&action=approve"
+    },
+    {
+      "source": "/api/v1/scheduler/posts/:id/publish",
+      "destination": "__SUPABASE_URL__/functions/v1/api-scheduler?resource=posts&id=:id&action=publish"
+    },
+    {
+      "source": "/api/v1/scheduler/posts/:id/retry",
+      "destination": "__SUPABASE_URL__/functions/v1/api-scheduler?resource=posts&id=:id&action=retry"
+    },
+    {
+      "source": "/api/v1/scheduler/posts/:id/stats",
+      "destination": "__SUPABASE_URL__/functions/v1/api-scheduler?resource=stats&id=:id"
+    },
+    {
+      "source": "/api/v1/scheduler/posts/:id",
+      "destination": "__SUPABASE_URL__/functions/v1/api-scheduler?resource=posts&id=:id"
+    },
+    {
+      "source": "/api/v1/scheduler/posts",
+      "destination": "__SUPABASE_URL__/functions/v1/api-scheduler?resource=posts"
+    },
+    {
       "source": "/api/v1/contacts",
       "destination": "__SUPABASE_URL__/functions/v1/api-contacts"
     },
@@ -539,8 +921,19 @@
       "destination": "__SUPABASE_URL__/functions/v1/mcp"
     },
     {
+      "source": "/api/linkorva",
+      "destination": "__SUPABASE_URL__/functions/v1/linkorva-publish"
+    },
+    {
       "source": "/api/branding",
       "destination": "__SUPABASE_URL__/functions/v1/get-branding-config"
+    },
+    {
+      "source": "/api/tool-lookup",
+      "destination": {
+        "type": "service",
+        "service": "frontend"
+      }
     },
     {
       "source": "/api(/.*)?",
@@ -622,7 +1015,7 @@
       "rewrites": [
         {
           "source": "/(.*)",
-          "destination": "/app-shell.html"
+          "destination": "/index.html"
         }
       ]
     },

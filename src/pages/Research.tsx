@@ -1,19 +1,20 @@
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
-  Telescope,
   Flame,
   Zap,
   FileText,
   Radar,
+  Swords,
   Download,
   Plus,
   Users,
   Search as SearchIcon,
-  ArrowRight,
   Lightbulb,
 } from "lucide-react";
 import { AppLayout } from "@/components/AppLayout";
+import { HubNav } from "@/components/hub/HubNav";
+import { PageHeader } from "@/components/PageHeader";
 import { UserProfileMenu } from "@/components/UserProfileMenu";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -28,10 +29,11 @@ import { ImportPostDialog } from "@/components/ideas/ImportPostDialog";
 import { ScrapingActivityCard } from "@/components/ScrapingActivityCard";
 import { ActiveScrapesDrawer } from "@/components/ActiveScrapesDrawer";
 import { ScrapeNotifications } from "@/components/ScrapeNotifications";
+import { ResearchView } from "@/components/strategy/ResearchView";
 import { useCreators } from "@/hooks/useCreators";
 import { useSearchTerms } from "@/hooks/useSearchTerms";
 
-type ResearchTab = "trending" | "signals" | "posts" | "sources";
+type ResearchTab = "trending" | "signals" | "posts" | "sources" | "competitors";
 type SourceView = "creators" | "searches";
 
 const TABS: Array<{
@@ -64,6 +66,12 @@ const TABS: Array<{
     icon: Radar,
     hint: "Manage what you follow",
   },
+  {
+    id: "competitors",
+    label: "Competitors",
+    icon: Swords,
+    hint: "Their long-running ads and reviews",
+  },
 ];
 
 const isTab = (v: string | null): v is ResearchTab =>
@@ -87,8 +95,8 @@ const Research = () => {
   const [addSearchOpen, setAddSearchOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const { creators, isLoading: creatorsLoading } = useCreators();
-  const { searchTerms, isLoading: searchesLoading } = useSearchTerms();
+  const { creators, isLoading: creatorsLoading, error: creatorsError } = useCreators();
+  const { searchTerms, isLoading: searchesLoading, error: searchesError } = useSearchTerms();
 
   const setTab = (next: string) =>
     setSearchParams(next === "trending" ? {} : { tab: next });
@@ -103,9 +111,12 @@ const Research = () => {
     setSearchParams(next);
   };
 
+  const activeSourceCount = sourceView === "searches" ? searchTerms.length : creators.length;
   const noSources =
     !creatorsLoading &&
     !searchesLoading &&
+    !creatorsError &&
+    !searchesError &&
     (creators?.length ?? 0) + (searchTerms?.length ?? 0) === 0;
 
   return (
@@ -119,25 +130,21 @@ const Research = () => {
       <ScrapeNotifications />
       <div className="min-w-0 flex-1 p-4 sm:p-6 lg:p-8">
         <div className="mx-auto max-w-[1600px]">
-          <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
-                <Telescope className="h-5 w-5" />
-              </span>
-              <h1 className="text-2xl font-semibold tracking-tight">
-                Research
-              </h1>
-            </div>
-            <div className="flex items-center gap-2">
+          <PageHeader
+            concept="strategy"
+            title="Research"
+            description="What your market posts, says and runs as ads, to turn into ideas."
+            className="mb-5"
+            actions={<>
               <Button variant="ghost" size="sm" asChild>
-                <Link to="/ideas">
+                <Link to="/strategy/ideas">
                   <Lightbulb className="mr-2 h-4 w-4" />
                   Saved ideas
                 </Link>
               </Button>
               {tab === "sources" ? (
-                <Button
-                  variant="cta"
+                activeSourceCount > 0 && <Button
+                  variant="outline"
                   size="sm"
                   onClick={() =>
                     sourceView === "searches"
@@ -150,9 +157,9 @@ const Research = () => {
                     ? "Add a search"
                     : "Follow a creator"}
                 </Button>
-              ) : (
+              ) : tab !== "posts" && (
                 <Button
-                  variant="cta"
+                  variant="outline"
                   size="sm"
                   onClick={() => setImportOpen(true)}
                 >
@@ -160,25 +167,10 @@ const Research = () => {
                   Import a post
                 </Button>
               )}
-            </div>
-          </div>
+            </>}
+          />
 
-          {noSources && tab !== "sources" && (
-            <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-muted/40 p-4">
-              <div>
-                <div className="text-sm font-semibold">
-                  Nothing to research yet
-                </div>
-                <p className="text-sm text-muted-foreground">
-                  Follow a few creators in your niche or add a search, and their
-                  posts show up here.
-                </p>
-              </div>
-              <Button variant="cta" onClick={() => setTab("sources")}>
-                Add sources <ArrowRight className="ml-2 h-4 w-4" />
-              </Button>
-            </div>
-          )}
+          <HubNav className="mb-5" />
 
           <Tabs value={tab} onValueChange={setTab} className="w-full">
             <TabsList
@@ -199,18 +191,22 @@ const Research = () => {
             </TabsList>
 
             <TabsContent value="trending" className="mt-0">
-              <TrendingContent />
+              <TrendingContent onAddSource={noSources ? () => setTab("sources") : undefined} />
             </TabsContent>
             <TabsContent value="signals" className="mt-0">
               <SignalsBoard />
             </TabsContent>
             <TabsContent value="posts" className="mt-0">
               <ScrapedContentTable
+                onImport={() => setImportOpen(true)}
                 initialCreatorFilter={creatorFilter}
                 onClearCreatorFilter={() => clearPostFilter("creator")}
                 initialSearchTermFilter={searchTermFilter}
                 onClearSearchTermFilter={() => clearPostFilter("search_term")}
               />
+            </TabsContent>
+            <TabsContent value="competitors" className="mt-0">
+              <ResearchView />
             </TabsContent>
             <TabsContent value="sources" className="mt-0 space-y-4">
               <h2 className="sr-only">Research sources</h2>

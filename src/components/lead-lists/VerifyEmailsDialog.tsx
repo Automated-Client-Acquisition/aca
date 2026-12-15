@@ -221,7 +221,7 @@ export function VerifyEmailsDialog({
                       <span>
                         Requires an Apify token in{" "}
                         <Link
-                          to="/settings?tab=integrations"
+                          to="/settings?tab=api-keys"
                           className="underline font-medium inline-flex items-center gap-0.5"
                         >
                           <Settings className="h-3 w-3" />
@@ -297,7 +297,7 @@ export function VerifyEmailsDialog({
                 </label>
               ) : (
                 <Link
-                  to="/settings?tab=integrations"
+                  to="/settings?tab=api-keys"
                   className="flex items-start gap-3 border border-dashed rounded-lg p-4 text-muted-foreground hover:border-violet-400 hover:text-foreground transition-colors"
                 >
                   <Zap className="h-4 w-4 mt-1 text-violet-500" />

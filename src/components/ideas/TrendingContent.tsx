@@ -1,3 +1,5 @@
+import { EmptyState } from "@/components/EmptyState";
+import { SurfaceCard } from "@/components/surfaces";
 import { useEffect, useMemo, useState } from "react";
 import { formatDistanceToNowStrict } from "date-fns";
 import {
@@ -376,7 +378,7 @@ function TrendingCard({
   );
 }
 
-export function TrendingContent() {
+export function TrendingContent({ onAddSource }: { onAddSource?: () => void }) {
   const [search, setSearch] = useState("");
   const [savedFilter, setSavedFilter] = useState("all");
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -857,6 +859,15 @@ export function TrendingContent() {
             <Skeleton key={index} className="h-[440px] rounded-2xl" />
           ))}
         </div>
+      ) : onAddSource && !posts.length && !hasFilters ? (
+        <SurfaceCard>
+          <EmptyState
+            concept="strategy"
+            title="Start collecting posts to learn from"
+            description="Follow creators or add searches in your niche. The standout posts from those sources will appear here."
+            actions={<Button variant="outline" onClick={onAddSource}>Add research sources</Button>}
+          />
+        </SurfaceCard>
       ) : visible.length === 0 ? (
         <div className="rounded-2xl border border-dashed bg-card px-6 py-14 text-center">
           <Flame className="mx-auto mb-4 h-8 w-8 text-muted-foreground" />

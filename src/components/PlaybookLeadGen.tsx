@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { X, ArrowRight, Check, Loader2, Zap, FileDown } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
@@ -57,10 +57,22 @@ export function PlaybookLeadGen({
   outcome,
 }: PlaybookLeadGenProps) {
   const navigate = useNavigate();
+  const closeRef = useRef<HTMLButtonElement>(null);
   const [step, setStep] = useState(1);
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [data, setData] = useState<LeadFormData>(initialData);
+
+  useEffect(() => {
+    if (!open) return;
+    const previousFocus = document.activeElement;
+    closeRef.current?.focus({ preventScroll: true });
+    return () => {
+      if (previousFocus instanceof HTMLElement && previousFocus.isConnected) {
+        previousFocus.focus({ preventScroll: true });
+      }
+    };
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -188,13 +200,13 @@ export function PlaybookLeadGen({
   return (
     <div className="lg-overlay" onClick={onClose}>
       <div className="lg-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
-        <button className="lg-close" onClick={onClose} aria-label="Close">
-          <X className="w-4 h-4" />
-        </button>
-
         <div className="lg-progress">
           <div className="lg-progress__bar" style={{ width: progressPct + "%" }} />
         </div>
+
+        <button ref={closeRef} type="button" className="lg-close" onClick={onClose} aria-label="Close">
+          <X className="w-4 h-4" />
+        </button>
 
         {!submitted ? (
           <div className="lg-body">
@@ -217,7 +229,7 @@ export function PlaybookLeadGen({
             {step === 1 && (
               <div className="lg-step">
                 <h3 className="lg-step__h">Where should we send your custom playbook?</h3>
-                <p className="lg-step__hint">This is where we'll set up your workspace and follow up — built specifically from the URLs you submit next.</p>
+                <p className="lg-step__hint">This is where we'll set up your workspace and follow up, built specifically from the URLs you submit next.</p>
                 <div className="lg-grid">
                   <div className="lg-field">
                     <label>Full name</label>
@@ -226,7 +238,6 @@ export function PlaybookLeadGen({
                       placeholder="Lena Kapoor"
                       value={data.fullName}
                       onChange={update("fullName")}
-                      autoFocus
                     />
                   </div>
                   <div className="lg-field">

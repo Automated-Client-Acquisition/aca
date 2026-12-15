@@ -4,6 +4,9 @@ import { UnipileClient } from 'npm:unipile-node-sdk@^1.4';
 import { decryptApiKey, parseUnipileError, normalizeDsnUrl } from '../_shared/unipile-client.ts';
 import { assertOrgAccess } from '../_shared/org-access.ts';
 import { unauthorized } from '../_shared/cli-auth.ts';
+import { UnipileV2Client } from '../_shared/unipile/v2-client.ts';
+import { v2ApiKeyForAccount } from '../_shared/unipile/v2-accounts.ts';
+import { searchParametersV2 } from '../_shared/unipile/search-v2.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -106,6 +109,16 @@ serve(async (req) => {
 
     if (account.status !== 'active') {
       throw new Error('LinkedIn account is not active');
+    }
+
+    // Unipile v2 accounts: GET /v2/{account_id}/linkedin/search/parameters
+    if (account.api_version === 'v2') {
+      const v2Type = PARAM_TYPE_MAP[parameterType as ParameterType];
+      const client = new UnipileV2Client({ apiKey: await v2ApiKeyForAccount(account, encryptionKey) });
+      const parameters = await searchParametersV2(client, account.unipile_account_id, 'classic', v2Type, String(keywords || ''));
+      return new Response(JSON.stringify({ parameters }), {
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
     }
 
     // Create SDK client

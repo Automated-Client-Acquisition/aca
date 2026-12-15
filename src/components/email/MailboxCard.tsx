@@ -93,6 +93,7 @@ export function MailboxCard({
               healthScore={mailbox.health_score}
               warmupEnabled={mailbox.warmup_enabled}
               warmupDay={mailbox.warmup_day}
+              warmupStartDate={mailbox.warmup_start_date}
             />
             <DropdownMenu>
               <DropdownMenuTrigger asChild>

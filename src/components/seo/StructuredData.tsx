@@ -2,8 +2,19 @@ import { Helmet } from "react-helmet-async";
 import { PUBLIC_SITE_URL } from "@/config/site";
 
 const SITE_URL = PUBLIC_SITE_URL;
-const ORG_NAME = "ACA - Automated Client Acquisition";
-const ORG_SAME_AS = ["https://twitter.com/ACAXtreme"];
+// One entity everywhere: the same name, @id, logo and profiles on every page,
+// so search and AI answer engines tie every mention back to one company.
+export const ORG_NAME = "Automated Client Acquisition";
+export const ORG_ALTERNATE_NAME = "ACA";
+export const ORG_ID = `${SITE_URL}/#organization`;
+export const SOFTWARE_ID = `${SITE_URL}/#software`;
+export const ORG_DESCRIPTION =
+  "ACA (Automated Client Acquisition) is outbound and inbound client acquisition software for teams worldwide: cold email, LinkedIn outreach, buying signals, one inbox and AI content in one workspace, for $67 a month with unlimited seats, or free to self-host from its public source code.";
+const ORG_SAME_AS = [
+  "https://twitter.com/ACAXtreme",
+  "https://github.com/Automated-Client-Acquisition",
+  "https://www.skool.com/aca-xtreme",
+];
 
 const AUTHOR_PAGE = `${SITE_URL}/about/cedric-seguela`;
 const AUTHOR_NAME = "Cedric Seguela";
@@ -40,6 +51,7 @@ type StructuredDataProps =
       name: string;
       description: string;
       price?: string;
+      offers?: { name: string; price: string; description: string }[];
     }
   | { type: "FAQPage"; faqs: FAQItem[] }
   | { type: "HowTo"; name: string; description: string; steps: HowToStep[] }
@@ -61,36 +73,63 @@ type StructuredDataProps =
     }
   | { type: "BreadcrumbList"; items: BreadcrumbItem[] }
   | { type: "Person"; name: string; jobTitle: string; description: string; image?: string; sameAs?: string[]; url: string }
-  | { type: "ItemList"; name: string; description?: string; items: ItemListEntry[] };
+  | {
+      type: "ItemList";
+      name: string;
+      description?: string;
+      items: ItemListEntry[];
+      /** Unordered for lists that are not a ranking (e.g. the A-Z alternatives in a buyer's guide). */
+      order?: "ascending" | "unordered";
+    }
+  | { type: "WebSite" };
 
 function buildOrganization() {
   return {
     "@context": "https://schema.org",
     "@type": "Organization",
+    "@id": ORG_ID,
     name: ORG_NAME,
+    alternateName: ORG_ALTERNATE_NAME,
     url: SITE_URL,
-    logo: `${SITE_URL}/logo.svg`,
+    logo: { "@type": "ImageObject", url: `${SITE_URL}/logo.svg` },
     sameAs: ORG_SAME_AS,
-    description:
-      "AI-powered client acquisition platform for agencies. Multi-channel outreach, AI content generation, white-label ready.",
+    description: ORG_DESCRIPTION,
+    areaServed: "Worldwide",
+    founder: { "@type": "Person", name: AUTHOR_NAME, url: AUTHOR_PAGE, sameAs: AUTHOR_SAME_AS },
   };
 }
 
-function buildSoftwareApplication(name: string, description: string, price = "0") {
+function buildWebSite() {
+  return {
+    "@context": "https://schema.org",
+    "@type": "WebSite",
+    "@id": `${SITE_URL}/#website`,
+    name: ORG_ALTERNATE_NAME,
+    alternateName: ORG_NAME,
+    url: SITE_URL,
+    publisher: { "@id": ORG_ID },
+    inLanguage: "en",
+  };
+}
+
+function buildSoftwareApplication(name: string, description: string, price?: string, offers?: { name: string; price: string; description: string }[]) {
   return {
     "@context": "https://schema.org",
     "@type": "SoftwareApplication",
+    ...(name === "ACA" ? { "@id": SOFTWARE_ID, alternateName: ORG_NAME, url: SITE_URL } : {}),
     name,
     description,
     applicationCategory: "BusinessApplication",
     operatingSystem: "Web",
-    offers: {
+    offers: offers?.length ? offers.map((offer) => ({
       "@type": "Offer",
-      price,
+      ...offer,
       priceCurrency: "USD",
-    },
+      url: `${SITE_URL}/pricing`,
+    })) : price ? { "@type": "Offer", price, priceCurrency: "USD", url: `${SITE_URL}/pricing` } : undefined,
     provider: {
       "@type": "Organization",
+      "@id": ORG_ID,
       name: ORG_NAME,
       url: SITE_URL,
     },
@@ -142,21 +181,21 @@ function buildArticle(props: {
   keywords?: string[];
   speakable?: boolean;
 }) {
+  const isDefaultAuthor = !props.author || props.author === AUTHOR_NAME;
+  const isCompanyAuthor = props.author === "ACA Team";
   const author = {
-    "@type": "Person",
+    "@type": isCompanyAuthor ? "Organization" : "Person",
     name: props.author ?? AUTHOR_NAME,
-    url: props.authorUrl ?? AUTHOR_PAGE,
-    sameAs: props.authorSameAs ?? AUTHOR_SAME_AS,
+    url: props.authorUrl ?? (isCompanyAuthor ? `${SITE_URL}/about/aca-team` : isDefaultAuthor ? AUTHOR_PAGE : undefined),
+    sameAs: props.authorSameAs ?? (isCompanyAuthor ? ORG_SAME_AS : isDefaultAuthor ? AUTHOR_SAME_AS : undefined),
   };
 
   const image = props.image
     ? {
         "@type": "ImageObject",
         url: props.image.startsWith("http") ? props.image : `${SITE_URL}${props.image}`,
-        width: 1200,
-        height: 800,
       }
-    : `${SITE_URL}/og-image-v2.png`;
+    : `${SITE_URL}/og-image-v3.png`;
 
   const schema: Record<string, unknown> = {
     "@context": "https://schema.org",
@@ -168,6 +207,7 @@ function buildArticle(props: {
     author,
     publisher: {
       "@type": "Organization",
+      "@id": ORG_ID,
       name: ORG_NAME,
       url: SITE_URL,
       logo: {
@@ -231,12 +271,13 @@ function buildPerson(props: { name: string; jobTitle: string; description: strin
   };
 }
 
-function buildItemList(props: { name: string; description?: string; items: ItemListEntry[] }) {
+function buildItemList(props: { name: string; description?: string; items: ItemListEntry[]; order?: "ascending" | "unordered" }) {
   return {
     "@context": "https://schema.org",
     "@type": "ItemList",
     name: props.name,
     description: props.description,
+    ...(props.order === "unordered" ? { itemListOrder: "https://schema.org/ItemListUnordered" } : {}),
     numberOfItems: props.items.length,
     itemListElement: props.items.map((item, i) => ({
       "@type": "ListItem",
@@ -256,7 +297,7 @@ export function StructuredData(props: StructuredDataProps) {
       schema = buildOrganization();
       break;
     case "SoftwareApplication":
-      schema = buildSoftwareApplication(props.name, props.description, props.price);
+      schema = buildSoftwareApplication(props.name, props.description, props.price, props.offers);
       break;
     case "FAQPage":
       schema = buildFAQPage(props.faqs);
@@ -276,11 +317,14 @@ export function StructuredData(props: StructuredDataProps) {
     case "ItemList":
       schema = buildItemList(props);
       break;
+    case "WebSite":
+      schema = buildWebSite();
+      break;
   }
 
   return (
     <Helmet>
-      <script type="application/ld+json">{JSON.stringify(schema)}</script>
+      <script type="application/ld+json">{JSON.stringify(schema).replace(/</g, "\\u003c")}</script>
     </Helmet>
   );
 }

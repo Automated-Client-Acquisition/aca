@@ -2,6 +2,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { toast } from "sonner";
+import type { CrmConversation } from "@/hooks/crm/useConversations";
 
 // ============================================================================
 // Types
@@ -24,7 +25,19 @@ export interface AutopilotQueueItem {
   metadata: Record<string, unknown>;
   created_at: string;
   updated_at: string;
-  conversation?: { contact: { name: string | null } | null } | null;
+  conversation?: Pick<CrmConversation, 'lead_intent' | 'lead_intent_manually_set_at'> & {
+    contact: { name: string | null } | null;
+  } | null;
+}
+
+export function getCorrectedEscalationIntent(
+  item: AutopilotQueueItem,
+  conversation: Pick<CrmConversation, 'lead_intent' | 'lead_intent_manually_set_at'> | null | undefined,
+) {
+  const correctedAt = conversation?.lead_intent_manually_set_at;
+  return item.metadata?.escalated && correctedAt && Date.parse(item.created_at) <= Date.parse(correctedAt)
+    ? conversation.lead_intent
+    : null;
 }
 
 export interface ApproveAutopilotInput {
@@ -55,7 +68,13 @@ export function useAutopilotQueue() {
     queryFn: async () => {
       const { data, error } = await supabase
         .from('inbox_autopilot_queue')
-        .select('*')
+        .select(`
+          *,
+          conversation:crm_conversations!inbox_autopilot_queue_conversation_id_fkey(
+            lead_intent, lead_intent_manually_set_at,
+            contact:crm_contacts!crm_conversations_contact_id_fkey(name:display_name)
+          )
+        `)
         .eq('organization_id', currentOrganization!.id)
         .eq('status', 'pending')
         .order('created_at', { ascending: false });

@@ -157,13 +157,12 @@ export function NewConversationDialog({
       // times out (57014). The unique index makes the INSERT itself the fast
       // existence check.
       try {
-        // @ts-ignore
         const { data, error } = await supabase.rpc("find_crm_contact_by_email", {
           p_org_id: orgId,
           p_email: emailLc,
         });
         if (!error && data?.length) {
-          return (data as unknown as PickedContact[])[0];
+          return data[0];
         }
       } catch {
         // ignore and fall through

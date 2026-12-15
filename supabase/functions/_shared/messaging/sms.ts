@@ -25,9 +25,24 @@ export interface MessagingSenderRow {
   two_way: boolean;
   daily_new_contact_cap: number;
   status: string;
+  /** US carrier registration (A2P 10DLC / toll-free verification); NULL = not checked */
+  registration_status?: string | null;
 }
 
-const SENDER_COLUMNS = 'id, organization_id, api_key_id, channel, address, address_type, country, messaging_service_sid, two_way, daily_new_contact_cap, status';
+const SENDER_COLUMNS = 'id, organization_id, api_key_id, channel, address, address_type, country, messaging_service_sid, two_way, daily_new_contact_cap, status, registration_status';
+
+/**
+ * US carriers block texts to US numbers from an unregistered US local number (30034)
+ * and to US/Canadian numbers from an unverified toll-free number (30032).
+ * NULL (never checked) is allowed, so senders imported before the check keep working.
+ */
+export function blockedByRegistration(sender: Pick<MessagingSenderRow, 'address_type' | 'country' | 'registration_status'>, toCountry: string | null): boolean {
+  const state = sender.registration_status;
+  if (!state || state === 'registered' || state === 'not_required') return false;
+  if (sender.address_type === 'long_code' && sender.country === 'US') return toCountry === 'US';
+  if (sender.address_type === 'toll_free') return toCountry === 'US' || toCountry === 'CA';
+  return false;
+}
 
 // libphonenumber types that can't receive an SMS
 export const NON_MOBILE_LINE_TYPES = new Set(['FIXED_LINE', 'TOLL_FREE', 'PREMIUM_RATE', 'SHARED_COST', 'UAN', 'VOICEMAIL', 'PAGER']);
@@ -36,6 +51,23 @@ export const NON_MOBILE_LINE_TYPES = new Set(['FIXED_LINE', 'TOLL_FREE', 'PREMIU
 const TWILIO_OPTED_OUT = new Set([21610]);
 const TWILIO_BAD_RECIPIENT = new Set([21211, 21612, 21614, 21408, 21659]);
 const TWILIO_RATE_LIMITED = new Set([20429, 14107, 30022]);
+// Carrier registration missing: 30034 = unregistered US 10DLC number, 30032 = unverified toll-free
+export const TWILIO_UNREGISTERED = new Set([30034, 30032]);
+
+/** Flags a sender Twilio just refused for missing US registration, so the next sends skip it. */
+export async function markSenderUnregistered(supabase: SupabaseClient, senderId: string, code: number): Promise<void> {
+  await supabase
+    .from('messaging_senders')
+    .update({
+      registration_status: 'needs_registration',
+      registration_detail: code === 30032
+        ? 'Twilio blocked a text (30032): toll-free verification is missing or not approved'
+        : 'Twilio blocked a text (30034): this number has no approved A2P 10DLC campaign',
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', senderId)
+    .neq('registration_status', 'in_review');
+}
 
 export function statusCallbackUrl(): string {
   return `${Deno.env.get('SUPABASE_URL')}/functions/v1/twilio-webhook`;
@@ -102,11 +134,16 @@ export function smsReachablePhone(phone: NormalizedPhone | null): string | null 
 }
 
 export async function hasActiveSmsSender(supabase: SupabaseClient, organizationId: string): Promise<boolean> {
+  return hasActiveMessagingSender(supabase, organizationId, 'sms');
+}
+
+/** An active Twilio sender on `channel` ('sms' or 'whatsapp' Business). */
+export async function hasActiveMessagingSender(supabase: SupabaseClient, organizationId: string, channel: 'sms' | 'whatsapp'): Promise<boolean> {
   const { data } = await supabase
     .from('messaging_senders')
     .select('id')
     .eq('organization_id', organizationId)
-    .eq('channel', 'sms')
+    .eq('channel', channel)
     .eq('status', 'active')
     .limit(1);
   return (data?.length ?? 0) > 0;
@@ -210,7 +247,7 @@ export async function pickSmsSender(
     .maybeSingle();
   const sticky = senders.find((s) => s.id === conv?.messaging_sender_id);
   const newContact = await isFirstMessage(supabase, organizationId, 'sms', to.phone_e164);
-  if (sticky && !newContact) return { kind: 'sender', sender: sticky, newContact: false };
+  if (sticky && !newContact && !blockedByRegistration(sticky, to.phone_country)) return { kind: 'sender', sender: sticky, newContact: false };
 
   const rules = rulesFor(to.phone_country);
   const rank = (s: MessagingSenderRow): number => {
@@ -220,10 +257,16 @@ export async function pickSmsSender(
     return -1; // short codes only reach their own country; alphanumeric where banned
   };
   const ranked = (sticky ? [sticky, ...senders.filter((s) => s !== sticky)] : senders)
-    .filter((s) => rank(s) >= 0)
+    .filter((s) => rank(s) >= 0 && !blockedByRegistration(s, to.phone_country))
     .sort((a, b) => (a === sticky ? -1 : b === sticky ? 1 : rank(a) - rank(b)));
   if (ranked.length === 0) {
-    return { kind: 'none', reason: `No SMS sender can reach ${to.phone_country ?? 'this country'}` };
+    const unregistered = senders.some((s) => rank(s) >= 0 && blockedByRegistration(s, to.phone_country));
+    return {
+      kind: 'none',
+      reason: unregistered
+        ? `Your numbers aren't registered for texting ${to.phone_country} yet (A2P 10DLC / toll-free verification). Register them in Settings → SMS & WhatsApp.`
+        : `No SMS sender can reach ${to.phone_country ?? 'this country'}`,
+    };
   }
 
   if (!newContact) return { kind: 'sender', sender: ranked[0], newContact: false };
@@ -273,9 +316,10 @@ export async function sendSmsFrom(
     const msg = await sendTwilioMessage(creds, {
       to,
       body,
-      // Alphanumeric IDs are sent through their Messaging Service
+      // Alphanumeric IDs and registered 10DLC numbers send through their Messaging
+      // Service; From pins the exact sender so the contact keeps one thread.
       ...(sender.messaging_service_sid
-        ? { messagingServiceSid: sender.messaging_service_sid, from: sender.address_type === 'alphanumeric' ? sender.address : undefined }
+        ? { messagingServiceSid: sender.messaging_service_sid, from: sender.address }
         : { from: sender.address }),
       statusCallback: statusCallbackUrl(),
     });
@@ -411,6 +455,10 @@ export async function sendCampaignSms(
       return { kind: 'skip', reason: 'Contact opted out of SMS (carrier)' };
     }
     if (code && TWILIO_BAD_RECIPIENT.has(code)) return { kind: 'skip', reason: `Twilio rejected the number: ${message}` };
+    if (code && TWILIO_UNREGISTERED.has(code)) {
+      await markSenderUnregistered(supabase, loaded.sender.id, code);
+      return { kind: 'defer', reason: `Sender not registered for US texting (${code}). Register it in Settings → SMS & WhatsApp.`, retryAt: new Date(Date.now() + 6 * 3600_000) };
+    }
     if ((code && TWILIO_RATE_LIMITED.has(code)) || (err instanceof TwilioError && err.status === 429)) {
       return { kind: 'defer', reason: `Twilio rate limit: ${message}`, retryAt: new Date(Date.now() + 15 * 60_000) };
     }

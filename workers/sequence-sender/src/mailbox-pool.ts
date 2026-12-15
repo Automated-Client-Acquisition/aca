@@ -137,6 +137,8 @@ async function fetchEligibleMailboxes(
       // skipped them — so the sequence quietly under-delivered its target.
       .eq('imap_connected', true)
       .gte('health_score', MIN_HEALTH_SCORE)
+      .gt('daily_limit', 0)
+      .order('id', { ascending: true })
       .range(page * PAGE_SIZE, (page + 1) * PAGE_SIZE - 1);
 
     const tags = (cfg.tags ?? []).filter(Boolean);
@@ -157,11 +159,19 @@ async function fetchEligibleMailboxes(
 }
 
 /**
- * Resolve the mailbox pool for a sequence.
- *
- * Manual mode returns the configured ids untouched, so existing sequences keep
- * behaving exactly as before.
+ * An auto pool that resolved to nothing means "wait", never "whole org".
+ * Rotation treats an empty id list as org-wide, so callers must test this first.
  */
+export function isEmptyAutoPool(pool: Pick<ResolvedPool, 'mode' | 'mailboxIds'>): boolean {
+  return pool.mode === 'auto' && pool.mailboxIds?.length === 0;
+}
+
+/** null preserves the legacy org-wide pool; [] means no mailbox qualifies. */
+export function poolAllowsMailbox(mailboxIds: readonly string[] | null, mailboxId: string): boolean {
+  return mailboxIds === null || mailboxIds.includes(mailboxId);
+}
+
+/** Manual mode returns the configured ids unchanged; auto mode resolves a fresh pool. */
 export async function resolveMailboxPool(
   supabase: SupabaseClient,
   organizationId: string,

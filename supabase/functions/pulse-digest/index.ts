@@ -101,7 +101,7 @@ Deno.serve(async (req) => {
       <p style="font-size:15px;color:#1A1814;">${firstName ? `Morning ${esc(firstName)},` : 'Morning,'}</p>
       <p style="font-size:15px;color:#3F3B33;">What launched or took off in the last 24 hours among the accounts Signals follows.</p>
       <table role="presentation" width="100%" cellspacing="0" cellpadding="0">${rows}</table>
-      <p style="margin-top:20px;"><a href="${APP_URL}/research?tab=signals" style="background:#E8A33D;color:#1A1814;text-decoration:none;padding:10px 16px;border-radius:6px;font-weight:600;font-size:14px;">Open Signals</a></p>
+      <p style="margin-top:20px;"><a href="${APP_URL}/strategy/research?tab=signals" style="background:#E8A33D;color:#1A1814;text-decoration:none;padding:10px 16px;border-radius:6px;font-weight:600;font-size:14px;">Open Signals</a></p>
       <p style="font-size:12px;color:#8A8577;margin-top:24px;">Turn this email off in Ideas, Signals, Settings.</p>
     </div>`;
 

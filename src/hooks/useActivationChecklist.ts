@@ -4,6 +4,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { useSetupStatus } from "./useSetupStatus";
 import { useOnboardingState } from "./useOnboardingState";
+import { useClaudeConnection } from "./useSetupProgress";
 
 export interface ChecklistItem {
   id: string;
@@ -34,6 +35,8 @@ export interface ActivationChecklist {
 export function useActivationChecklist(): ActivationChecklist {
   const { currentOrganization } = useAuth();
   const setupStatus = useSetupStatus();
+  const { data: claude } = useClaudeConnection();
+  const claudeConnected = !!claude?.mcp || !!claude?.cli;
   const { checklistDismissed, isLoading: onboardingLoading, isCompleted: onboardingCompleted, dismissChecklist } = useOnboardingState();
 
   // Check for outreach-related items (Unipile, mailboxes, leads)
@@ -44,7 +47,10 @@ export function useActivationChecklist(): ActivationChecklist {
 
       // The checklist only needs existence, never an exact total. These bounded
       // probes avoid counting large tenant tables on every application page.
-      const [unipile, mailbox, leads] = await Promise.all([
+      // Leads count wherever they are: a table or list (the onboarding table a
+      // signup lands on has 100), the CRM, or the older leads table. Checking
+      // only "leads" left this unticked for every new signup.
+      const [unipile, mailbox, leads, lists, contacts] = await Promise.all([
         supabase
           .from("unipile_accounts")
           .select("id")
@@ -62,15 +68,26 @@ export function useActivationChecklist(): ActivationChecklist {
           .select("id")
           .eq("organization_id", currentOrganization.id)
           .limit(1),
+        supabase
+          .from("lead_lists")
+          .select("id")
+          .eq("organization_id", currentOrganization.id)
+          .gt("lead_count", 0)
+          .limit(1),
+        supabase
+          .from("crm_contacts")
+          .select("id")
+          .eq("organization_id", currentOrganization.id)
+          .limit(1),
       ]);
 
-      const firstError = unipile.error ?? mailbox.error ?? leads.error;
+      const firstError = unipile.error ?? mailbox.error ?? leads.error ?? lists.error ?? contacts.error;
       if (firstError) throw firstError;
 
       return {
         hasUnipile: (unipile.data?.length ?? 0) > 0,
         hasMailbox: (mailbox.data?.length ?? 0) > 0,
-        hasLeads: (leads.data?.length ?? 0) > 0,
+        hasLeads: [leads, lists, contacts].some((r) => (r.data?.length ?? 0) > 0),
       };
     },
     enabled: !!currentOrganization,
@@ -88,6 +105,17 @@ export function useActivationChecklist(): ActivationChecklist {
     // built the ICP / sequences / blueprint / campaign / agent / strategy
     // doc. We surface only the gates that block real outbound activity.
     const items: ChecklistItem[] = [
+      // The AI work runs in Claude on the customer's own subscription, through
+      // the MCP connector or the aca CLI. That is the setup step, not an AI key.
+      {
+        id: "claude",
+        label: "Run ACA from Claude",
+        description: "Connect the Claude app or Claude Code. The AI runs on your own Claude subscription.",
+        link: "/setup?step=claude",
+        isRequired: false,
+        isCompleted: claudeConnected,
+        category: "setup",
+      },
       // OUTREACH FIRST. The AI key used to sit here marked "required", which
       // was not true: generation and campaign messaging fall back to the
       // platform key (see _shared/llm-client.ts), and the onboarding wizard
@@ -99,7 +127,7 @@ export function useActivationChecklist(): ActivationChecklist {
         id: "unipile",
         label: "Connect LinkedIn",
         description: "Pair your LinkedIn account so your campaign can enroll prospects",
-        link: "/settings?tab=senders",
+        link: "/setup?step=senders",
         isRequired: false,
         isCompleted: outreachStatus?.hasUnipile ?? false,
         category: "outreach",
@@ -108,7 +136,7 @@ export function useActivationChecklist(): ActivationChecklist {
         id: "mailbox",
         label: "Connect an email mailbox",
         description: "SMTP / Microsoft 365 / ZapMail so your sequence can actually send",
-        link: "/settings?tab=mailboxes",
+        link: "/setup?step=inboxes",
         isRequired: false,
         isCompleted: outreachStatus?.hasMailbox ?? false,
         category: "outreach",
@@ -117,7 +145,7 @@ export function useActivationChecklist(): ActivationChecklist {
         id: "leads",
         label: "Import your first leads",
         description: "Drop in prospects to enroll in the campaign we built you",
-        link: "/people",
+        link: "/audiences",
         isRequired: false,
         isCompleted: outreachStatus?.hasLeads ?? false,
         category: "outreach",
@@ -127,12 +155,12 @@ export function useActivationChecklist(): ActivationChecklist {
       // at cost" instead of "do homework before you can start".
       {
         id: "openrouter",
-        label: "Plug in your own AI key · pay cost, not markup",
-        description: "Everything above already runs. Add your key and the reply agent starts answering your inbox - billed straight by the provider, with nothing added by us.",
-        link: "/settings?tab=integrations",
+        label: "AI key for the reply agent",
+        description: "Only for the agent that answers your inbox while Claude is closed. Billed straight by the provider, with nothing added by us.",
+        link: "/settings?tab=api-keys",
         isRequired: false,
         isCompleted: setupStatus.hasOpenRouter,
-        category: "setup",
+        category: "integration",
       },
       // OPTIONAL: only needed if you want to save generated images / video / files
       {
@@ -179,6 +207,7 @@ export function useActivationChecklist(): ActivationChecklist {
     };
   }, [
     setupStatus,
+    claudeConnected,
     outreachStatus,
     checklistDismissed,
     isLoading,

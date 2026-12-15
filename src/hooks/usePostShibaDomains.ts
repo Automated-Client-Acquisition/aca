@@ -47,6 +47,8 @@ export interface PostShibaDomain {
   volume_mode: "auto" | "manual";
   /** Most emails one sender sends a day on an auto domain. */
   sender_cap: number;
+  /** The PostShiba cluster its senders send through (null: the default cluster). */
+  cluster_id: string | null;
   created_at: string;
 }
 
@@ -104,6 +106,7 @@ export type PostShibaProvisionErrorCode =
   | "invalid_senders"
   | "senders_in_use"
   | "not_found"
+  | "cluster_not_added"
   | "feature_disabled";
 
 /** Local part rule the backend enforces (plus no "..") for sender addresses. */
@@ -136,7 +139,7 @@ const DOMAIN_COLUMNS =
   "id, domain, dns_records, dns_status, dns_managed, dkim_verified, dmarc_verified, mx_verified, " +
   "mailbox_count, last_dns_check_at, created_at, postshiba_sending_allowed, postshiba_return_path_verified, " +
   "postshiba_inbox_id, postshiba_inbox_host, postshiba_inbox_mx_status, postshiba_last_error, postshiba_daily_volume, " +
-  "postshiba_volume_mode, postshiba_sender_cap";
+  "postshiba_volume_mode, postshiba_sender_cap, postshiba_cluster_id";
 
 const SENDER_COLUMNS =
   "id, email_address, display_name, first_name, last_name, daily_limit, status, imap_connected, sending_domain_id, created_at";
@@ -162,6 +165,7 @@ interface PostShibaDomainRow {
   postshiba_daily_volume: number | null;
   postshiba_volume_mode: string | null;
   postshiba_sender_cap: number | null;
+  postshiba_cluster_id: string | null;
 }
 
 function toPostShibaDomain(row: PostShibaDomainRow): PostShibaDomain {
@@ -185,6 +189,7 @@ function toPostShibaDomain(row: PostShibaDomainRow): PostShibaDomain {
     daily_volume: row.postshiba_daily_volume,
     volume_mode: row.postshiba_volume_mode === "manual" ? "manual" : "auto",
     sender_cap: row.postshiba_sender_cap ?? 500,
+    cluster_id: row.postshiba_cluster_id,
     created_at: row.created_at,
   };
 }
@@ -298,12 +303,14 @@ export function useAddPostShibaDomain() {
   const { currentOrganization } = useAuth();
 
   return useMutation({
-    mutationFn: async (domain: string): Promise<PostShibaDomain> => {
+    mutationFn: async (input: string | { domain: string; clusterId?: string }): Promise<PostShibaDomain> => {
       if (!currentOrganization) throw new Error("No organization selected.");
+      const { domain, clusterId } = typeof input === "string" ? { domain: input, clusterId: undefined } : input;
       const data = await invokeEdgeFunction<{ ok: true; domain: PostShibaDomain }>(FUNCTION_NAME, {
         action: "add_domain",
         organization_id: currentOrganization.id,
         domain,
+        ...(clusterId ? { cluster_id: clusterId } : {}),
       });
       if (!data?.domain) throw new Error("PostShiba did not return the domain. Try again.");
       return data.domain;
@@ -421,5 +428,32 @@ export function useSetPostShibaDailyVolume() {
       return data.domain;
     },
     onSuccess: () => invalidatePostShibaProvisioning(queryClient, currentOrganization?.id),
+  });
+}
+
+/**
+ * Send a domain through another of the org's PostShiba clusters. Its senders take
+ * that cluster's SMTP credential, and both clusters' volumes are reshared.
+ */
+export function useSetPostShibaDomainCluster() {
+  const queryClient = useQueryClient();
+  const { currentOrganization } = useAuth();
+
+  return useMutation({
+    mutationFn: async ({ domainId, clusterId }: { domainId: string; clusterId: string }) => {
+      if (!currentOrganization) throw new Error("No organization selected.");
+      const data = await invokeEdgeFunction<{ ok: true; domain: PostShibaDomain; senders_updated: number }>(FUNCTION_NAME, {
+        action: "set_domain_cluster",
+        organization_id: currentOrganization.id,
+        domain_id: domainId,
+        cluster_id: clusterId,
+      });
+      if (!data?.domain) throw new Error("PostShiba did not return the domain. Try again.");
+      return data;
+    },
+    onSuccess: () => {
+      invalidatePostShibaProvisioning(queryClient, currentOrganization?.id);
+      queryClient.invalidateQueries({ queryKey: ["postshiba_connection", currentOrganization?.id] });
+    },
   });
 }

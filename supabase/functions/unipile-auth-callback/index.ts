@@ -5,6 +5,7 @@ import { decryptApiKey, encryptApiKey, isPersistableProvider, normalizeDsnUrl } 
 import { resolveApiKey } from '../_shared/resolve-api-key.ts';
 import { unipileWebhookHeaders } from '../_shared/unipile-webhook-auth.ts';
 import { redirectToConnectComplete } from '../_shared/unipile/connect-complete.ts';
+import { persistSenderAvatar, pickProfilePictureUrl } from '../_shared/sender-avatar.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -181,18 +182,14 @@ serve(async (req) => {
         );
         if (profileRes.ok) {
           const profile = await profileRes.json() as Record<string, unknown>;
-          avatarUrl = (
-            profile?.profile_picture_url ||
-            profile?.avatar_url ||
-            profile?.picture_url ||
-            profile?.image_url ||
-            null
-          ) as string | null;
+          avatarUrl = pickProfilePictureUrl(profile);
         }
       } catch (e) {
         console.warn('[Unipile Callback] Could not fetch profile avatar:', e);
       }
     }
+    // LinkedIn photo links expire within weeks: store our own copy.
+    avatarUrl = await persistSenderAvatar(supabase, organizationId, account_id, avatarUrl);
 
     // Encrypt the API key for storage
     const accessTokenEncrypted = await encryptApiKey(unipileApiKey, encryptionKey);

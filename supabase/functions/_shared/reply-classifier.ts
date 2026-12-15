@@ -106,19 +106,130 @@ Given the reply email and optionally the original outbound subject, classify the
 Categories:
 - interested: Asks questions, requests info/demo/call, positive engagement, wants to learn more
 - meeting_booked: Confirms meeting/call time, accepts calendar invite, agrees to schedule
-- not_interested: Declines, says not relevant, asks to stop but politely, timing is wrong
+- not_interested: Clearly declines the offer, says it is irrelevant, or says they do not want to proceed at this time
 - out_of_office: Away/vacation/leave notices (temporary)
 - auto_reply: Automated responses, ticketing systems, delivery receipts
 - do_not_contact: Hostile, threatens legal action, demands removal, aggressive tone
 - unsubscribe: The lead themselves is explicitly asking to be removed from YOUR outreach or mailing list
-- neutral: Unclear intent, simple acknowledgments, forwarding notices, asks who you are
+- neutral: Unclear intent, simple acknowledgments, forwarding notices, asks who you are, or expresses conditional willingness while an approval or compatibility requirement is unresolved
 
 CRITICAL: The word "unsubscribe" often appears in email footers, forwarded newsletters, or quoted HTML (e.g. "unsubscribe from this mailing list"). This does NOT mean the lead wants to unsubscribe from your outreach. Only classify as "unsubscribe" when the lead's own message clearly requests removal. Ignore footer/boilerplate text.
 
 If conversation thread context is provided, use it to understand the reply's intent relative to the ongoing discussion. For example, a short reply like "sounds good" after discussing a meeting time is "meeting_booked", not just "interested".
 
+Classify the lead's overall stance toward the offer, not the literal answer to the last question. A short "No" or "Not yet" that answers a logistics question mid-conversation (e.g. "do you have a calendar link?", "is Tuesday ok?") is NOT a decline when the lead has already agreed or engaged — classify it as "interested". Only use "not_interested" when the lead turns down the offer itself.
+
+A condition is not a rejection. "I would give it a try, but both my firm and broker-dealer need to approve the advertising first" is "neutral". Treat regulatory, technical, budget, or internal approval requirements the same way when the lead is open to proceeding but hasn't committed. An explicit decline such as "We can't use this service, so we'll pass" is "not_interested". A concrete next step such as "Please send the details so I can submit them for approval" is "interested".
+
 IMPORTANT: Return ONLY valid JSON. No markdown, no code blocks.
 Return JSON: { "intent": "...", "confidence": 0.0-1.0, "reasoning": "1 sentence" }`;
+
+// ============================================================================
+// Conversation helpers (shared by every reply ingest path)
+// ============================================================================
+
+function stripHtmlForContext(html: string): string {
+  return String(html || '')
+    // Drop quoted history ("On <date> X wrote:" and Outlook's reply header) so
+    // each message contributes only its own words.
+    .replace(/<div[^>]*id="?(?:divRplyFwdMsg|appendonsend|mail-editor-reference-message-container)"?[\s\S]*$/i, '')
+    .replace(/<blockquote[\s\S]*$/i, '')
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(?:p|div|li)>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&#39;|&rsquo;/g, "'")
+    .replace(/\n\s*On .{5,200}wrote:[\s\S]*$/i, '')
+    .replace(/\n\s*From: [\s\S]*$/i, '')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n{2,}/g, '\n')
+    .trim();
+}
+
+/**
+ * Build a "You:/Them:" transcript of the messages that came before
+ * `beforeMessageId` in the conversation, oldest first. A bare "No" can only be
+ * read correctly against the question it answers, so classifiers need the
+ * actual back-and-forth, not just the first cold email.
+ */
+export async function buildConversationThreadContext(
+  supabase: any,
+  conversationId: string,
+  beforeMessageId?: string | null,
+  limit = 8,
+): Promise<string> {
+  try {
+    let before: string | null = null;
+    if (beforeMessageId) {
+      const { data: msg } = await supabase
+        .from('crm_messages')
+        .select('created_at')
+        .eq('id', beforeMessageId)
+        .maybeSingle();
+      before = msg?.created_at ?? null;
+    }
+
+    let q = supabase
+      .from('crm_messages')
+      .select('id, content, direction')
+      .eq('conversation_id', conversationId)
+      .order('created_at', { ascending: false })
+      .limit(limit);
+    if (before) q = q.lt('created_at', before);
+    const { data: msgs } = await q;
+    if (!msgs?.length) return '';
+
+    return msgs
+      .filter((m: any) => m.id !== beforeMessageId)
+      .reverse()
+      .map((m: any) => {
+        const who = m.direction === 'inbound' ? 'Them' : 'You';
+        return `${who}: ${stripHtmlForContext(m.content).slice(0, 500)}`;
+      })
+      .filter((line: string) => line.length > 6)
+      .join('\n\n');
+  } catch (err) {
+    console.warn('[Reply Classifier] thread context fetch failed (non-fatal):', err);
+    return '';
+  }
+}
+
+/**
+ * Set the conversation's lead_intent from this message's classification ONLY
+ * if no newer inbound message exists. Replies are polled and classified
+ * concurrently, so without this guard an older reply finishing last overwrites
+ * the intent of the latest one. Returns true when the conversation was updated.
+ */
+export async function setConversationIntentIfLatest(
+  supabase: any,
+  conversationId: string,
+  messageId: string | null | undefined,
+  intent: LeadIntent,
+): Promise<boolean> {
+  if (messageId) {
+    const { data: msg } = await supabase
+      .from('crm_messages')
+      .select('created_at')
+      .eq('id', messageId)
+      .maybeSingle();
+    if (msg?.created_at) {
+      const { data: newer } = await supabase
+        .from('crm_messages')
+        .select('id')
+        .eq('conversation_id', conversationId)
+        .eq('direction', 'inbound')
+        .gt('created_at', msg.created_at)
+        .limit(1);
+      if (newer?.length) return false;
+    }
+  }
+  await supabase.from('crm_conversations').update({ lead_intent: intent }).eq('id', conversationId);
+  return true;
+}
 
 // ============================================================================
 // Main Classifier
@@ -160,27 +271,31 @@ export async function classifyReply(
     };
   }
 
-  // ---- Fast path 4: Meeting booked / scheduling confirmation ----
-  for (const pattern of MEETING_BOOKED_PATTERNS) {
-    if (pattern.test(fullText)) {
-      return {
-        intent: 'meeting_booked',
-        confidence: 0.90,
-        reasoning: 'Matched scheduling confirmation pattern',
-        needs_human_review: false,
-      };
+  // Use the full context when a response mentions an approval requirement.
+  const mentionsApproval = /\b(?:approv(?:al|als|e[ds]?)|sign[ -]?off|compliance review|security review)\b/i.test(fullText);
+  if (!mentionsApproval) {
+    // ---- Fast path 4: Meeting booked / scheduling confirmation ----
+    for (const pattern of MEETING_BOOKED_PATTERNS) {
+      if (pattern.test(fullText)) {
+        return {
+          intent: 'meeting_booked',
+          confidence: 0.90,
+          reasoning: 'Matched scheduling confirmation pattern',
+          needs_human_review: false,
+        };
+      }
     }
-  }
 
-  // ---- Fast path 5: Interested signals (booking, positive engagement) ----
-  for (const pattern of INTERESTED_PATTERNS) {
-    if (pattern.test(fullText)) {
-      return {
-        intent: 'interested',
-        confidence: 0.85,
-        reasoning: 'Matched interest/booking keyword pattern',
-        needs_human_review: false,
-      };
+    // ---- Fast path 5: Interested signals (booking, positive engagement) ----
+    for (const pattern of INTERESTED_PATTERNS) {
+      if (pattern.test(fullText)) {
+        return {
+          intent: 'interested',
+          confidence: 0.85,
+          reasoning: 'Matched interest/booking keyword pattern',
+          needs_human_review: false,
+        };
+      }
     }
   }
 

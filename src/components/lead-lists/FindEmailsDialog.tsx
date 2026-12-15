@@ -35,9 +35,11 @@ import {
   useBulkEnrichContacts,
 } from "@/hooks/useBulkEmailFinding";
 import {
+  fullProviderOrder,
   useEnrichmentProviders,
   useEnrichmentSettings,
 } from "@/hooks/useEnrichmentSettings";
+import { DATA_PROVIDERS, providersWith } from "@/lib/data-providers";
 
 interface FindEmailsDialogProps {
   contactIds: string[];
@@ -48,27 +50,12 @@ interface FindEmailsDialogProps {
 
 type ProviderMode = "waterfall" | "specific";
 
-// Active enrichment providers
-const ACTIVE_PROVIDERS = ["apollo", "prospeo", "moltsets", "quickenrich"] as const;
+// Every data provider that can find an email (shared registry)
+const ACTIVE_PROVIDERS = providersWith("email");
 
-const PROVIDER_INFO: Record<string, { name: string; description: string }> = {
-  apollo: {
-    name: "Apollo.io",
-    description: "High accuracy email + phone from LinkedIn",
-  },
-  prospeo: {
-    name: "Prospeo",
-    description: "Email discovery from LinkedIn URLs",
-  },
-  moltsets: {
-    name: "MoltSets",
-    description: "LinkedIn identity resolution, ~33% coverage on cold profiles",
-  },
-  quickenrich: {
-    name: "QuickEnrich",
-    description: "Email, phone & domain from LinkedIn URL, company, or name",
-  },
-};
+const PROVIDER_INFO: Record<string, { name: string; description: string }> = Object.fromEntries(
+  ACTIVE_PROVIDERS.map((id) => [id, { name: DATA_PROVIDERS[id].label, description: DATA_PROVIDERS[id].needs }]),
+);
 
 export function FindEmailsDialog({
   contactIds,
@@ -93,7 +80,7 @@ export function FindEmailsDialog({
   const hasConnectedProviders = connectedProviders.length > 0;
 
   // Get provider priority order from settings
-  const providerPriority = settings?.providerPriority || ACTIVE_PROVIDERS;
+  const providerPriority = fullProviderOrder(settings?.providerPriority).filter((p) => ACTIVE_PROVIDERS.includes(p as never));
 
   // Filter to only connected providers in priority order
   const waterfallOrder = providerPriority.filter((p) =>
@@ -171,7 +158,7 @@ export function FindEmailsDialog({
                 </div>
               </div>
               <Button variant="outline" size="sm" asChild className="w-full">
-                <Link to="/settings?tab=integrations">
+                <Link to="/settings?tab=api-keys">
                   <Settings className="h-4 w-4 mr-2" />
                   Configure Providers
                 </Link>

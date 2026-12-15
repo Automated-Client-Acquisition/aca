@@ -1,5 +1,6 @@
 import { useState, useMemo } from "react";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/EmptyState";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
@@ -67,7 +68,6 @@ import {
   Shield,
   Bell,
   Zap,
-  Send,
   Webhook,
   ExternalLink,
   ChevronDown,
@@ -121,7 +121,7 @@ function TriggersTab() {
   const [editTrigger, setEditTrigger] = useState<HandoffTrigger | null>(null);
   const [deleteTriggerId, setDeleteTriggerId] = useState<string | null>(null);
 
-  const { data: triggers, isLoading } = useHandoffTriggers();
+  const { data: triggers, isLoading, isError, refetch } = useHandoffTriggers();
   const toggleMutation = useToggleHandoffTriggerStatus();
   const duplicateMutation = useDuplicateHandoffTrigger();
 
@@ -132,7 +132,7 @@ function TriggersTab() {
   return (
     <div className="space-y-6">
       {/* Header actions */}
-      <div className="flex items-center gap-4">
+      {!!triggers?.length && <div className="flex flex-wrap items-center gap-4">
         <div className="relative flex-1 max-w-sm">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
           <Input
@@ -142,11 +142,13 @@ function TriggersTab() {
             className="pl-9"
           />
         </div>
-        <Button variant="cta" onClick={() => setShowCreateDialog(true)}>
-          <Plus className="h-4 w-4 mr-2" />
-          Add Trigger
-        </Button>
-      </div>
+        {!!filtered?.length && (
+          <Button variant="outline" onClick={() => setShowCreateDialog(true)}>
+            <Plus className="h-4 w-4 mr-2" />
+            Add Trigger
+          </Button>
+        )}
+      </div>}
 
       {/* Trigger list */}
       {isLoading ? (
@@ -159,25 +161,24 @@ function TriggersTab() {
             </Card>
           ))}
         </div>
-      ) : filtered?.length === 0 ? (
+      ) : isError && !triggers ? (
         <Card>
-          <CardContent className="flex flex-col items-center justify-center py-12">
-            <div className="p-4 rounded-full bg-muted mb-4">
-              <Send className="h-8 w-8 text-muted-foreground" />
-            </div>
-            <h3 className="text-lg font-semibold mb-2">No delivery triggers</h3>
-            <p className="text-muted-foreground text-center max-w-md mb-4">
-              {search
-                ? "No triggers match your search."
-                : "Create a trigger to automatically deliver leads to your clients when specific conditions are met."}
-            </p>
-            {!search && (
-              <Button variant="cta" onClick={() => setShowCreateDialog(true)}>
-                <Plus className="h-4 w-4 mr-2" />
-                Add Trigger
-              </Button>
-            )}
-          </CardContent>
+          <EmptyState size="compact" concept="rules" title="Couldn't load delivery triggers"
+            actions={<Button variant="outline" onClick={() => refetch()}>Try again</Button>}
+          />
+        </Card>
+      ) : !filtered?.length ? (
+        <Card>
+          {triggers?.length ? (
+            <EmptyState size="compact" concept="rules" title="No triggers match your search"
+              actions={<Button variant="outline" onClick={() => setSearch("")}>Clear search</Button>}
+            />
+          ) : (
+            <EmptyState size="compact" concept="rules" title="Set up your first lead delivery trigger"
+              description="Choose when a lead should be delivered and where to send their details."
+              actions={<Button variant="outline" onClick={() => setShowCreateDialog(true)}>Add trigger</Button>}
+            />
+          )}
         </Card>
       ) : (
         <div className="grid gap-4">

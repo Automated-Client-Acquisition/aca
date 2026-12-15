@@ -205,8 +205,8 @@ export function EnrollFromListDialog({
             listIds={selectedListIds}
           />}
           {!selectedListIds.length && <p className="text-xs text-muted-foreground">Already enrolled contacts and contacts active in another sequence are kept in their current sequence.</p>}
-          {startJob.isError && <p role="alert" className="text-sm text-destructive">Couldn't start the enrollment. Please retry. {startJob.error?.message}</p>}
-          {bulkEnroll.isError && !result && <p role="alert" className="text-sm text-destructive">Enrollment couldn't finish. Please retry. {bulkEnroll.error?.message}</p>}
+          {startJob.isError && <p role="alert" className="text-sm text-destructive">Couldn't start the enrollment. {startJob.error?.message}</p>}
+          {bulkEnroll.isError && !result && <p role="alert" className="text-sm text-destructive">Enrollment couldn't finish. {bulkEnroll.error?.message}</p>}
         </div>
 
         <DialogFooter>

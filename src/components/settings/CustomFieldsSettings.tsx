@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/EmptyState";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
@@ -179,7 +180,7 @@ function CreateCustomFieldDialog({ existingCount }: { existingCount: number }) {
       }}
     >
       <DialogTrigger asChild>
-        <Button variant="cta">
+        <Button variant="outline">
           <Plus className="w-4 h-4 mr-2" />
           Add Custom Field
         </Button>
@@ -282,7 +283,7 @@ function EditCustomFieldDialog({
 }
 
 export function CustomFieldsSettings() {
-  const { data: fields, isLoading } = useCustomFieldDefs();
+  const { data: fields, isLoading, isError, refetch } = useCustomFieldDefs();
   const updateField = useUpdateCustomFieldDef();
   const deleteField = useDeleteCustomFieldDef();
 
@@ -319,19 +320,22 @@ export function CustomFieldsSettings() {
               messages — with an optional placeholder for leads missing a value.
             </CardDescription>
           </div>
-          <CreateCustomFieldDialog existingCount={fields?.length ?? 0} />
+          {!!fields?.length && <CreateCustomFieldDialog existingCount={fields.length} />}
         </CardHeader>
         <CardContent>
           {isLoading ? (
             <div className="flex items-center justify-center py-8">
               <Loader2 className="w-6 h-6 animate-spin text-muted-foreground" />
             </div>
+          ) : isError && !fields ? (
+            <EmptyState size="compact" concept="tables" title="Couldn't load custom fields"
+              actions={<Button variant="outline" onClick={() => refetch()}>Try again</Button>}
+            />
           ) : !fields || fields.length === 0 ? (
-            <div className="text-center py-8 text-muted-foreground">
-              <ListPlus className="w-12 h-12 mx-auto mb-3 opacity-20" />
-              <p>No custom fields yet</p>
-              <p className="text-sm">Create one here, or map a new column while importing a CSV</p>
-            </div>
+            <EmptyState size="compact" concept="tables" title="Create your first custom field"
+              description="Store an extra detail about each lead, such as a product interest, and use it in filters and messages."
+              actions={<CreateCustomFieldDialog existingCount={0} />}
+            />
           ) : (
             <div className="border rounded-lg divide-y">
               {fields.map((field) => (

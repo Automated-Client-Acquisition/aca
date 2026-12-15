@@ -17,12 +17,12 @@
  */
 
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts';
-import { hasActiveSmsSender, resolveContactPhone, sendCampaignSms, smsReachablePhone } from '../_shared/messaging/sms.ts';
+import { hasActiveMessagingSender, hasActiveSmsSender, resolveContactPhone, sendCampaignSms, smsReachablePhone } from '../_shared/messaging/sms.ts';
 import { sendCampaignWhatsAppTemplate } from '../_shared/messaging/whatsapp.ts';
 import { createClient, SupabaseClient, FunctionsHttpError } from 'https://esm.sh/@supabase/supabase-js@2.81.1';
 import { resolveAttachmentBinaries, appendAttachmentsToFormData } from '../_shared/attachment-utils.ts';
 import { checkFeatureAccess } from '../_shared/featureAccess.ts';
-import { classifyReply, type ClassificationResult } from '../_shared/reply-classifier.ts';
+import { classifyReply, buildConversationThreadContext, setConversationIntentIfLatest, type ClassificationResult } from '../_shared/reply-classifier.ts';
 import { processAutopilot } from '../_shared/conversation-autopilot.ts';
 import { evaluateFollowupRules } from '../_shared/followup-rule-engine.ts';
 import { normalizeDsnUrl, parseUnipileError } from '../_shared/unipile-client.ts';
@@ -39,6 +39,7 @@ import { fetchChatCompletions, isOllamaModel } from '../_shared/llm-client.ts';
 import { findEmailViaDiscovery } from '../_shared/list-building/find-email-discovery.ts';
 import { verifyEmailAddress } from '../_shared/list-verifier.ts';
 import { MoltsetsAdapter, checkMoltsetsQuota, MOLTSETS_PLAN_LIMITS, type MoltsetsPlanTier } from '../_shared/enrichment/moltsets.ts';
+import { DATA_PROVIDERS, DATA_PROVIDER_IDS } from '../_shared/data-providers/registry.ts';
 import { logEmailProviderLookup } from '../_shared/enrichment/write-back.ts';
 
 import { campaignEntrySender, skipEntryConnectionRequest } from '../_shared/campaign-entry-sender.ts';
@@ -1263,9 +1264,22 @@ async function processLead(
     if (isConditionNode(currentNode)) {
       const waitDuration = getConditionWaitDuration(currentNode);
 
-      const conditionResult = await evaluateCondition(
+      let conditionResult = await evaluateCondition(
         supabase, campaign, lead, currentNode, senderAccountId, options?.dryRun === true
       );
+
+      // The AI fit check has failed on every retry for a day (e.g. the org has
+      // no OpenRouter key): stop parking the lead and route it down Fail.
+      let fitCheckGaveUp = false;
+      if (
+        conditionResult === CONDITION_RETRY_LATER &&
+        currentNode.type === 'conditionIcpScore' &&
+        (lead.retry_count || 0) >= FIT_CHECK_MAX_RETRIES
+      ) {
+        console.warn(`[Campaign Processor] fit check gave up for lead ${lead.id} after ${lead.retry_count} retries — routing to fail`);
+        conditionResult = 'fail';
+        fitCheckGaveUp = true;
+      }
 
       // A sender outage blocked a Unipile check: stay on this node and run it
       // again later rather than routing the lead down a branch it may not belong on.
@@ -1281,7 +1295,11 @@ async function processLead(
             current_node_id: currentNode.id,
             status: 'waiting',
             next_action_at: new Date(Date.now() + CONDITION_RETRY_DELAY_MS).toISOString(),
-            error_message: `No connected sender could run the ${step}. Retrying in an hour.`,
+            error_message: currentNode.type === 'conditionIcpScore'
+              ? `The AI fit check couldn't run. Retrying in an hour.`
+              : `No connected sender could run the ${step}. Retrying in an hour.`,
+            // Counts fit-check retries so the lead isn't parked forever (see FIT_CHECK_MAX_RETRIES).
+            ...(currentNode.type === 'conditionIcpScore' ? { retry_count: (lead.retry_count || 0) + 1 } : {}),
             updated_at: new Date().toISOString(),
           })
           .eq('id', lead.id);
@@ -1378,8 +1396,19 @@ async function processLead(
         // CHECK only allows pending/success/failed/skipped, and the UI timeline marks
         // a step done on status==='success'. The verdict travels in error_message.
         status: 'success',
-        error_message: `condition_result=${conditionResult}`,
+        error_message: fitCheckGaveUp
+          ? `condition_result=${conditionResult} (AI fit check failed for 24h)`
+          : `condition_result=${conditionResult}`,
       });
+
+      // Fit-check retries are done with: give the next step a clean count.
+      if (currentNode.type === 'conditionIcpScore' && (lead.retry_count || 0) > 0) {
+        await supabase
+          .from('campaign_lead_progress')
+          .update({ retry_count: 0, updated_at: new Date().toISOString() })
+          .eq('id', lead.id);
+        lead.retry_count = 0;
+      }
 
       // Clear condition_entered_at when advancing past a condition node
       if (lead.condition_entered_at) {
@@ -1798,7 +1827,7 @@ async function evaluateCondition(
 
 const FILTER_STEP_LABELS: Record<string, string> = {
   verifyEmail: 'Verify Email',
-  conditionIcpScore: 'ICP Score check',
+  conditionIcpScore: 'If ICP Fit step',
   conditionConnection: 'Connection check',
   conditionOpenProfile: 'Open Profile check',
   conditionChannelAvailable: 'Channel availability check',
@@ -1816,7 +1845,7 @@ const FILTER_STEP_LABELS: Record<string, string> = {
 const FILTER_RESULT_LABELS: Record<string, string> = {
   risky: 'email came back risky (catch-all / unknown)',
   failed: 'email is invalid',
-  fail: 'score below threshold',
+  fail: 'not an ICP fit',
   notAccepted: 'connection not accepted',
   notReplied: 'no reply received',
   notOpened: 'email not opened',
@@ -1885,6 +1914,8 @@ async function evaluateConditionOpenProfile(
  */
 const CONDITION_RETRY_LATER = '__retry_later__';
 const CONDITION_RETRY_DELAY_MS = 60 * 60 * 1000;
+/** Hourly AI fit-check retries before the lead goes down Fail instead (one day). */
+const FIT_CHECK_MAX_RETRIES = 24;
 
 interface ChannelCheckContext {
   supabase: SupabaseClient<any>;
@@ -1960,7 +1991,10 @@ async function loadSmsPhone(ctx: ChannelCheckContext): Promise<string | null> {
  * them are connected. `configured: 0` means the campaign cannot use the channel at
  * all; configured but none active is an outage worth waiting out.
  */
-async function channelSenders(ctx: ChannelCheckContext, channel: RouteChannel) {
+/** Route channels whose sends use the campaign's Unipile accounts (Twilio WhatsApp Business does not). */
+type UnipileRouteChannel = Exclude<RouteChannel, 'whatsapp_business'>;
+
+async function channelSenders(ctx: ChannelCheckContext, channel: UnipileRouteChannel) {
   const cached = ctx.senders.get(channel);
   if (cached) return cached;
 
@@ -2057,7 +2091,7 @@ async function lookupUnipileProfile(
 
 async function checkSenderConnected(ctx: ChannelCheckContext, channel: unknown): Promise<CheckOutcome> {
   if (!UNIPILE_SENDER_CHANNELS.includes(channel as RouteChannel)) return 'no';
-  const senders = await channelSenders(ctx, channel as RouteChannel);
+  const senders = await channelSenders(ctx, channel as UnipileRouteChannel);
   return senders.active.length > 0 ? 'yes' : 'no';
 }
 
@@ -2275,18 +2309,19 @@ async function evaluateRouteByChannel(ctx: ChannelCheckContext, node: WorkflowNo
 
   for (const channel of routeOrder(node.data, ctx.lead.entry_context)) {
     const usesSender = requireSender && UNIPILE_SENDER_CHANNELS.includes(channel);
-    if (usesSender && (await channelSenders(ctx, channel)).configured === 0) continue;
+    if (usesSender && (await channelSenders(ctx, channel as UnipileRouteChannel)).configured === 0) continue;
     // SMS sends from the org's Twilio senders, not the campaign's Unipile accounts
     if (channel === 'sms' && requireSender && !(await hasActiveSmsSender(ctx.supabase, ctx.campaign.organization_id))) continue;
+    if (channel === 'whatsapp_business' && requireSender && !(await hasActiveMessagingSender(ctx.supabase, ctx.campaign.organization_id, 'whatsapp'))) continue;
 
     let outcome: CheckOutcome;
     if (verify && channel === 'linkedin') outcome = await checkLinkedInFound(ctx);
     else if (verify && channel === 'instagram') outcome = await checkInstagramFound(ctx);
     else if (verify && channel === 'whatsapp') outcome = await checkWhatsAppRegistered(ctx);
-    else if (channel === 'sms') outcome = (await loadSmsPhone(ctx)) ? 'yes' : 'no';
+    else if (channel === 'sms' || channel === 'whatsapp_business') outcome = (await loadSmsPhone(ctx)) ? 'yes' : 'no';
     else outcome = reachableOn((await loadCheckContact(ctx)).reach, channel) ? 'yes' : 'no';
 
-    if (outcome === 'yes' && usesSender && (await channelSenders(ctx, channel)).active.length === 0) {
+    if (outcome === 'yes' && usesSender && (await channelSenders(ctx, channel as UnipileRouteChannel)).active.length === 0) {
       outcome = 'retry';
     }
     // An outage on a higher-priority channel must not push the lead down a lower one.
@@ -2454,6 +2489,8 @@ async function executeSwitchChannel(
 /**
  * Check if the email was opened.
  * Queries campaign_action_log for email_opened events within the configured timeframe.
+ * Retired with the Email step: nothing writes email_opened, so this always returns
+ * 'notOpened'. The builder no longer offers it; opens are tracked on sequences.
  */
 async function evaluateConditionEmailOpened(
   supabase: SupabaseClient<any>,
@@ -2479,6 +2516,8 @@ async function evaluateConditionEmailOpened(
 /**
  * Check if a link in the email was clicked.
  * Queries campaign_action_log for email_clicked events within the configured timeframe.
+ * Retired with the Email step: nothing writes email_clicked, so this always returns
+ * 'notClicked'. The builder no longer offers it; clicks are tracked on sequences.
  */
 async function evaluateConditionEmailClicked(
   supabase: SupabaseClient<any>,
@@ -2552,6 +2591,12 @@ async function evaluateConditionIcpScore(
   lead: LeadProgress,
   node: WorkflowNode,
 ): Promise<string> {
+  // Plain-language fit ("Recruitment agency owners, 5-200 staff, US"): the
+  // same AI check and verdict cache as the enrollment filter. Match → pass,
+  // no match or can't tell → fail. Product scores below are the legacy path.
+  const fitText = ((node.data.fitText as string | undefined) ?? '').trim();
+  if (fitText) return evaluateFitText(campaign, lead, fitText);
+
   // Product resolution, most-specific first:
   //   1. the node's own productId
   //   2. the campaign-level icp_product_id
@@ -2587,6 +2632,51 @@ async function evaluateConditionIcpScore(
   // where the flow can score it or end). Avoids silently passing unscored leads.
   if (score === null) return 'fail';
   return score >= minScore ? 'pass' : 'fail';
+}
+
+/**
+ * Branch on whether the lead matches a plain-language description, via
+ * lead-fit-check (cached per contact + text, so a lead already checked by the
+ * enrollment filter with the same words is not re-checked). If the check
+ * can't run (AI or network error), the lead waits and retries instead of
+ * being routed to the fail branch on a transient error.
+ */
+const FIT_CHECK_TIMEOUT_MS = 25_000;
+
+async function evaluateFitText(
+  campaign: Campaign,
+  lead: LeadProgress,
+  fitText: string,
+): Promise<string> {
+  try {
+    const res = await fetch(`${Deno.env.get('SUPABASE_URL')}/functions/v1/lead-fit-check`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')}`,
+      },
+      body: JSON.stringify({
+        mode: 'check',
+        organizationId: campaign.organization_id,
+        contactIds: [lead.contact_id],
+        text: fitText,
+      }),
+      // Kept well under the processor's budget: the 120s per-campaign budget is
+      // only checked between leads and the function is killed at 150s. A
+      // timed-out check just retries the lead next hour.
+      signal: AbortSignal.timeout(FIT_CHECK_TIMEOUT_MS),
+    });
+    const body = await res.json().catch(() => ({}));
+    const verdict = body?.results?.[lead.contact_id]?.verdict as string | undefined;
+    if (!res.ok || !verdict) {
+      console.warn(`[Campaign Processor] fit check unavailable for ${lead.contact_id}: ${res.status} ${body?.error ?? ''}`);
+      return CONDITION_RETRY_LATER;
+    }
+    return verdict === 'match' ? 'pass' : 'fail';
+  } catch (e) {
+    console.warn(`[Campaign Processor] fit check failed for ${lead.contact_id}:`, e instanceof Error ? e.message : e);
+    return CONDITION_RETRY_LATER;
+  }
 }
 
 /**
@@ -2641,6 +2731,10 @@ async function evaluateVerifyEmail(
 
 /** Steps that send from the org's Twilio senders (messaging_senders) instead of a Unipile account. */
 const TWILIO_NODE_TYPES = new Set(['smsMessage', 'whatsappTemplate']);
+
+// crm_contacts.status / outreach_status values that mean "send nothing more".
+// Matches admit_campaign_trigger_event and initialize_campaign_leads.
+const SUPPRESSED_CONTACT_STATUSES = new Set(['unsubscribed', 'do_not_contact', 'bounced']);
 
 type TwilioOutcome =
   | { kind: 'sent'; sid: string; to: string; body: string }
@@ -2714,6 +2808,33 @@ async function executeAction(
   senderAccountId: string | null,
   dryRun?: boolean
 ): Promise<ActionResult> {
+  // The raw Email step is retired: it read the wrong body fields (manual emails went
+  // out blank), ignored the chosen mailbox, sent through Unipile with no unsubscribe,
+  // suppression, bounce or threading checks. Email from a campaign goes through
+  // "Enroll in Email Sequence" (sendToZapMail), which runs on the sequence sender.
+  // The builder no longer offers the step and won't activate a campaign with one;
+  // this stops one built through the API or MCP from sending.
+  if (node.type === 'email') {
+    const reason = 'The Email step is retired and did not send. Replace it with "Enroll in Email Sequence".';
+    await supabase.from('campaign_action_log').insert({
+      campaign_id: campaign.id,
+      progress_id: lead.id,
+      contact_id: lead.contact_id,
+      node_id: node.id,
+      node_type: node.type,
+      action_type: node.type,
+      channel: 'email',
+      status: 'skipped',
+      error_message: reason,
+      executed_at: new Date().toISOString(),
+    });
+    await supabase
+      .from('campaign_lead_progress')
+      .update({ status: 'skipped', current_node_id: node.id, error_message: reason, updated_at: new Date().toISOString() })
+      .eq('id', lead.id);
+    return { success: false, error: reason };
+  }
+
   // Get contact details for template variables
   const { data: contact } = await supabase
     .from('crm_contacts')
@@ -2723,6 +2844,37 @@ async function executeAction(
 
   if (!contact) {
     throw new Error('Contact not found');
+  }
+
+  // Send-time suppression backstop. The entry paths check this, but a person can
+  // unsubscribe, bounce or be marked do-not-contact while they wait between steps,
+  // and some enroll paths add people without checking. Same rule as
+  // admit_campaign_trigger_event: either status column counts. Covers every action,
+  // including the hand-off to an email sequence and the v2 send path below.
+  const suppressedAs = [contact.status, contact.outreach_status]
+    .find((s) => typeof s === 'string' && SUPPRESSED_CONTACT_STATUSES.has(s));
+  if (suppressedAs) {
+    const label = suppressedAs === 'do_not_contact' ? 'marked do not contact' : suppressedAs;
+    const reason = `Stopped: this person is ${label}. Nothing was sent.`;
+    if (!dryRun) {
+      await supabase.from('campaign_action_log').insert({
+        campaign_id: campaign.id,
+        progress_id: lead.id,
+        contact_id: lead.contact_id,
+        node_id: node.id,
+        node_type: node.type,
+        action_type: node.type,
+        channel: getNodeChannel(node),
+        status: 'skipped',
+        error_message: reason,
+        executed_at: new Date().toISOString(),
+      });
+      await supabase
+        .from('campaign_lead_progress')
+        .update({ status: 'skipped', current_node_id: node.id, error_message: reason, updated_at: new Date().toISOString() })
+        .eq('id', lead.id);
+    }
+    return { success: false, error: reason };
   }
 
   // Determine the channel for this node
@@ -3366,6 +3518,17 @@ async function executeAction(
         );
         break;
 
+      case 'sendToPlusVibe':
+        result = await executeSendToPlusVibe(
+          supabase,
+          campaign,
+          lead,
+          contact,
+          node,
+          templateContext
+        );
+        break;
+
       case 'sendToLeadConnector':
         result = await executeSendToLeadConnector(
           supabase,
@@ -3616,7 +3779,7 @@ async function executeAction(
       const nextNode = getNextNode(node.id, nodes, edges);
       updates.current_node_id = nextNode?.id || null;
       updates.status = nextNode ? 'in_progress' : 'completed';
-    } else if (['sendToSmartlead', 'sendToInstantly', 'sendToLeadConnector', 'sendToZapMail', 'handoffToAgent'].includes(node.type)) {
+    } else if (['sendToSmartlead', 'sendToInstantly', 'sendToPlusVibe', 'sendToLeadConnector', 'sendToZapMail', 'handoffToAgent'].includes(node.type)) {
       // Handoff actions (external email tools + AI agent takeover)
       const isReviewMode = node.data.requireReview && isPromptMode(node);
       if (isReviewMode) {
@@ -4521,12 +4684,12 @@ async function executeFindEmail(
     .from('api_keys')
     .select('provider, key_encrypted, metadata')
     .eq('organization_id', campaign.organization_id)
-    .in('provider', ['apollo', 'hunter', 'prospeo', 'moltsets']);
+    .in('provider', DATA_PROVIDER_IDS);
 
   if (!apiKeys || apiKeys.length === 0) {
     return {
       success: false,
-      error: 'ACA Discovery could not resolve the email and no legacy provider keys are configured. Either wait for Discovery to crawl this domain or add an Apollo / Hunter / Prospeo / MoltSets key in Settings > API Keys as a fallback.',
+      error: 'ACA Discovery could not resolve the email and no data provider keys are configured. Either wait for Discovery to crawl this domain or add a data provider key (QuickEnrich, GetLeads, BlitzAPI, Prospeo, MoltSets, Hunter or Apollo) in Settings > API Keys as a fallback.',
     };
   }
 
@@ -4569,6 +4732,24 @@ async function executeFindEmail(
         const linkedinUrl = contact.linkedin_url as string | undefined;
         if (linkedinUrl && linkedinUrl.includes('/in/')) {
           const result = await new MoltsetsAdapter().enrich(apiKey, { linkedinUrl }, ['email']);
+          email = result.success ? result.data.email || null : null;
+          completedLookup = result.success || result.error?.code === 'NOT_FOUND';
+        }
+      } else {
+        // Every other provider in the shared registry (QuickEnrich, BlitzAPI, GetLeads…) goes
+        // through its EnrichmentAdapter.
+        const adapter = DATA_PROVIDERS[keyEntry.provider]?.enrichment?.();
+        const website = String(contact.company_website || contact.website || '');
+        const input = {
+          firstName: (contact.first_name as string) || undefined,
+          lastName: (contact.last_name as string) || undefined,
+          fullName: [contact.first_name, contact.last_name].filter(Boolean).join(' ') || undefined,
+          companyName: (contact.company as string) || undefined,
+          companyDomain: website.replace(/^https?:\/\//i, '').replace(/^www\./i, '').split('/')[0] || undefined,
+          linkedinUrl: (contact.linkedin_url as string) || undefined,
+        };
+        if (adapter && adapter.canHandle(input, ['email'])) {
+          const result = await adapter.enrich(apiKey, input, ['email']);
           email = result.success ? result.data.email || null : null;
           completedLookup = result.success || result.error?.code === 'NOT_FOUND';
         }
@@ -4841,8 +5022,14 @@ async function executeHandoffToAgent(
   // thread: if the step before it was skipped there's no thread, and falling back to
   // the contact's latest conversation could hand over an unrelated LinkedIn/email one.
   const channel = typeof node.data.channel === 'string' ? node.data.channel : null;
+  // Entered from a positive reply: that reply's thread is the context the agent needs.
+  const reply = (lead.entry_context?.reply ?? null) as { conversationId?: string } | null;
+  const replyConversationId = typeof reply?.conversationId === 'string' ? reply.conversationId : null;
   let conversationId: string | null;
-  if (channel) {
+  if (channel === 'email' && replyConversationId) {
+    // A contact can have one email thread per mailbox; take the one they replied on.
+    conversationId = replyConversationId;
+  } else if (channel) {
     const { data } = await supabase
       .from('crm_conversations')
       .select('id')
@@ -4860,9 +5047,18 @@ async function executeHandoffToAgent(
 
   const agentProfileId = (node.data.agentProfileId as string | null | undefined) || campaign.agent_profile_id || null;
 
+  let metadata: Record<string, unknown> | undefined;
+  if (replyConversationId && replyConversationId !== conversationId) {
+    const { data: current } = await supabase.from('crm_conversations').select('metadata').eq('id', conversationId).maybeSingle();
+    const existing = (current?.metadata ?? {}) as Record<string, unknown>;
+    const linked = Array.isArray(existing.linked_conversation_ids) ? existing.linked_conversation_ids as string[] : [];
+    metadata = { ...existing, linked_conversation_ids: [...new Set([replyConversationId, ...linked])].slice(0, 3) };
+  }
+
   const { error } = await supabase
     .from('crm_conversations')
     .update({
+      ...(metadata ? { metadata } : {}),
       ai_enabled: true,
       agent_profile_id: agentProfileId,
       ai_paused_until: null,
@@ -6436,6 +6632,7 @@ function getNodeChannel(node: WorkflowNode): ChannelType | null {
     // Email tool handoff nodes (require email identity)
     case 'sendToSmartlead':
     case 'sendToInstantly':
+    case 'sendToPlusVibe':
     case 'sendToLeadConnector':
     case 'sendToZapMail':
       return 'email';
@@ -6916,6 +7113,99 @@ async function executeSendToInstantly(
 }
 
 /**
+ * Execute Send to PlusVibe handoff action
+ * Pushes lead with personalized email content to a PlusVibe campaign.
+ * A lead PlusVibe already has in the campaign counts as success
+ * (push-to-plusvibe returns success with alreadyInCampaign > 0).
+ */
+async function executeSendToPlusVibe(
+  supabase: SupabaseClient<any>,
+  campaign: Campaign,
+  lead: LeadProgress,
+  contact: Contact,
+  node: WorkflowNode,
+  context: TemplateContext
+): Promise<ActionResult> {
+  console.log(`[Campaign Processor] Executing sendToPlusVibe for contact ${contact.id}`);
+
+  const connectionId = node.data.connectionId as string;
+  const externalCampaignId = node.data.externalCampaignId as string;
+
+  if (!connectionId || !externalCampaignId) {
+    return { success: false, error: 'Missing PlusVibe connection or campaign ID in node configuration' };
+  }
+
+  // Resolve email content (manual or AI prompt mode)
+  const emailContent = await resolveEmailHandoffContent(
+    supabase, campaign, node, lead.variation_index, context,
+  );
+
+  if (!emailContent.personalizedSubject || !emailContent.personalizedBody) {
+    return { success: false, error: 'Missing email subject or body content' };
+  }
+
+  // If review mode is enabled, save sequence for review instead of pushing
+  if (node.data.requireReview && isPromptMode(node)) {
+    return await saveSequenceForReview(supabase, campaign, lead, contact, node, emailContent, 'plusvibe');
+  }
+
+  // Get contact email
+  const { data: contactDetails } = await supabase
+    .from('crm_contacts')
+    .select('primary_email, company, job_title, linkedin_url, phone, website')
+    .eq('id', contact.id)
+    .single();
+
+  if (!contactDetails?.primary_email) {
+    return { success: false, error: 'Contact has no email address for PlusVibe handoff' };
+  }
+
+  // Call push-to-plusvibe edge function (service-role client)
+  const { data: pushResult, error: pushError } = await supabase.functions.invoke('push-to-plusvibe', {
+    body: {
+      connectionId,
+      campaignId: externalCampaignId,
+      contact: {
+        id: contact.id,
+        email: contactDetails.primary_email,
+        firstName: contact.first_name,
+        lastName: contact.last_name,
+        company: contactDetails.company || contact.company,
+        jobTitle: contactDetails.job_title || contact.job_title,
+        linkedinUrl: contactDetails.linkedin_url,
+        phone: contactDetails.phone,
+        website: contactDetails.website,
+      },
+      personalizedSubject: emailContent.personalizedSubject,
+      personalizedBody: emailContent.personalizedBody,
+      customFields: emailContent.customFields,
+      progressId: lead.id,
+      internalCampaignId: campaign.id,
+      organizationId: campaign.organization_id,
+    },
+  });
+
+  if (pushError) {
+    const detail = await extractFunctionError(pushError);
+    console.error(`[Campaign Processor] PlusVibe push failed: ${detail}`);
+    return { success: false, error: detail };
+  }
+
+  if (!pushResult?.success && !(pushResult?.alreadyInCampaign > 0)) {
+    console.error(`[Campaign Processor] PlusVibe push failed: ${pushResult?.error}`);
+    return { success: false, error: pushResult?.error || 'Failed to push to PlusVibe' };
+  }
+
+  if (pushResult?.alreadyInCampaign > 0 && !(pushResult?.pushed > 0)) {
+    console.log(`[Campaign Processor] Lead ${contact.id} already in PlusVibe campaign ${externalCampaignId}; treating as success`);
+  } else {
+    console.log(`[Campaign Processor] Successfully pushed to PlusVibe campaign ${externalCampaignId}`);
+  }
+  // PlusVibe's add-leads response carries no lead id
+  return { success: true };
+}
+
+/**
  * Execute Send to LeadConnector handoff action
  * Pushes lead with personalized email content to GoHighLevel/LeadConnector
  */
@@ -7251,8 +7541,11 @@ async function processReplyClassification(
     const classifierModel = campaign.ai_message_config?.defaultModel || orgSettings?.default_llm_model || undefined;
 
     if (openRouterKey) {
+      const threadContext = lead.crm_conversation_id
+        ? await buildConversationThreadContext(supabase, lead.crm_conversation_id, inboundMessage?.id)
+        : '';
       classification = await classifyReply(
-        { from_email: '', subject: '', body_text: replyText },
+        { from_email: '', subject: '', body_text: replyText, thread_context: threadContext || undefined },
         openRouterKey,
         classifierModel,
       );
@@ -7310,11 +7603,7 @@ async function processReplyClassification(
     }
 
     if (conversationId) {
-      await supabase
-        .from('crm_conversations')
-        .update({ lead_intent: classification.intent })
-        .eq('id', conversationId)
-        .eq('organization_id', campaign.organization_id);
+      await setConversationIntentIfLatest(supabase, conversationId, inboundMessageId || null, classification.intent);
     }
 
     // 5. Evaluate follow-up rules (before stop conditions so auto_reply rules can fire)

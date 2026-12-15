@@ -77,8 +77,8 @@ export function needsIdeas(state: FuelState): boolean {
 /** Where to send someone to fix it: the review queue when approval is what's missing. */
 export function fuelAction(autopilotId: string, state: FuelState): { href: string; cta: string } {
   return state === "review"
-    ? { href: `/ideas?feed=${autopilotId}&view=review`, cta: "Review ideas" }
-    : { href: `/ideas?pick=${autopilotId}`, cta: "Give it ideas" };
+    ? { href: `/strategy/ideas?feed=${autopilotId}&view=review`, cta: "Review ideas" }
+    : { href: `/strategy/ideas?pick=${autopilotId}`, cta: "Give it ideas" };
 }
 
 export const FUEL_DOT: Record<FuelState, string> = {

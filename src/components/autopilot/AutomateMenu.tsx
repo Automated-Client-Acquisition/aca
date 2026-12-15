@@ -4,7 +4,7 @@ import { ChevronDown, Loader2, Plus, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useAutopilots, useUpdateAutopilot } from "@/hooks/useAutopilots";
-import { useConnectedAccounts } from "@/hooks/useConnectedAccounts";
+import { usePublishingAccounts } from "@/hooks/useScheduler";
 import { getPlatformConfig } from "@/components/autopilot/PlatformBadge";
 import { autopilotPath, autopilotsForBlueprint, newAutopilotPath } from "@/lib/blueprint-routes";
 import { describeSchedule } from "@/lib/autopilot-schedule";
@@ -38,7 +38,7 @@ export function AutomateMenu({
   const [adding, setAdding] = useState<string | null>(null);
   const { data: autopilots } = useAutopilots();
   const update = useUpdateAutopilot();
-  const { accounts } = useConnectedAccounts();
+  const { all: accounts } = usePublishingAccounts();
   const using = autopilotsForBlueprint(autopilots, blueprint.id);
   const others = (autopilots ?? []).filter((a) => a.status !== "archived" && !using.some((u) => u.id === a.id));
   const lead = using[0];
@@ -146,7 +146,7 @@ export function AutomateMenu({
           <p className="text-xs text-muted-foreground">Fix this blueprint's setup before it can go on autopilot.</p>
         )}
         <p className="text-xs text-muted-foreground">
-          All your autopilots are on <Link to="/autopilots" className="underline underline-offset-2" onClick={() => setOpen(false)}>Autopilots</Link>.
+          All your autopilots are on <Link to="/calendar/plans" className="underline underline-offset-2" onClick={() => setOpen(false)}>Autopilots</Link>.
         </p>
       </PopoverContent>
     </Popover>

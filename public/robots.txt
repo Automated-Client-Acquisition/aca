@@ -1,9 +1,54 @@
-# Every crawler, AI answer engines included (GPTBot, PerplexityBot, ClaudeBot,
-# Google-Extended, ChatGPT-User), may read the public site. A crawler that has its
-# own group ignores the "*" group, so there is deliberately only one group here.
-# The disallowed paths are the logged-in app, checkout/funnel steps and duplicates.
+# Search engines and AI answer engines may read every public page: the site,
+# the blog, the playbooks and the /best-* buyer's guides.
+#
+# A crawler that matches a named group ignores the "*" group, so the AI and
+# answer-engine crawlers get their own group below that repeats the same
+# disallowed paths (the logged-in app, checkout/funnel steps and duplicates)
+# and keeps /assets/ open so they can render the pages.
+
+# AI answer engines and the search indexes behind them
+# (ChatGPT, Claude, Perplexity, Gemini, Apple Intelligence, Copilot)
+User-agent: GPTBot
+User-agent: OAI-SearchBot
+User-agent: ChatGPT-User
+User-agent: ClaudeBot
+User-agent: Claude-SearchBot
+User-agent: Claude-User
+User-agent: PerplexityBot
+User-agent: Perplexity-User
+User-agent: Google-Extended
+User-agent: Applebot-Extended
+User-agent: Bingbot
+Allow: /
+Allow: /assets/
+Disallow: /auth
+Disallow: /settings
+Disallow: /campaigns/
+Disallow: /get-started
+Disallow: /sandbox
+Disallow: /access-cedric-github
+Disallow: /onboard/
+Disallow: /quote/
+Disallow: /autopilot-classic
+Disallow: /autopilots
+Disallow: /home-classic
+Disallow: /kit/order
+Disallow: /kit/vault
+Disallow: /kit/launch
+Disallow: /kit/welcome
+Disallow: /studio/order
+Disallow: /studio/vault
+Disallow: /studio/launch
+Disallow: /studio/welcome
+Disallow: /radar/order
+Disallow: /radar/vault
+Disallow: /radar/launch
+Disallow: /radar/welcome
+
+# Everyone else
 User-agent: *
 Allow: /
+Allow: /assets/
 Disallow: /auth
 Disallow: /settings
 Disallow: /campaigns/
@@ -30,6 +75,6 @@ Disallow: /radar/welcome
 
 Sitemap: https://www.automatedclientacquisition.com/sitemap.xml
 
-# LLM Context
-# See https://llmstxt.org for specification
-Llms-Txt: https://www.automatedclientacquisition.com/llms.txt
+# LLM context: https://www.automatedclientacquisition.com/llms.txt
+
+Sitemap: https://www.automatedclientacquisition.com/sitemap-reading.xml

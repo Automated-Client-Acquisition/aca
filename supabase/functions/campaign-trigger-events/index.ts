@@ -1,13 +1,12 @@
 import { ApiError, createResource, json, requireUuid, type Handler } from '../_shared/rest-api.ts';
 import { enqueueCampaignEntryEvent, CAMPAIGN_ENTRY_TYPES, type CampaignEntryType } from '../_shared/campaign-entry-events.ts';
 import { testCampaignEntryEvent } from '../_shared/campaign-entry-test.ts';
+import { canManageCampaigns, EntryReviewError, reviewCampaignEntryEvent } from '../_shared/campaign-entry-review.ts';
 
 async function canManage(supabase: Parameters<Handler>[0]['supabase'], caller: { organization_id: string; user_id: string; auth_method: string; scopes?: string[] }) {
   if (caller.auth_method === 'api_token' && !(caller.scopes || []).some(scope => ['cli', 'campaigns:write', 'admin:*', '*'].includes(scope))) throw new ApiError('Token requires campaigns:write', 403);
-  const { data: member, error } = await supabase.from('organization_members').select('role,permissions').eq('organization_id', caller.organization_id).eq('user_id', caller.user_id).maybeSingle();
-  if (error) throw new Error(error.message);
   // Match the app's organization permission model; an explicit member permission can grant campaign writes.
-  if (!member || (!['owner', 'admin'].includes(member.role) && !(Array.isArray(member.permissions) && member.permissions.some((p: string) => ['campaigns:write', 'manage_campaigns', 'admin:*', '*'].includes(p))))) throw new ApiError('Campaign management permission is required', 403);
+  if (!await canManageCampaigns(supabase, caller.organization_id, caller.user_id)) throw new ApiError('Campaign management permission is required', 403);
 }
 
 Deno.serve(createResource({
@@ -23,25 +22,16 @@ Deno.serve(createResource({
     if (body.action !== undefined && !['approve', 'ignore', 'test'].includes(body.action as string)) throw new ApiError('Unsupported action');
     if (body.action === 'approve' || body.action === 'ignore') {
       const eventId = requireUuid(body.eventId, 'eventId');
-      const { data: event, error } = await supabase.from('campaign_trigger_events').select('id,status,decision_state,campaign_id,account_id,context').eq('id', eventId).eq('organization_id', caller.organization_id).maybeSingle();
-      if (error) throw new Error(error.message);
-      if (!event) throw new ApiError('Event not found', 404);
-      if (body.campaignId && body.campaignId !== event.campaign_id) throw new ApiError('Event does not belong to this campaign', 404);
-      if (event.status !== 'review') throw new ApiError('Only events awaiting review can be reviewed', 409);
-      if (body.action === 'approve' && event.account_id && event.context?.invitationId) {
-        const { data: decision, error: decisionError } = await supabase.from('campaign_trigger_invite_decisions').select('state').eq('account_id', event.account_id).eq('invitation_id', event.context.invitationId).maybeSingle();
-        if (decisionError) throw new Error(decisionError.message);
-        if (decision && decision.state !== 'completed') throw new ApiError('The invitation outcome is uncertain. Check LinkedIn before continuing; this action cannot be retried automatically.', 409);
+      try {
+        const updated = await reviewCampaignEntryEvent(supabase, {
+          organizationId: caller.organization_id, userId: caller.user_id, eventId,
+          campaignId: (body.campaignId as string | undefined) ?? null, action: body.action,
+        });
+        return json({ success: true, event: updated });
+      } catch (error) {
+        if (error instanceof EntryReviewError) throw new ApiError(error.message, error.status);
+        throw error;
       }
-      const { data: updated, error: updateError } = await supabase.from('campaign_trigger_events').update({
-        status: body.action === 'approve' ? 'pending' : 'ignored',
-        reason: body.action === 'approve' ? 'Approved by an organization member; waiting for admission checks' : 'Ignored after review',
-        reviewed_by: caller.user_id, reviewed_at: new Date().toISOString(), lease_until: null,
-        ...(body.action === 'ignore' ? { processed_at: new Date().toISOString() } : {}),
-      }).eq('id', eventId).eq('organization_id', caller.organization_id).eq('status', 'review').select('*').maybeSingle();
-      if (updateError) throw new Error(updateError.message);
-      if (!updated) throw new ApiError('This event was already reviewed', 409);
-      return json({ success: true, event: updated });
     }
     const payload = body.event;
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new ApiError('event is required');

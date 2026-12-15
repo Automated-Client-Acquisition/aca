@@ -32,9 +32,9 @@ const corsHeaders = {
 
 // app.automatedclientacquisition.com has no live Vercel deployment (see
 // lifecycle-digest-tick / reply-notification-tick, fixed the same way) - www is the real app.
-const FROM = Deno.env.get("ONBOARDING_DRIP_FROM") ||
-  // Apex is unverified in Resend (403); only the `notifications.` subdomain sends.
-  fromAddress("cedric", "Cedric @ ACA");
+const PRIMARY_FROM = Deno.env.get("ONBOARDING_DRIP_FROM") || "Cedric <cedric@automatedclientacquisition.com>";
+const FALLBACK_FROM = fromAddress("cedric", "Cedric");
+const REPLY_TO = Deno.env.get("LEAD_NOTIFY_EMAIL") || Deno.env.get("SUPPORT_EMAIL") || "";
 
 interface AlertCtx {
   orgId: string;
@@ -75,20 +75,19 @@ interface Alert {
   html: (ctx: AlertCtx) => string;
 }
 
-// ─── Email shell (matches drip-tick styling) ────────────────────────────────
-const wrap = (innerHtml: string) => `
-<!doctype html>
-<html><body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; font-size:15px; line-height:1.55; color:#1a1a1a; background:#fafaf7; margin:0; padding:24px 0;">
-  <div style="max-width:540px; margin:0 auto; background:#fff; padding:32px 28px; border-radius:14px; border:1px solid #efeae0;">
+// ─── Email shell (personal plain-text style) ───────────────────────────────
+const wrap = (innerHtml: string) => `<!doctype html>
+<html><body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; font-size:14px; line-height:1.6; color:#111; margin:0; padding:16px;">
+  <div style="max-width:580px;">
     ${innerHtml}
-  </div>
-  <div style="max-width:540px; margin:14px auto 0; text-align:center; font-size:11px; color:#888;">
-    ACA · <a href="${APP_URL}/settings/notifications" style="color:#888;">manage emails</a>
+    <p style="margin-top:24px; font-size:11px; color:#888;">
+      <a href="${APP_URL}/settings?tab=notifications&pause=1" style="color:#888;text-decoration:underline;">Unsubscribe</a>
+    </p>
   </div>
 </body></html>`;
 
 const btn = (label: string, href: string) =>
-  `<a href="${href}" style="display:inline-block;padding:11px 22px;background:#D4361A;color:#fff;text-decoration:none;border-radius:999px;font-weight:600;font-size:14px;">${label} →</a>`;
+  `<a href="${href}" style="color:#111;text-decoration:underline;font-weight:500;">${label}</a>`;
 
 // ─── Triggers ──────────────────────────────────────────────────────────────
 const ALERTS: Alert[] = [
@@ -108,7 +107,7 @@ const ALERTS: Alert[] = [
       <ul style="padding-left:20px;line-height:1.75;">
         <li><strong>Paste a LinkedIn Sales Navigator URL</strong> - we'll pull the list in. Fastest if you already use Sales Nav.</li>
         <li><strong>Drop a CSV</strong> - names + companies + LinkedIn URLs. 5 minutes from spreadsheet to enrolled.</li>
-        <li><strong>Use our 123M B2B pool</strong> - filter by ICP attributes (role, company size, geo). Built-in.</li>
+        <li><strong>Search people in Tables</strong> - filter by role, industry, company size and country. Connect your QuickEnrich key in Settings first. <a href="${APP_URL}/tables/new/people">Open people search →</a></li>
       </ul>
       <p style="margin:24px 0;">${btn("Load 10 prospects now", `${APP_URL}/leads/lists`)}</p>
       <p style="font-size:13px;opacity:0.65;">Hit reply if something's blocking - I'll personally help unblock you.</p>
@@ -188,7 +187,7 @@ const ALERTS: Alert[] = [
       <p>Hi ${c.firstName || "there"},</p>
       <p>You have ${c.totalLeads} prospect${c.totalLeads === 1 ? "" : "s"} left in your campaign. Once they run through, your pipeline goes quiet until you load more.</p>
       <p>This is the moment most people accidentally pause their growth. Don't.</p>
-      <p>Load 20-50 fresh ones now so the sequence keeps shipping while you're sleeping. ACA's lead pool has 123M B2B contacts - filter by your ICP attributes and you'll have them queued in 5 minutes.</p>
+      <p>Load 20-50 fresh ones now so the sequence keeps shipping while you're sleeping. Search people in Tables by your ICP, or paste a Sales Nav URL, and you'll have them queued in minutes.</p>
       <p style="margin:24px 0;">${btn("Load next batch", `${APP_URL}/leads/lists`)}</p>
     `),
   },
@@ -419,12 +418,18 @@ async function sendEmail(to: string, subject: string, html: string): Promise<boo
     console.warn("[alerts] RESEND_API_KEY missing");
     return false;
   }
-  try {
-    const res = await fetch("https://api.resend.com/emails", {
+  const sendWith = (fromAddr: string) =>
+    fetch("https://api.resend.com/emails", {
       method: "POST",
       headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ from: FROM, to: [to], subject, html }),
+      body: JSON.stringify({ from: fromAddr, to: [to], subject, html, reply_to: REPLY_TO }),
     });
+  try {
+    let res = await sendWith(PRIMARY_FROM);
+    if (res.status === 403 && PRIMARY_FROM !== FALLBACK_FROM) {
+      console.warn("[alerts] apex sender 403, falling back to", FALLBACK_FROM);
+      res = await sendWith(FALLBACK_FROM);
+    }
     if (!res.ok) {
       console.error("[alerts] resend failed", res.status, await res.text());
       return false;

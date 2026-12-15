@@ -25,6 +25,8 @@ import { verifyProvisioningToken } from "../_shared/provisioning-token.ts";
 import { fetchLinkedInProfile, profileForPrompt } from "../_shared/linkedin-profile-fetch.ts";
 import { playbookLinkedInBlueprintName } from "../_shared/playbook-linkedin-blueprint.ts";
 import { APP_URL, OPS_ALERT_EMAIL, PUBLIC_SITE_URL, fromAddress } from "../_shared/site-config.ts";
+import { buildIcpLeadTable, openrouterLlm, mergeBuildState, seedOnboardingWorkflow } from "../_shared/onboarding-leads.ts";
+import { decodeHtmlEntities } from "../_shared/html-entities.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -149,16 +151,16 @@ async function fetchWebsiteText(url: string): Promise<string> {
     const titleMatch = html.match(/<title[^>]*>([^<]*)<\/title>/i);
     const descMatch = html.match(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']*)["']/i)
                    || html.match(/<meta[^>]+property=["']og:description["'][^>]+content=["']([^"']*)["']/i);
-    const title = titleMatch?.[1]?.trim() || "";
-    const desc = descMatch?.[1]?.trim() || "";
-    const body = html
+    // Titles and descriptions keep their entities ("Sales CRM &amp; Pipeline"):
+    // decode them, or the build screen and the prompts show them raw.
+    const title = decodeHtmlEntities(titleMatch?.[1] || "").replace(/\s+/g, " ").trim();
+    const desc = decodeHtmlEntities(descMatch?.[1] || "").replace(/\s+/g, " ").trim();
+    const body = decodeHtmlEntities(html
       .replace(/<script[^>]*>[\s\S]*?<\/script>/gi, " ")
       .replace(/<style[^>]*>[\s\S]*?<\/style>/gi, " ")
       .replace(/<nav[^>]*>[\s\S]*?<\/nav>/gi, " ")
       .replace(/<footer[^>]*>[\s\S]*?<\/footer>/gi, " ")
-      .replace(/<[^>]+>/g, " ")
-      .replace(/&nbsp;/g, " ")
-      .replace(/&amp;/g, "&")
+      .replace(/<[^>]+>/g, " "))
       .replace(/&[a-z]+;/gi, " ")
       .replace(/\s+/g, " ")
       .trim()
@@ -1150,14 +1152,24 @@ async function sendCompletionEmail(supabase: SupabaseClient<any>, jobId: string,
       Deno.env.get("SITE_URL") ||
       APP_URL;
 
-    // Deep-link straight to the actual deliverable, not a generic landing
-    // page. /jobs is the content-generation queue (unrelated) and doesn't
-    // even read ?onboarded=1 - it was the wrong "post-onboarding" redirect
-    // even before this email existed. The prospect list is the most
-    // concrete, immediately-useful thing generated, so land there.
-    const listId = await latestRowId(supabase, "lead_lists", ctx.orgId);
-    const redirectPath = listId ? `/leads/lists/${listId}` : `/jobs`;
-    const redirectTo = `${baseUrl}${redirectPath}?onboarded=1&jobId=${jobId}`;
+    // Check whether the workspace is still pending checkout. Sending a
+    // pending_checkout user to /tables/{id} bounces them through ProtectedRoute
+    // back to /get-started anyway, so send them directly to /get-started where
+    // their buyer table preview and checkout are waiting.
+    const { data: orgAccess } = await supabase
+      .from("organizations")
+      .select("subscription_status, stripe_subscription_id")
+      .eq("id", ctx.orgId)
+      .maybeSingle();
+    const isUnlocked = !!orgAccess?.stripe_subscription_id || ["active", "trialing"].includes(orgAccess?.subscription_status ?? "");
+
+    const { data: table } = await supabase.from("lead_lists").select("id")
+      .eq("organization_id", ctx.orgId).eq("source_type", "table").eq("source_config->>built_by", "onboarding")
+      .limit(1).maybeSingle();
+    const listId = (table?.id as string | undefined) || await latestRowId(supabase, "lead_lists", ctx.orgId);
+    const redirectTo = isUnlocked
+      ? `${baseUrl}${table?.id ? `/tables/${table.id}` : listId ? `/leads/lists/${listId}` : `/tables`}?onboarded=1&jobId=${jobId}`
+      : `${baseUrl}/get-started`;
 
     const { data: linkData, error: linkErr } = await supabase.auth.admin.generateLink({
       type: "magiclink",
@@ -1174,57 +1186,43 @@ async function sendCompletionEmail(supabase: SupabaseClient<any>, jobId: string,
       console.log("[generate-playbook-artifacts] no RESEND_API_KEY, skipping delivery email to", ctx.email);
       return;
     }
-    const from = Deno.env.get("LEAD_NOTIFY_FROM") || fromAddress("noreply");
-    const founderEmail = Deno.env.get("LEAD_NOTIFY_EMAIL") || OPS_ALERT_EMAIL;
+    const primaryFrom = Deno.env.get("FOUNDER_EMAIL_FROM") || "Cedric <cedric@automatedclientacquisition.com>";
+    const fallbackFrom = fromAddress("cedric", "Cedric");
+    const replyTo = Deno.env.get("LEAD_NOTIFY_EMAIL") || Deno.env.get("SUPPORT_EMAIL") || "";
     const first = (ctx.fullName || "").trim().split(" ")[0];
     const icp = ctx.icps[0];
+    const domain = (ctx.website || "").replace(/^https?:\/\//i, "").replace(/^www\./i, "").replace(/\/.*$/, "");
 
-    const html = `<!doctype html><html><body style="margin:0;padding:0;background:#F2EEE6;">
-  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#F2EEE6;padding:28px 0;">
-    <tr><td align="center">
-      <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;background:#fff;border:1px solid #C9C2AE;border-radius:14px;overflow:hidden;">
-        <tr><td style="padding:28px 32px 0;">
-          <img src="${PUBLIC_SITE_URL}/logo.svg" alt="ACA" width="120" height="45" style="display:block;height:45px;width:auto;border:0;outline:none;" />
-        </td></tr>
-        <tr><td style="padding:22px 32px 0;">
-          <div style="font:600 13px/1 'JetBrains Mono',ui-monospace,monospace;letter-spacing:0.12em;text-transform:uppercase;color:#D4361A;">Your playbook is ready</div>
-          <div style="font:600 27px/1.25 Georgia,'Times New Roman',serif;color:#15140F;margin-top:10px;">${first ? `${escapeHtmlLocal(first)}, it's built.` : "It's built."}</div>
-        </td></tr>
-        <tr><td style="padding:16px 32px 0;">
-          <div style="font:400 15px/1.6 -apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;color:#6B6759;">
-            Your buyer profile, outbound sequence, 60-day plan, and a starter list of in-market prospects are live in your workspace - not a static doc, an actual system.
-          </div>
-        </td></tr>
-        ${icp?.name ? `<tr><td style="padding:22px 32px 0;">
-          <div style="border:1px solid #C9C2AE;border-radius:10px;padding:16px 18px;background:#FBFAF6;">
-            <div style="font:600 11px/1 'JetBrains Mono',ui-monospace,monospace;letter-spacing:0.1em;text-transform:uppercase;color:#6B6759;margin-bottom:6px;">Your buyer</div>
-            <div style="font:600 16px/1.4 Georgia,serif;color:#15140F;">${escapeHtmlLocal(icp.name)}</div>
-          </div>
-        </td></tr>` : ""}
-        <tr><td style="padding:26px 32px 6px;">
-          <a href="${escapeHtmlLocal(magicLink)}" style="display:inline-block;background:#D4361A;color:#fff;font:600 16px/1 -apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;padding:16px 30px;border-radius:8px;text-decoration:none;">${listId ? "See your prospect list" : "Open your workspace"} &#8594;</a>
-        </td></tr>
-        <tr><td style="padding:22px 32px 26px;background:#FBFAF6;border-top:1px solid #C9C2AE;">
-          <div style="font:400 12px/1.6 -apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;color:#6B6759;">
-            No password needed, this link signs you in directly. Questions? Just reply, it reaches me personally.
-          </div>
-        </td></tr>
-      </table>
-    </td></tr>
-  </table>
-  </body></html>`;
+    const html = `<!doctype html><html><body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;font-size:14px;line-height:1.6;color:#111;margin:0;padding:16px;">
+<div style="max-width:580px;">
+<p>Hey ${first ? escapeHtmlLocal(first) : "there"},</p>
+<p>Just saw you ran ${domain ? escapeHtmlLocal(domain) : "your site"} through ACA.</p>
+<p>Your buyer profile${icp?.name ? ` (${escapeHtmlLocal(icp.name)})` : ""} and 100 matching prospects with draft emails + LinkedIn notes are ready.</p>
+<p>Here is your direct link back to it:<br><a href="${escapeHtmlLocal(magicLink)}" style="color:#111;text-decoration:underline;">Open my buyer list</a></p>
+<p>If the targeting looks off at all, just reply here and tell me who you actually want to reach. I read every reply and can tune it for you.</p>
+<p>- Cedric</p>
+</div>
+</body></html>`;
 
-    const res = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${resendKey}`, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        from,
-        to: [ctx.email],
-        subject: first ? `${first}, your playbook is ready` : "Your playbook is ready",
-        html,
-        reply_to: founderEmail,
-      }),
-    });
+    const subject = first ? `${first}, pulled your buyer list` : "Pulled your buyer list";
+    const sendWith = async (fromAddr: string) =>
+      fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${resendKey}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          from: fromAddr,
+          to: [ctx.email],
+          subject,
+          html,
+          reply_to: replyTo,
+        }),
+      });
+
+    let res = await sendWith(primaryFrom);
+    if (res.status === 403 && primaryFrom !== fallbackFrom) {
+      console.warn("[generate-playbook-artifacts] apex sender 403, falling back to", fallbackFrom);
+      res = await sendWith(fallbackFrom);
+    }
     if (!res.ok) {
       console.error(`[generate-playbook-artifacts] delivery email send failed ${res.status}:`, await res.text());
     }
@@ -1245,8 +1243,59 @@ function escapeHtmlLocal(s: string): string {
 // ─── HANDLER ───────────────────────────────────────────────────────────────
 const ARTIFACT_KEYS = [
   "icp", "product", "knowledge", "audit", "sequence",
-  "blueprint", "campaign", "content_plan", "agent", "strategy", "leads",
+  "blueprint", "campaign", "content_plan", "agent", "strategy", "leads", "workflow",
 ];
+
+// Platform QuickEnrich searches at signup are free, but cap them anyway: per
+// IP per day and across all signups per day, so a bot wave can't run up our
+// LLM bill (each build writes 25 messages) or get our key rate-limited.
+async function allowPlatformSearch(supabase: SupabaseClient<any>, ip: string): Promise<boolean> {
+  const limits = [
+    { key: `qe_onboarding:ip:${ip}`, limit: 5, windowSeconds: 86400 },
+    { key: "qe_onboarding:global", limit: 400, windowSeconds: 86400 },
+  ];
+  for (const l of limits) {
+    const { data: allowed, error } = await supabase.rpc("check_provisioning_rate_limit", {
+      p_key: l.key, p_limit: l.limit, p_window_seconds: l.windowSeconds,
+    });
+    if (error) { console.warn("[generate-playbook-artifacts] search cap check failed, allowing:", error.message); continue; }
+    if (allowed === false) { console.warn(`[generate-playbook-artifacts] platform search capped: ${l.key}`); return false; }
+  }
+  return true;
+}
+
+/** The ICP table, or the signals starter list if the platform search can't run. */
+async function genLeads(supabase: SupabaseClient<any>, ctx: JobContext, openrouterKey: string, ip: string) {
+  const icp = ctx.icps[0];
+  if (icp && await allowPlatformSearch(supabase, ip)) {
+    try {
+      await buildIcpLeadTable({
+        supabase, orgId: ctx.orgId, jobId: ctx.jobId,
+        icp: { id: icp.id, name: icp.name, summary: icp.summary, industry: icp.industry, roles: icp.roles, pains: icp.pains, desires: icp.desires },
+        seller: { fullName: ctx.fullName, website: ctx.website, scrapedSite: ctx.scrapedSite },
+        llm: openrouterLlm(openrouterKey),
+      });
+      return;
+    } catch (e) {
+      console.error("[generate-playbook-artifacts] ICP table failed, falling back to the starter list:", e);
+      await mergeBuildState(supabase, ctx.jobId, { phase: "fallback", table_error: e instanceof Error ? e.message.slice(0, 300) : String(e) });
+    }
+  } else {
+    // No ICP, or this IP / the day hit the platform search cap: the live
+    // screen must hear it's the starter list, or it waits on "Searching".
+    await mergeBuildState(supabase, ctx.jobId, { phase: "fallback", table_error: icp ? "platform search cap reached" : "no ICP" });
+  }
+  await genStarterLeads(supabase, ctx, openrouterKey);
+}
+
+/** What the live build screen shows first: their site's title, description and domain. */
+function siteSummary(website: string | undefined, scraped: string | undefined) {
+  const text = scraped || "";
+  const title = text.match(/^# (.+)$/m)?.[1]?.trim() || "";
+  const description = text.match(/^> (.+)$/m)?.[1]?.trim() || "";
+  const domain = (website || "").replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, "").toLowerCase();
+  return { title: title.slice(0, 140), description: description.slice(0, 300), domain, read: !!text };
+}
 
 async function runJob(
   supabase: SupabaseClient<any>,
@@ -1254,6 +1303,7 @@ async function runJob(
   orgId: string,
   openrouterKey: string,
   alreadyDone: Record<string, string>,
+  ip = "unknown",
 ) {
   // A task counts as already handled if a PRIOR invocation of this job marked
   // it done/skipped. Re-running a "done" task on every retry doesn't just
@@ -1264,6 +1314,7 @@ async function runJob(
 
   try {
     const ctx = await loadContext(supabase, jobId, orgId);
+    await mergeBuildState(supabase, jobId, { site: siteSummary(ctx.website, ctx.scrapedSite), phase: "profiling" });
 
     // ICP must run first - every downstream artifact reads ctx.icps[0]. If
     // ICP stays as the placeholder, sequences/blueprint/agent/strategy come
@@ -1294,7 +1345,7 @@ async function runJob(
       { key: "content_plan", fn: () => genContentPlan(supabase, ctx, openrouterKey) },
       { key: "agent",        fn: () => genAgent(supabase, ctx, openrouterKey) },
       { key: "strategy",     fn: () => genStrategy(supabase, ctx, openrouterKey) },
-      { key: "leads",        fn: () => genStarterLeads(supabase, ctx, openrouterKey) },
+      { key: "leads",        fn: () => genLeads(supabase, ctx, openrouterKey, ip) },
     ];
 
     await Promise.all(parallelTasks.map(async (t) => {
@@ -1323,6 +1374,20 @@ async function runJob(
       } catch (e) {
         console.error("[generate-playbook-artifacts] campaign failed:", e);
         await markTask(supabase, jobId, "campaign", "failed");
+      }
+    }
+
+    // Draft workflow that sends table leads into the sequence above. Runs on
+    // the workspace's own keys once they publish it.
+    if (!isHandled("workflow")) {
+      try {
+        await markTask(supabase, jobId, "workflow", "running");
+        const sequenceId = await latestRowId(supabase, "email_sequences", orgId);
+        await seedOnboardingWorkflow(supabase, orgId, jobId, sequenceId);
+        await markTask(supabase, jobId, "workflow", "done");
+      } catch (e) {
+        console.error("[generate-playbook-artifacts] workflow failed:", e);
+        await markTask(supabase, jobId, "workflow", "failed");
       }
     }
 
@@ -1408,7 +1473,8 @@ Deno.serve(async (req) => {
     // immediately. Without this the browser holds the request open for ~60s
     // and any cold start / network blip silently aborts the whole job
     // (previously left users stuck on "Profiling your buyer" forever).
-    const jobPromise = runJob(supabase, payload.jobId, payload.organizationId, openrouterKey, alreadyDone);
+    const ip = req.headers.get("x-forwarded-for")?.split(",")[0].trim() || req.headers.get("cf-connecting-ip") || "unknown";
+    const jobPromise = runJob(supabase, payload.jobId, payload.organizationId, openrouterKey, alreadyDone, ip);
     const edgeRuntime = (globalThis as { EdgeRuntime?: { waitUntil: (p: Promise<unknown>) => void } }).EdgeRuntime;
     if (edgeRuntime?.waitUntil) {
       edgeRuntime.waitUntil(jobPromise);

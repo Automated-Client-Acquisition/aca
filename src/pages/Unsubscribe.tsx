@@ -1,5 +1,7 @@
-import { useSearchParams } from "react-router-dom";
-import { CheckCircle2, XCircle } from "lucide-react";
+import { Link, useSearchParams } from "react-router-dom";
+import { ArrowLeft, CheckCircle2, XCircle } from "lucide-react";
+import "@/styles/aca-home.css";
+import "@/styles/marketing-system.css";
 
 const Unsubscribe = () => {
   const [searchParams] = useSearchParams();
@@ -7,32 +9,53 @@ const Unsubscribe = () => {
   const isSuccess = status === "success";
 
   return (
-    <div className="min-h-screen bg-background flex items-center justify-center p-5">
-      <div className="bg-card rounded-xl p-12 max-w-md w-full text-center shadow-sm border">
-        {isSuccess ? (
-          <>
-            <CheckCircle2 className="h-14 w-14 text-green-500 mx-auto mb-6" />
-            <h1 className="text-2xl font-semibold text-foreground mb-3">
-              You have been unsubscribed
-            </h1>
-            <p className="text-muted-foreground">
-              You will no longer receive emails from this sender.
+    <div className="aca-marketing aca-auth-shell aca-auth-shell--unified">
+      <div className="aca-auth-nav-wrap">
+        <header className="aca-auth-nav">
+          <div className="aca-auth-nav__inner">
+            <Link to="/" className="aca-auth-nav__brand" aria-label="ACA home">
+              <img src="/logo.svg" alt="ACA" width="76" height="28" />
+            </Link>
+            <div className="aca-auth-nav__right">
+              <Link to="/" className="aca-auth-nav__btn aca-auth-nav__btn--ghost">
+                <ArrowLeft size={14} />
+                <span>Home</span>
+              </Link>
+            </div>
+          </div>
+        </header>
+      </div>
+
+      <div className="aca-auth-center">
+        <div className="aca-auth-bezel">
+          <div className="aca-auth-card" style={{ textAlign: "center" }}>
+            <div style={{ display: "flex", justifyContent: "center", padding: "6px 0 18px" }}>
+              {isSuccess ? (
+                <CheckCircle2 className="h-11 w-11" style={{ color: "#157347" }} />
+              ) : (
+                <XCircle className="h-11 w-11" style={{ color: "#d9462f" }} />
+              )}
+            </div>
+            {isSuccess ? (
+              <>
+                <h1>You have been <em>unsubscribed</em>.</h1>
+                <p className="aca-auth-sub">
+                  You will no longer receive emails from this sender.
+                </p>
+              </>
+            ) : (
+              <>
+                <h1>Link invalid or <em>expired</em>.</h1>
+                <p className="aca-auth-sub">
+                  This unsubscribe link is invalid or has already expired.
+                </p>
+              </>
+            )}
+            <p style={{ fontSize: 12.5, color: "#686863", margin: 0 }}>
+              You can safely close this page.
             </p>
-          </>
-        ) : (
-          <>
-            <XCircle className="h-14 w-14 text-destructive mx-auto mb-6" />
-            <h1 className="text-2xl font-semibold text-foreground mb-3">
-              Something went wrong
-            </h1>
-            <p className="text-muted-foreground">
-              This unsubscribe link is invalid or has expired.
-            </p>
-          </>
-        )}
-        <p className="text-sm text-muted-foreground/60 mt-8">
-          You can close this page.
-        </p>
+          </div>
+        </div>
       </div>
     </div>
   );

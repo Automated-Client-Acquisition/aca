@@ -589,7 +589,7 @@ function KeywordInput({
         </Badge>
       ))}
       <input
-        className="h-6 min-w-[7rem] flex-1 bg-transparent outline-none placeholder:text-muted-foreground"
+        className="h-6 min-w-[7rem] flex-1 bg-transparent outline-none focus-visible:ring-0 placeholder:text-muted-foreground"
         placeholder={values.length ? "Add another…" : placeholder}
         value={draft}
         onChange={(e) => {

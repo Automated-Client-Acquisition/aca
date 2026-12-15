@@ -192,27 +192,27 @@ export const PACK_CATALOG: PackCatalogEntry[] = [
   {
     key: "unipile_inbound",
     tier: "signal",
-    label: "LinkedIn Inbound",
+    label: "Your audience",
     description:
-      "New followers, fresh connections, post engagers, and pending invites who aren't in your CRM yet — pulled live from your LinkedIn account. Real-time via webhook, no credits used.",
+      "New followers, fresh connections and pending invites who aren't in your CRM yet, pulled live from your LinkedIn account. Real-time, no credits used. Reactors on posts you list are scraped with Apify (about $0.002 per reactor).",
     defaultCadence: "daily",
-    sources: ["Your connected LinkedIn account: followers, relations, post reactors, pending invites"],
+    sources: ["Your connected LinkedIn account: followers, relations, pending invites", "harvestapi/linkedin-post-reactions (post reactors)"],
   },
   {
     key: "linkedin_post_engagement",
     tier: "signal",
-    label: "Competitor & Creator Monitor",
+    label: "Competitor audience",
     description:
-      "List the LinkedIn profiles you want to watch — competitors, thought leaders, customers, your own. Each refresh, your connected LinkedIn account auto-scans their recent posts and surfaces every reactor and commenter. No per-result fees. (Specific post URLs are supported too for one-off captures.)",
+      "People who comment on or react to posts by the competitors and creators you pick. Each run scans their new posts and adds every commenter and reactor to your table as a person, with what they said. Single post URLs work too.",
     defaultCadence: "weekly",
-    sources: ["Your connected LinkedIn account (via Unipile): /users/{id}/posts, /posts/{id}/reactions, /posts/{id}/comments"],
+    sources: ["harvestapi/linkedin-profile-posts", "harvestapi/linkedin-post-reactions", "harvestapi/linkedin-post-comments"],
   },
   {
     key: "linkedin_post_intent",
     tier: "signal",
-    label: "LinkedIn Topic Intent",
+    label: "Topic intent",
     description:
-      "Keyword search across recent LinkedIn posts — finds individuals posting publicly about pain points you solve. ~$0.005 per matched post.",
+      "People posting on LinkedIn about the problem you solve, found by keyword search across recent posts. About $0.005 per matched post.",
     defaultCadence: "weekly",
     sources: ["harvestapi/linkedin-post-search"],
   },
@@ -1701,6 +1701,7 @@ const CAMPAIGN_EMAIL_NODE_TYPES = new Set([
   "email",
   "sendToSmartlead",
   "sendToInstantly",
+  "sendToPlusVibe",
   "sendToLeadConnector",
   "sendToZapMail",
 ]);

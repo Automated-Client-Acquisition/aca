@@ -1,6 +1,7 @@
 import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
+import { differenceInCalendarDays, format } from "date-fns";
 import type { MailboxStatus } from "@/types/email";
 import {
   getDerivedMailboxStatus,
@@ -34,6 +35,8 @@ interface MailboxHealthBadgeProps {
    */
   warmupEnabled?: boolean;
   warmupDay?: number | null;
+  /** `mailbox.warmup_start_date`, for the tooltip's calendar context. */
+  warmupStartDate?: string | null;
   className?: string;
 }
 
@@ -80,6 +83,7 @@ export function MailboxHealthBadge({
   showHealthScore = true,
   warmupEnabled,
   warmupDay,
+  warmupStartDate,
   className,
 }: MailboxHealthBadgeProps) {
   // When imapConnected is omitted, default to true so the raw status passes through.
@@ -119,7 +123,9 @@ export function MailboxHealthBadge({
           stillWarming ? warmupConfig.dotColor : config.dotColor
         )}
       />
-      {stillWarming ? `Warming · ${warmupDay ?? 0}/${WARMUP_GRADUATION_DAY}` : config.label}
+      {stillWarming
+        ? `Warming · ${warmupDay ?? 0}/${WARMUP_GRADUATION_DAY} sending days`
+        : config.label}
     </Badge>
   );
 
@@ -132,7 +138,15 @@ export function MailboxHealthBadge({
             <TooltipContent side="top" className="max-w-[16rem] text-xs leading-relaxed">
               Connected and able to send — you can select it for a campaign today. It is still
               building reputation in the warmup mesh, so auto-selected sending pools skip it until
-              day {WARMUP_GRADUATION_DAY} of verified delivery with health ≥ 70%.
+              it has {WARMUP_GRADUATION_DAY} sending days with health ≥ 70%. A sending day is a day
+              it delivered a warmup email, so the count runs behind the calendar
+              {warmupStartDate
+                ? ` (warmup started ${format(new Date(warmupStartDate), "MMM d")}, ${Math.max(
+                    0,
+                    differenceInCalendarDays(new Date(), new Date(warmupStartDate)),
+                  )} calendar days ago)`
+                : ""}
+              . Open the mailbox's Warmup tab for its pace and estimated ready date.
             </TooltipContent>
           </Tooltip>
         </TooltipProvider>

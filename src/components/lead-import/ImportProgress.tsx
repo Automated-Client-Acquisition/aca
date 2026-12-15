@@ -1,10 +1,10 @@
 import { Progress } from "@/components/ui/progress";
 import { Button } from "@/components/ui/button";
-import { CheckCircle2, Loader2, AlertCircle, ArrowRight, Info } from "lucide-react";
+import { CheckCircle2, Loader2, AlertCircle, ArrowRight, Info, Clock } from "lucide-react";
 import type { SkipReasons } from "@/hooks/useCSVImportJob";
 
 interface ImportProgressProps {
-  status: "idle" | "importing" | "complete" | "error";
+  status: "idle" | "queued" | "importing" | "complete" | "error";
   progress: number;
   totalRows: number;
   importedCount: number;
@@ -39,6 +39,17 @@ export function ImportProgress({
             <h3 className="text-lg font-semibold mb-2">Importing contacts...</h3>
             <p className="text-sm text-muted-foreground">
               Processing your CSV file in the background
+            </p>
+          </>
+        )}
+
+        {status === "queued" && (
+          <>
+            <Clock className="h-12 w-12 text-muted-foreground mx-auto mb-4" />
+            <h3 className="text-lg font-semibold mb-2">Queued</h3>
+            <p className="text-sm text-muted-foreground">
+              Your import starts as soon as the import already running in this workspace finishes.
+              You can leave this page.
             </p>
           </>
         )}
@@ -130,7 +141,7 @@ export function ImportProgress({
       )}
 
       {/* Navigation options for importing state */}
-      {status === "importing" && onNavigateAway && (
+      {(status === "importing" || status === "queued") && onNavigateAway && (
         <div className="pt-4 border-t">
           <div className="text-center mb-4">
             <p className="text-sm text-muted-foreground">

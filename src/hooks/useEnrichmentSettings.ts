@@ -2,10 +2,20 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { toast } from "sonner";
+import { DATA_PROVIDER_IDS } from "@/lib/data-providers";
 
 /**
  * Enrichment settings stored in organization settings
  */
+/**
+ * Priority order with every connected provider in it: a saved order from before a provider existed
+ * keeps its order, and providers it doesn't mention are tried after, in registry order.
+ */
+export function fullProviderOrder(priority: readonly string[] | undefined): string[] {
+  const saved = (priority ?? []).filter((p) => (DATA_PROVIDER_IDS as readonly string[]).includes(p));
+  return [...saved, ...DATA_PROVIDER_IDS.filter((p) => !saved.includes(p))];
+}
+
 export interface EnrichmentSettings {
   providerPriority: string[]; // Order of providers to try
   defaultEnrichmentType: "email" | "phone" | "email,phone" | "full";
@@ -23,7 +33,8 @@ export const DEFAULT_ENRICHMENT_SETTINGS: EnrichmentSettings = {
   // should only be tried after the uncapped waterfall providers miss.
   // QuickEnrich sits before MoltSets: similar waterfall role but name+company fallback
   // makes it more broadly applicable than LI-only MoltSets.
-  providerPriority: ["apollo", "prospeo", "quickenrich", "moltsets"],
+  // GetLeads and BlitzAPI join after QuickEnrich; Hunter (email only, name + domain) goes last.
+  providerPriority: ["apollo", "prospeo", "quickenrich", "getleads", "blitzapi", "moltsets", "hunter"],
   defaultEnrichmentType: "email,phone",
   autoEnrichOnImport: false,
   autoEnrichBeforeCampaign: false,
@@ -49,7 +60,7 @@ export function useEnrichmentProviders() {
         .from("api_keys")
         .select("id, provider, is_valid, key_hint, created_at")
         .eq("organization_id", currentOrganization.id)
-        .in("provider", ["apollo", "prospeo", "moltsets", "quickenrich"]);
+        .in("provider", DATA_PROVIDER_IDS);
 
       if (error) throw error;
 
@@ -89,10 +100,9 @@ export function useEnrichmentSettings() {
       const settings = data?.settings as Record<string, unknown> | null;
       const enrichmentSettings = settings?.enrichment as Partial<EnrichmentSettings> | undefined;
 
-      return {
-        ...DEFAULT_ENRICHMENT_SETTINGS,
-        ...enrichmentSettings,
-      };
+      const merged = { ...DEFAULT_ENRICHMENT_SETTINGS, ...enrichmentSettings };
+      // A saved order from before a provider existed still lists every provider.
+      return { ...merged, providerPriority: fullProviderOrder(merged.providerPriority) };
     },
     enabled: !!currentOrganization,
   });

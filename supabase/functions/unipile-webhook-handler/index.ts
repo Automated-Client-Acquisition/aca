@@ -9,12 +9,13 @@ import {
 } from '../_shared/icp-scorer.ts';
 import { buildLeadDmMessage } from '../_shared/lead-magnet-link.ts';
 import { findNodeById, getNextNode, WorkflowNode, WorkflowEdge } from '../_shared/workflow-utils.ts';
-import { classifyReply } from '../_shared/reply-classifier.ts';
+import { classifyReply, buildConversationThreadContext, setConversationIntentIfLatest } from '../_shared/reply-classifier.ts';
 import { processAutopilot } from '../_shared/conversation-autopilot.ts';
 import { sanitizeMessageContent } from '../_shared/sanitize-message-content.ts';
 import { checkUnipileWebhookSecret } from '../_shared/unipile-webhook-auth.ts';
 import { enqueueCampaignEntryEvent } from '../_shared/campaign-entry-events.ts';
 import { isUnipileSelfMessage } from '../_shared/campaign-entry-source-adapters.ts';
+import { backfillSenderProfile } from '../_shared/contact-sender-profile.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -359,6 +360,12 @@ async function handleMessageReceived(
 
   // Define senderName at outer scope so it's available for both contact creation and AI chatbot check
   const senderName = (sender?.attendee_name as string) || String(senderId);
+  // Set by the v2 webhook: Instagram DMs carry only a numeric id, LinkedIn ones no picture.
+  const senderHandle = (sender?.attendee_username as string) || null;
+  const senderAvatar = (sender?.attendee_picture_url as string) || null;
+  const senderProfileUrl = (sender?.attendee_profile_url as string) || null;
+  const senderInstagramUrl = channelType === 'instagram' ? senderProfileUrl : null;
+  const senderLinkedinUrl = channelType === 'linkedin' ? senderProfileUrl : null;
 
   // Find contact by platform identity
   let contactId: string | null = null;
@@ -427,6 +434,9 @@ async function handleMessageReceived(
           display_name: senderName,
           source: channelType,
           status: 'active',
+          ...(senderAvatar ? { avatar_url: senderAvatar } : {}),
+          ...(senderInstagramUrl ? { instagram_url: senderInstagramUrl } : {}),
+          ...(senderLinkedinUrl ? { primary_linkedin_url: senderLinkedinUrl } : {}), // linkedin_url is generated from it
         })
         .select('id')
         .single();
@@ -444,7 +454,8 @@ async function handleMessageReceived(
         contact_id: contactId,
         channel: channelType,
         platform_user_id: String(senderId),
-        platform_username: senderName,
+        platform_username: senderHandle ?? senderName,
+        ...(senderAvatar ? { platform_avatar_url: senderAvatar } : {}),
         linked_account_ids: accountId ? [accountId] : [],
         raw_connection_data: accountId ? {
           [accountId]: {
@@ -478,6 +489,19 @@ async function handleMessageReceived(
   if (!contactId) {
     console.log(`[Unipile Webhook] No contact found and no org to create one for sender ${senderId}`);
     return { processed: false, campaignsStopped: 0, reason: 'Contact not found, no org context' };
+  }
+
+  // Contacts created before the sender lookup existed are named after their numeric id: fill in
+  // the real name, avatar and profile link the first time they write again. Never overwrite a name
+  // or avatar someone set.
+  if (senderHandle || senderAvatar) {
+    await backfillSenderProfile(supabase, contactId, String(senderId), channelType, {
+      name: senderName !== String(senderId) ? senderName : null,
+      handle: senderHandle,
+      avatar: senderAvatar,
+      instagramUrl: senderInstagramUrl,
+      linkedinUrl: senderLinkedinUrl,
+    });
   }
 
   // ============================================
@@ -863,6 +887,19 @@ async function handleMessageReceived(
     }
   }
 
+  // "Positive reply" automation triggers for LinkedIn replies. Only classified
+  // when an active trigger is watching LinkedIn, so normal traffic costs nothing.
+  if (verifiedSource && !conversationAutomated && organizationId && contactId && crmMessageId && externalMessageId && channelType === 'linkedin' && msgText) {
+    try {
+      await enqueueLinkedInReplyIntent(supabase, {
+        organizationId, contactId, accountId: accountId || null, crmMessageId, crmConversationId: crmConversationId || null,
+        externalMessageId: String(externalMessageId), text: msgText,
+      });
+    } catch (entryError) {
+      console.error('[Unipile Webhook] Reply trigger queue failed:', entryError);
+    }
+  }
+
   // ============================================
   // EVALUATE AUTOMATION RULES
   // ============================================
@@ -1222,6 +1259,7 @@ async function processNewConnection(
           matchedKeyword: lead.matched_keyword || '',
           leadId: lead.id,
           leadMagnetUrl: campaign.lead_magnet_url,
+          landingPageUrl: campaign.landing_page_url,
           supabaseUrl: Deno.env.get('SUPABASE_URL')!,
         });
 
@@ -1447,5 +1485,63 @@ async function logJob(
     error_message: (result.error as string) || null,
     error_details: result.errors ? { errors: result.errors } : null,
     duration_ms: duration,
+  });
+}
+
+
+// deno-lint-ignore no-explicit-any
+async function enqueueLinkedInReplyIntent(supabase: any, input: {
+  organizationId: string; contactId: string; accountId: string | null; crmMessageId: string;
+  crmConversationId: string | null; externalMessageId: string; text: string;
+}) {
+  const { data: watching } = await supabase
+    .from('linkedin_campaigns')
+    .select('id, entry_triggers')
+    .eq('organization_id', input.organizationId)
+    .eq('status', 'active')
+    .contains('entry_triggers', [{ type: 'reply_intent' }]);
+  const listening = (watching || []).some((c: { entry_triggers: unknown }) =>
+    (Array.isArray(c.entry_triggers) ? c.entry_triggers : []).some((t: { type?: string; enabled?: boolean; channel?: string }) =>
+      t.type === 'reply_intent' && t.enabled && (t.channel === 'linkedin' || t.channel === 'any')));
+  if (!listening) return;
+
+  const { data: apiKeyData } = await supabase.from('api_keys').select('key_encrypted')
+    .eq('organization_id', input.organizationId).eq('provider', 'openrouter').maybeSingle();
+  if (!apiKeyData?.key_encrypted) return;
+  const openRouterKey = await decryptApiKey(apiKeyData.key_encrypted, Deno.env.get('ENCRYPTION_KEY')!);
+  const threadContext = input.crmConversationId
+    ? await buildConversationThreadContext(supabase, input.crmConversationId, input.crmMessageId)
+    : '';
+  const classification = await classifyReply(
+    { from_email: '', subject: '', body_text: input.text, thread_context: threadContext || undefined },
+    openRouterKey,
+  );
+  if (input.crmConversationId) {
+    await setConversationIntentIfLatest(supabase, input.crmConversationId, input.crmMessageId, classification.intent);
+  }
+
+  // Which LinkedIn automations they were in (the reply has just stopped them)
+  const { data: progress } = await supabase.from('campaign_lead_progress').select('campaign_id')
+    .eq('contact_id', input.contactId).gte('updated_at', new Date(Date.now() - 90 * 86400000).toISOString()).limit(50);
+  const sourceCampaignIds = [...new Set((progress || []).map((p: { campaign_id: string }) => p.campaign_id))] as string[];
+
+  await enqueueCampaignEntryEvent(supabase, {
+    organizationId: input.organizationId,
+    type: 'reply_intent',
+    eventId: `linkedin-reply:${input.accountId}:${input.externalMessageId}`,
+    contactId: input.contactId,
+    accountId: input.accountId,
+    channel: 'linkedin',
+    text: input.text,
+    intent: classification.intent,
+    confidence: classification.confidence,
+    sourceCampaignIds,
+    context: {
+      native: true,
+      source: 'unipile_webhook',
+      messageId: input.crmMessageId,
+      replyConversationId: input.crmConversationId,
+      repliedAt: new Date().toISOString(),
+    },
   });
 }

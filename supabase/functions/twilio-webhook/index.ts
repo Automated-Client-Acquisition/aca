@@ -19,7 +19,7 @@ import { createClient, type SupabaseClient } from 'https://esm.sh/@supabase/supa
 import { credentialsFromKeyRow, validTwilioSignature } from '../_shared/twilio-client.ts';
 import { normalizePhone } from '../_shared/phone.ts';
 import { optKeyword } from '../_shared/messaging/country-rules.ts';
-import { ensureTwilioConversation, recordOptOut, statusCallbackUrl } from '../_shared/messaging/sms.ts';
+import { ensureTwilioConversation, markSenderUnregistered, recordOptOut, statusCallbackUrl, TWILIO_UNREGISTERED } from '../_shared/messaging/sms.ts';
 import { decryptApiKey } from '../_shared/unipile-client.ts';
 import { classifyReply } from '../_shared/reply-classifier.ts';
 import { processAutopilot } from '../_shared/conversation-autopilot.ts';
@@ -87,6 +87,11 @@ async function handleStatus(supabase: SupabaseClient, req: Request, form: URLSea
       })
       .eq('organization_id', log.organization_id)
       .eq('external_message_id', sid);
+  }
+
+  // 30034 / 30032: the sender isn't registered for US texting; stop picking it for US recipients
+  if (errorCode && TWILIO_UNREGISTERED.has(Number(errorCode)) && log.sender_id) {
+    await markSenderUnregistered(supabase, log.sender_id, Number(errorCode));
   }
 
   // 21610: the number has opted out at the carrier/Twilio level

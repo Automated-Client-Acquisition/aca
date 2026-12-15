@@ -47,7 +47,7 @@ export function ContactCell({
 
   return (
     <Link
-      to={`/people/${contactId}`}
+      to={`/audiences/p/${contactId}`}
       className="flex items-center gap-3 hover:underline"
     >
       <Avatar className={cn("h-9 w-9", avatarClassName)}>

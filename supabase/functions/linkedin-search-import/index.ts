@@ -5,6 +5,10 @@ import { resolveApiKey } from '../_shared/resolve-api-key.ts';
 import { splitDisplayName } from '../_shared/linkedin-engagement/display-name.ts';
 import { assertOrgAccess } from '../_shared/org-access.ts';
 import { unauthorized } from '../_shared/cli-auth.ts';
+import { UnipileV2Client } from '../_shared/unipile/v2-client.ts';
+import { v2ApiKeyForAccount } from '../_shared/unipile/v2-accounts.ts';
+import { searchPeopleV2, toV2PeopleBody } from '../_shared/unipile/search-v2.ts';
+import { isUnipileApiError } from '../_shared/unipile/errors.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -161,15 +165,11 @@ function continueImportInBackground(
  * Execute LinkedIn search via Unipile API (direct fetch)
  * Using direct fetch instead of SDK for more reliable error handling
  */
-async function executeLinkedInSearch(
-  dsnUrl: string,
-  apiKey: string,
-  accountId: string,
-  metadata: SearchMetadata,
-  sourceUrl: string,
-  cursor?: string | null
-): Promise<UnipileSearchResponse> {
-  // Build request body
+/**
+ * The v1 search body: structured filters in parameter mode, `{ url }` in URL mode.
+ * The v2 path reuses it (toV2PeopleBody / the url).
+ */
+function buildSearchBody(metadata: SearchMetadata, sourceUrl: string): Record<string, unknown> {
   let body: Record<string, unknown>;
 
   if (metadata.search_mode === 'parameters' && metadata.search_params) {
@@ -218,6 +218,53 @@ async function executeLinkedInSearch(
     body = { url: searchUrl };
     console.log(`[LinkedIn Search Import] URL-based search with URL: ${searchUrl}`);
   }
+  return body;
+}
+
+/**
+ * One page of a LinkedIn search for a Unipile v2 account (api_version = 'v2'), returned in the
+ * same shape as the v1 call so the page loop below handles both.
+ */
+async function executeLinkedInSearchV2(
+  client: UnipileV2Client,
+  accountId: string,
+  metadata: SearchMetadata,
+  sourceUrl: string,
+  cursor?: string | null
+): Promise<UnipileSearchResponse> {
+  const body = buildSearchBody(metadata, sourceUrl);
+  const product = metadata.api_type || 'classic';
+  try {
+    const page = await searchPeopleV2(client, accountId, product, {
+      url: typeof body.url === 'string' ? body.url : undefined,
+      body: typeof body.url === 'string' ? undefined : toV2PeopleBody(body),
+      cursor,
+      limit: 50,
+    });
+    console.log(`[LinkedIn Search Import] v2 ${product} page: ${page.items.length} items, next cursor: ${page.cursor ? 'yes' : 'no'}`);
+    return {
+      items: page.items,
+      cursor: page.cursor ?? undefined,
+      total: page.total ?? undefined,
+    };
+  } catch (err) {
+    // Same shape as the v1 errors so parseUnipileError and the retry logic treat them alike.
+    if (isUnipileApiError(err)) {
+      throw { body: { status: err.status ?? 500, message: `${err.type ?? err.code}: ${err.message}` } };
+    }
+    throw err;
+  }
+}
+
+async function executeLinkedInSearch(
+  dsnUrl: string,
+  apiKey: string,
+  accountId: string,
+  metadata: SearchMetadata,
+  sourceUrl: string,
+  cursor?: string | null
+): Promise<UnipileSearchResponse> {
+  const body = buildSearchBody(metadata, sourceUrl);
 
   console.log(`[LinkedIn Search Import] API request to ${dsnUrl}/api/v1/linkedin/search:`, JSON.stringify(body));
 
@@ -368,17 +415,26 @@ serve(async (req) => {
     // Get API credentials. Prefer the current org/inherited BYOK key so imports
     // use the same source of truth as account status checks; fall back to the
     // account copy for older rows that predate api_keys.
-    const apiKeyData = await resolveApiKey(supabase, job.organization_id, 'unipile');
-    const encryptedApiKey = apiKeyData?.key_encrypted || account.access_token_encrypted;
-    if (!encryptedApiKey) {
-      throw new Error('Missing Unipile API key for LinkedIn import');
+    // Unipile v2 accounts (api_version = 'v2') search through the v2 API with the account's own
+    // v2 key or ACA's platform key. v1 accounts keep the org's 'unipile' key and DSN.
+    const isV2 = account.api_version === 'v2';
+    let v2Client: UnipileV2Client | null = null;
+    let apiKey = '';
+    let dsnUrl = '';
+    if (isV2) {
+      v2Client = new UnipileV2Client({ apiKey: await v2ApiKeyForAccount(account, encryptionKey), timeoutMs: 90_000 });
+    } else {
+      const apiKeyData = await resolveApiKey(supabase, job.organization_id, 'unipile');
+      const encryptedApiKey = apiKeyData?.key_encrypted || account.access_token_encrypted;
+      if (!encryptedApiKey) {
+        throw new Error('Missing Unipile API key for LinkedIn import');
+      }
+      apiKey = await decryptApiKey(encryptedApiKey, encryptionKey);
+      dsnUrl = normalizeDsnUrl(
+        (apiKeyData?.metadata?.dsn_url as string | undefined) ||
+        account.dsn_url
+      );
     }
-
-    const apiKey = await decryptApiKey(encryptedApiKey, encryptionKey);
-    const dsnUrl = normalizeDsnUrl(
-      (apiKeyData?.metadata?.dsn_url as string | undefined) ||
-      account.dsn_url
-    );
 
     // Parse metadata
     const metadata = job.metadata as SearchMetadata;
@@ -471,14 +527,22 @@ serve(async (req) => {
 
       let data: UnipileSearchResponse;
       try {
-        data = await executeLinkedInSearch(
-          dsnUrl,
-          apiKey,
-          account.unipile_account_id,
-          metadata,
-          job.source_url,
-          cursor
-        );
+        data = v2Client
+          ? await executeLinkedInSearchV2(
+            v2Client,
+            account.unipile_account_id,
+            metadata,
+            job.source_url,
+            cursor
+          )
+          : await executeLinkedInSearch(
+            dsnUrl,
+            apiKey,
+            account.unipile_account_id,
+            metadata,
+            job.source_url,
+            cursor
+          );
         retryCount = 0; // Reset on success
       } catch (error) {
         const parsedError = parseUnipileError(error);

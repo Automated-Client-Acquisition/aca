@@ -46,7 +46,7 @@ export function extractLinkedInIdentifier(url: string): string | null {
   if (!url) return null;
 
   // Clean up the URL
-  let cleanUrl = url.trim();
+  const cleanUrl = url.trim();
 
   // Handle cases where it's just the identifier
   if (!cleanUrl.includes("/") && !cleanUrl.includes(".")) {
@@ -54,13 +54,13 @@ export function extractLinkedInIdentifier(url: string): string | null {
   }
 
   // Try to extract from /in/ pattern
-  const inMatch = cleanUrl.match(/\/in\/([^\/\?#]+)/i);
+  const inMatch = cleanUrl.match(/\/in\/([^/?#]+)/i);
   if (inMatch) {
     return inMatch[1];
   }
 
   // Try to extract from /pub/ pattern (older format)
-  const pubMatch = cleanUrl.match(/\/pub\/([^\/\?#]+)/i);
+  const pubMatch = cleanUrl.match(/\/pub\/([^/?#]+)/i);
   if (pubMatch) {
     return pubMatch[1];
   }

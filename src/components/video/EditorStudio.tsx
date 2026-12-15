@@ -157,8 +157,8 @@ export function EditorStudio({
   return (
     <div className="fixed inset-0 z-50 bg-background flex flex-col">
       {/* Header */}
-      <div className="flex items-center justify-between px-4 py-2 border-b bg-card">
-        <div className="flex items-center gap-3">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b bg-card px-4 py-2">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <h2 className="text-sm font-semibold">Track Editor</h2>
           <Badge variant="outline" className="text-xs">
             {state.tracks.length} tracks
@@ -170,7 +170,7 @@ export function EditorStudio({
             {totalDurationSec.toFixed(1)}s
           </Badge>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1 [&>button]:px-2 sm:gap-2 sm:[&>button]:px-3">
           <Button
             variant="ghost"
             size="sm"
@@ -190,32 +190,32 @@ export function EditorStudio({
           <Separator orientation="vertical" className="h-6" />
           {onSave && (
             <Button variant="outline" size="sm" onClick={handleSave} disabled={isSaving}>
-              <Save className="h-4 w-4 mr-1" />
+              <Save className="h-4 w-4 sm:mr-1" />
               {isSaving ? 'Saving...' : 'Save'}
             </Button>
           )}
           {onRender && (
             <Button variant="cta" size="sm" onClick={handleRender} disabled={isRendering}>
-              <Play className="h-4 w-4 mr-1" />
+              <Play className="h-4 w-4 sm:mr-1" />
               {isRendering ? 'Rendering...' : 'Render'}
             </Button>
           )}
-          <Button variant="ghost" size="sm" onClick={onClose}>
+          <Button variant="ghost" size="sm" onClick={onClose} aria-label="Close Track Editor">
             <X className="h-4 w-4" />
           </Button>
         </div>
       </div>
 
-      {/* Body: 3-column layout */}
-      <div className="flex-1 flex overflow-hidden">
+      {/* Stack the editor panels on narrow screens. */}
+      <div className="min-h-0 flex-1 overflow-y-auto lg:flex lg:overflow-hidden">
         {/* Left: Track list */}
-        <div className="w-64 border-r bg-card flex flex-col">
+        <div className="flex min-w-0 flex-col border-b bg-card lg:w-64 lg:shrink-0 lg:border-b-0 lg:border-r">
           <div className="px-3 py-2 border-b">
             <h3 className="text-xs font-medium text-muted-foreground uppercase tracking-wider">
               Tracks
             </h3>
           </div>
-          <ScrollArea className="flex-1">
+          <ScrollArea className="lg:min-h-0 lg:flex-1">
             <div className="p-2 space-y-1">
               {state.tracks.map((track, trackIndex) => (
                 <div
@@ -288,7 +288,7 @@ export function EditorStudio({
         </div>
 
         {/* Center: Preview */}
-        <div className="flex-1 flex items-center justify-center bg-black/90 p-4">
+        <div className="flex h-[22rem] min-w-0 items-center justify-center bg-black/90 p-4 lg:h-auto lg:flex-1">
           <div
             style={{
               width: state.width > state.height ? '100%' : 'auto',
@@ -313,13 +313,13 @@ export function EditorStudio({
         </div>
 
         {/* Right: Properties panel */}
-        <div className="w-72 border-l bg-card flex flex-col">
+        <div className="flex min-w-0 flex-col border-t bg-card lg:w-72 lg:shrink-0 lg:border-l lg:border-t-0">
           <div className="px-3 py-2 border-b">
             <h3 className="text-xs font-medium text-muted-foreground uppercase tracking-wider">
               Properties
             </h3>
           </div>
-          <ScrollArea className="flex-1">
+          <ScrollArea className="lg:min-h-0 lg:flex-1">
             <div className="p-3">
               {selectedItem ? (
                 <ItemProperties

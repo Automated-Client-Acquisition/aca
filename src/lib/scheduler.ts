@@ -7,7 +7,8 @@
  */
 import { addDays, addMinutes, differenceInCalendarDays, format, isSameDay, startOfDay } from "date-fns";
 
-export type SchedulerStatus = "draft" | "pending" | "publishing" | "published" | "failed";
+/** "open": an autopilot ordered the post and Claude hasn't written it yet; "skipped": nobody did before its time. */
+export type SchedulerStatus = "open" | "draft" | "pending" | "publishing" | "published" | "failed" | "skipped";
 export type SchedulerOrigin = "autopilot" | "manual" | "agent";
 
 // ---------------------------------------------------------------------------
@@ -56,7 +57,7 @@ export const PLATFORM_RULES: Record<string, PlatformRule> = {
   linkedin: {
     label: "LinkedIn", limit: 3000, fold: 210, maxImages: 20, multiImage: true,
     video: { min: 3, max: 15 * 60, strict: true }, maxVideoMB: 5000, firstComment: true,
-    specs: "3,000 characters, about 210 show before “see more”. Pictures 1080×1350 (4:5) or 1200×627. Several pictures post as a swipeable PDF carousel through GHL, or a multi-image post on native accounts (50 MB max). Video 3 s to 15 min.",
+    specs: "3,000 characters, about 210 show before “see more”. Pictures 1080×1350 (4:5) or 1200×627. Several pictures post as a swipeable PDF carousel (50 MB max). Video 3 s to 15 min.",
     color: "#0A66C2",
   },
   twitter: {
@@ -202,26 +203,57 @@ export function isNativeDestination(account: { id: string; metadata?: Record<str
 type TwinCandidate = { id: string; type?: string; platform: string; name: string; username?: string; metadata?: Record<string, unknown> };
 
 /**
- * GHL's Social Planner still lists accounts the org has also connected through
- * Zernio, and picking both posts twice. The GHL copy is left out of what can be
- * picked (same channel, same handle or name). `replacedBy` maps each hidden GHL
- * id to the Zernio account that takes its place.
+ * What a LinkedIn account id posts as: a company page id, or "profile" for the member.
+ * GHL ids end in `_<page id>_page` or `_profile`; native ids are `unipile:<account>:<page id>|profile`.
+ */
+export function linkedInTarget(id: string): string | null {
+  const native = /^unipile:[^:]+:(profile|\d+)$/.exec(id);
+  if (native) return native[1];
+  const page = /_(\d+)_page$/.exec(id);
+  if (page) return page[1];
+  return /_profile$/.test(id) ? "profile" : null;
+}
+
+/**
+ * GHL's Social Planner still lists accounts the org also posts to without GHL,
+ * and picking both posts twice. The GHL copy is left out of what can be picked;
+ * `replacedBy` maps each hidden GHL id to the account that takes its place.
+ * Keep in sync with findGhlTwins in supabase/functions/_shared/scheduler-api.ts.
+ * - Zernio: same channel, same handle or name.
+ * - Native LinkedIn: a GHL company page whose id carries the same LinkedIn page id
+ *   (`…_80761922_page` → `unipile:<account>:80761922`). Page names are not used:
+ *   two pages can share one. A GHL profile matches the native profile of the same
+ *   name, only when exactly one native profile and one GHL profile have that name.
  */
 export function withoutGhlTwins<T extends TwinCandidate>(accounts: T[]): { offered: T[]; replacedBy: Map<string, string> } {
   const handle = (s?: string) => (s ?? "").trim().replace(/^@/, "").toLowerCase();
-  const keys = (a: T) => [a.username, a.name].map(handle).filter(Boolean).map((h) => `${normPlatform(a.platform)}:${h}`);
+  const keys = (a: T) => [...new Set([a.username, a.name].map(handle).filter(Boolean))];
+  const ghl = accounts.filter((a) => a.type === "social" && !isNativeDestination(a));
+  const replacedBy = new Map<string, string>();
 
   const zernio = new Map<string, string>();
   for (const a of accounts) {
-    if (a.id.startsWith("zernio:")) for (const k of keys(a)) zernio.set(k, a.id);
+    if (a.id.startsWith("zernio:")) for (const k of keys(a)) zernio.set(`${normPlatform(a.platform)}:${k}`, a.id);
   }
-  const replacedBy = new Map<string, string>();
-  if (zernio.size) {
-    for (const a of accounts) {
-      if (a.type !== "social" || isNativeDestination(a)) continue;
-      const twin = keys(a).map((k) => zernio.get(k)).find(Boolean);
-      if (twin) replacedBy.set(a.id, twin);
+  for (const g of ghl) {
+    const twin = keys(g).map((k) => zernio.get(`${normPlatform(g.platform)}:${k}`)).find(Boolean);
+    if (twin) replacedBy.set(g.id, twin);
+  }
+
+  const native = accounts.filter((a) => a.id.startsWith("unipile:"));
+  const ghlLinkedIn = ghl.filter((g) => !replacedBy.has(g.id) && normPlatform(g.platform) === "linkedin");
+  const ghlProfiles = ghlLinkedIn.filter((g) => linkedInTarget(g.id) === "profile");
+  for (const g of ghlLinkedIn) {
+    const target = linkedInTarget(g.id);
+    if (!target) continue;
+    if (target !== "profile") {
+      const page = native.find((n) => linkedInTarget(n.id) === target);
+      if (page) replacedBy.set(g.id, page.id);
+      continue;
     }
+    const same = (a: T) => !!handle(a.name) && handle(a.name) === handle(g.name);
+    const profiles = native.filter((n) => linkedInTarget(n.id) === "profile" && same(n));
+    if (profiles.length === 1 && ghlProfiles.filter(same).length === 1) replacedBy.set(g.id, profiles[0].id);
   }
   return { offered: replacedBy.size ? accounts.filter((a) => !replacedBy.has(a.id)) : accounts, replacedBy };
 }
@@ -303,6 +335,8 @@ export interface PublishContent {
   followUpComment?: string;
   /** "story" on Instagram/Facebook rows; otherwise derived from the media. */
   postType?: string;
+  /** Slot rows: what the autopilot ordered (format + idea). */
+  slot?: SlotInfo;
 }
 
 export interface SchedulerRow {
@@ -331,6 +365,16 @@ export interface SchedulerRow {
 
 export interface Media { images: string[]; video?: string }
 
+/** What an autopilot ordered for a slot (process-autopilots layOutSlots). */
+export interface SlotInfo {
+  format_id: string;
+  format_name?: string;
+  format_kind?: string;
+  idea_id?: string;
+  idea_title?: string;
+  pinned?: boolean;
+}
+
 export interface SchedulerPost {
   key: string;
   rows: SchedulerRow[];
@@ -349,6 +393,8 @@ export interface SchedulerPost {
   pipeline?: string;
   jobId?: string | null;
   format: PostFormat;
+  /** Set on posts an autopilot ordered as a slot for Claude to fill (publish_content.slot). */
+  slot?: SlotInfo;
   /** Engagement read back from the platform (Zernio posts only), once published. */
   stats?: PostStats;
 }
@@ -465,7 +511,7 @@ function rowContent(row: SchedulerRow): { caption: string; media: Media } {
   };
 }
 
-const STATUS_RANK: Record<SchedulerStatus, number> = { failed: 5, publishing: 4, draft: 3, pending: 2, published: 1 };
+const STATUS_RANK: Record<SchedulerStatus, number> = { failed: 5, publishing: 4, draft: 3, open: 2.5, pending: 2, published: 1, skipped: 0 };
 
 export function originOf(row: SchedulerRow): SchedulerOrigin {
   if (row.source) return row.source;
@@ -496,7 +542,9 @@ export function groupRows(rows: SchedulerRow[]): SchedulerPost[] {
     const { caption, media } = rowContent(first);
     const captions: Record<string, string> = {};
     for (const r of list) captions[normPlatform(r.platform)] = rowContent(r).caption;
-    const title = (first.output?.data?.title as string) || caption.split("\n").find((l) => l.trim()) || "Untitled post";
+    const slot = first.publish_content?.slot;
+    const slotTitle = slot ? [slot.format_name, slot.idea_title].filter(Boolean).join(" · ") : "";
+    const title = (first.output?.data?.title as string) || caption.split("\n").find((l) => l.trim()) || slotTitle || "Untitled post";
     posts.push({
       key,
       rows: list,
@@ -514,6 +562,7 @@ export function groupRows(rows: SchedulerRow[]): SchedulerPost[] {
       pipeline: first.output?.pipeline,
       jobId: first.output?.job_id ?? null,
       format: list.some((r) => r.publish_content?.postType === "story") ? "story" : "feed",
+      slot,
     });
   }
   return posts.sort((a, b) => a.at.getTime() - b.at.getTime());
@@ -524,6 +573,8 @@ export function statusLabel(post: Pick<SchedulerPost, "status" | "origin">): str
   if (post.status === "pending") return "Scheduled";
   if (post.status === "publishing") return "Publishing";
   if (post.status === "published") return "Published";
+  if (post.status === "open") return "Waiting for Claude";
+  if (post.status === "skipped") return "Skipped";
   return "Failed";
 }
 
@@ -594,7 +645,7 @@ export function slotDayLabel(at: Date, now = new Date()): string {
 // ---------------------------------------------------------------------------
 
 export type InsightTone = "danger" | "warning" | "info" | "success";
-export type InsightAction = "review_failed" | "approve_drafts" | "plan_gap" | "compose" | "connect" | "open_ideas";
+export type InsightAction = "review_failed" | "approve_drafts" | "compose" | "connect" | "open_ideas";
 
 /** An active autopilot whose runs stopped producing posts, and why. */
 export interface StalledAutopilot {
@@ -610,7 +661,7 @@ export interface Insight {
   tone: InsightTone;
   title: string;
   detail?: string;
-  action?: { kind: InsightAction; label: string; payload?: { days?: string[] } };
+  action?: { kind: InsightAction; label: string };
   secondary?: { kind: InsightAction; label: string };
 }
 
@@ -624,17 +675,15 @@ export function buildInsights(opts: {
   /** Upcoming autopilot runs; a stalled one won't produce a post. */
   projections?: Array<{ at: Date; stalled?: string }>;
   stalled?: StalledAutopilot[];
+  /** Upcoming slots an autopilot ordered that nobody has filled yet. */
+  openSlots?: SchedulerPost[];
+  /** Slots skipped in the last 7 days because nobody filled them in time. */
+  skippedRecent?: SchedulerPost[];
+  accountName?: (accountId: string) => string | undefined;
   now?: Date;
 }): Insight[] {
   const now = opts.now ?? new Date();
   const out: Insight[] = [];
-  const weekdaysAhead = (): string[] => {
-    const days: string[] = [];
-    for (let d = startOfDay(now); d <= addDays(startOfDay(now), 7); d = addDays(d, 1)) {
-      if (d.getDay() !== 0 && d.getDay() !== 6 && addDays(d, 1) > now) days.push(format(d, "yyyy-MM-dd"));
-    }
-    return days;
-  };
   if (opts.stalled?.length) {
     const s = opts.stalled;
     const names = s.map((a) => a.name.split(" · ")[0]);
@@ -646,9 +695,31 @@ export function buildInsights(opts: {
       title: s.length === 1
         ? `${names[0]} is stuck: ${s[0].reason === "no_ideas" ? "out of ideas" : "approval keeps failing"}`
         : `${s.length} autopilots are ${allNoIdeas ? "out of ideas" : "stuck"}`,
-      detail: `${list} ${s.length === 1 ? "has" : "have"} runs on the calendar that won't post. ${allNoIdeas ? "Add ideas to their pools, or let the agent write this week's posts." : "Check their last runs, or let the agent write this week's posts."}`,
-      action: { kind: "plan_gap", label: "Let the agent cover this week", payload: { days: weekdaysAhead() } },
-      secondary: allNoIdeas ? { kind: "open_ideas", label: "Add ideas" } : undefined,
+      detail: `${list} ${s.length === 1 ? "has" : "have"} runs on the calendar that won't post. ${allNoIdeas ? "Add ideas to their pools." : "Check their last runs."}`,
+      action: allNoIdeas ? { kind: "open_ideas", label: "Add ideas" } : undefined,
+    });
+  }
+  // Slot autopilots: an open slot near its time is a post about to be skipped.
+  const dueSoon = (opts.openSlots ?? [])
+    .filter((p) => p.at > now && p.at.getTime() - now.getTime() <= 12 * 3600_000)
+    .sort((a, b) => a.at.getTime() - b.at.getTime());
+  if (dueSoon.length) {
+    out.push({
+      id: "slots-due",
+      tone: "warning",
+      title: `${dueSoon.length} slot${dueSoon.length > 1 ? "s" : ""} still waiting for Claude`,
+      detail: `The first is ${format(dueSoon[0].at, "EEE d, HH:mm")}. Run your fill routine or aca slots fill, or ${dueSoon.length > 1 ? "they're" : "it's"} skipped 30 min after ${dueSoon.length > 1 ? "their" : "its"} time.`,
+    });
+  }
+  if (opts.skippedRecent?.length) {
+    const n = opts.skippedRecent.length;
+    out.push({
+      id: "slots-skipped",
+      tone: "danger",
+      title: `${n} slot${n > 1 ? "s" : ""} skipped in the last 7 days`,
+      detail: n > 1
+        ? "Nobody filled them before their time, so nothing went out. Their ideas went back to the pool."
+        : "Nobody filled it before its time, so nothing went out. Its idea went back to the pool.",
     });
   }
   if (opts.accountCount === 0) {
@@ -700,7 +771,7 @@ export function buildInsights(opts: {
     const healthyRun = (opts.projections ?? []).some((pr) => !pr.stalled && isSameDay(pr.at, d));
     if (!upcoming.some((p) => isSameDay(p.at, d)) && !healthyRun) emptyDays.push(d);
   }
-  // The stuck-autopilot alert already offers to cover the week; one offer is enough.
+  // The stuck-autopilot alert already covers these days; one alert is enough.
   if (emptyDays.length && opts.accountCount > 0 && !opts.stalled?.length) {
     const names = emptyDays.slice(0, 4).map((d) => format(d, "EEE d"));
     out.push({
@@ -708,25 +779,30 @@ export function buildInsights(opts: {
       tone: "warning",
       title: `${emptyDays.length} empty weekday${emptyDays.length > 1 ? "s" : ""} in the next 7 days`,
       detail: `${names.join(", ")}${emptyDays.length > 4 ? "…" : ""}. Consistency beats volume.`,
-      action: {
-        kind: "plan_gap",
-        label: "Let the agent fill them",
-        payload: { days: emptyDays.map((d) => format(d, "yyyy-MM-dd")) },
-      },
     });
   }
-  // Clumps: 3+ posts within 3 hours on the same platform.
-  const byPlatform = new Map<string, Date[]>();
-  for (const p of upcoming.filter((p) => p.at > now)) for (const pl of p.platforms) byPlatform.set(pl, [...(byPlatform.get(pl) ?? []), p.at]);
-  for (const [pl, times] of byPlatform) {
+  // Clumps: 3+ posts within 3 hours on the same account. Posts on different
+  // accounts of one platform reach different followers, so they don't compete.
+  const byAccount = new Map<string, { platform: string; times: Date[] }>();
+  for (const p of upcoming.filter((p) => p.at > now)) {
+    for (const r of p.rows) {
+      const platform = normPlatform(r.platform ?? p.platforms[0] ?? "");
+      const entry = byAccount.get(r.account_id) ?? { platform, times: [] };
+      // One post fans out to several rows only across accounts, but guard against duplicates.
+      if (!entry.times.some((t) => t.getTime() === p.at.getTime())) entry.times.push(p.at);
+      byAccount.set(r.account_id, entry);
+    }
+  }
+  for (const [accountId, { platform, times }] of byAccount) {
     const sorted = times.sort((a, b) => a.getTime() - b.getTime());
     for (let i = 0; i + 2 < sorted.length; i++) {
       if (sorted[i + 2].getTime() - sorted[i].getTime() <= 3 * 3600_000) {
+        const who = opts.accountName?.(accountId);
         out.push({
-          id: `clump-${pl}`,
+          id: `clump-${accountId}`,
           tone: "warning",
-          title: `${ruleFor(pl).label} posts are bunched up`,
-          detail: `3 posts within 3 hours on ${format(sorted[i], "EEE d")}. Spread them so each gets its own reach.`,
+          title: `${who ?? ruleFor(platform).label} posts are bunched up`,
+          detail: `3 ${ruleFor(platform).label} posts within 3 hours on ${format(sorted[i], "EEE d")}. Spread them so each gets its own reach.`,
         });
         break;
       }
@@ -878,9 +954,8 @@ export function validatePost(opts: {
     } else if (images.length > 1) {
       const n = normPlatform(p);
       if (n === "linkedin") {
-        const route = opts.linkedinRoute ?? "ghl";
-        if (route !== "native") add("info", `LinkedIn${route === "both" ? " (GHL accounts)" : ""}: several pictures post as a swipeable PDF carousel`);
-        if (route !== "ghl") add("info", `LinkedIn${route === "both" ? " (native accounts)" : ""}: several pictures post as a multi-image post`);
+        // GHL and native accounts (Unipile v1 and v2) both turn several pictures into one PDF document.
+        add("info", "LinkedIn: several pictures post as a swipeable PDF carousel");
       }
       if (n === "instagram" || n === "facebook") add("info", `${name}: posts as a carousel`);
     } else if (images.length === 1 && normPlatform(p) === "tiktok") {

@@ -94,6 +94,7 @@ const NODE_ICONS: Record<string, typeof Mail> = {
   warmupEngagement: Heart,
   sendToSmartlead: Send,
   sendToInstantly: Send,
+  sendToPlusVibe: Send,
   sendToLeadConnector: Send,
   sendToZapMail: Send,
   scheduleMeeting: CalendarClock,
@@ -137,6 +138,7 @@ function getNodeColor(nodeType: string): string {
     case "analyzeContact":
     case "sendToSmartlead":
     case "sendToInstantly":
+    case "sendToPlusVibe":
     case "sendToLeadConnector":
     case "sendToZapMail":
     case "scheduleMeeting":
@@ -162,8 +164,8 @@ function getHandleLabel(handle: string): string {
     case "clean": return "Valid Email";
     case "risky": return "Risky Email";
     case "failed": return "Invalid Email";
-    case "pass": return "Meets Threshold";
-    case "fail": return "Below Threshold";
+    case "pass": return "Fits ICP";
+    case "fail": return "Not a Fit";
     case "linkedin": return "LinkedIn";
     case "whatsapp": return "WhatsApp";
     case "none": return "No channel";
@@ -285,7 +287,7 @@ function getMessageFromNode(node: any): { message?: string; subject?: string; is
     return { subject: data.subject || data.emailSubject, message: data.body || data.emailBody };
   }
 
-  if (["sendToSmartlead", "sendToInstantly", "sendToLeadConnector", "sendToZapMail"].includes(type)) {
+  if (["sendToSmartlead", "sendToInstantly", "sendToPlusVibe", "sendToLeadConnector", "sendToZapMail"].includes(type)) {
     if (data.messageMode === "prompt") {
       return { message: data.prompt, isAI: true };
     }
@@ -537,7 +539,7 @@ export function CampaignLeadDetailSheet({
           <div className="flex items-center gap-2 mt-3">
             {contactData?.id && (
               <button
-                onClick={() => navigate(`/contacts/${contactData.id}`)}
+                onClick={() => navigate(`/audiences/p/${contactData.id}`)}
                 className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium bg-blue-50 text-blue-700 hover:bg-blue-100 dark:bg-blue-500/10 dark:text-blue-400 dark:hover:bg-blue-500/20 transition-colors"
               >
                 <UserCheck className="h-3.5 w-3.5" />

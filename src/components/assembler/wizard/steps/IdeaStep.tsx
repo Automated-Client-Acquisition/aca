@@ -333,7 +333,7 @@ export function IdeaStep({
                   : "Create ideas in the Ideas section first"}
               </p>
               {!searchQuery && selectedTags.length === 0 && (
-                <Button variant="outline" onClick={() => navigate("/ideas")}>
+                <Button variant="outline" onClick={() => navigate("/strategy/ideas")}>
                   <ExternalLink className="h-4 w-4 mr-2" />
                   Go to Ideas
                 </Button>

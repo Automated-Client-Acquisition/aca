@@ -1,4 +1,5 @@
 import { Suspense, lazy } from "react";
+import { Link } from "react-router-dom";
 import { MessageSquare, Globe, Key, Search } from "lucide-react";
 import { UnipileConnectionCard } from "./UnipileConnectionCard";
 import { EmailToolConnections } from "./EmailToolConnections";
@@ -6,7 +7,6 @@ import { GHLConnectionCard } from "./GHLConnectionCard";
 import { WordPressIntegrationCard } from "./WordPressIntegrationCard";
 import { TwitterIntegrationCard } from "./TwitterIntegrationCard";
 import { NotionConnectionCard } from "./NotionConnectionCard";
-import { ApiKeysSettings } from "./ApiKeysSettings";
 // Lazy: pulls in sitemap-routes.ts -> full blog post bodies + playbooks
 // (~7.4 MB) just to list URLs for the Google indexing tool. That content has
 // no business in the shared entry bundle every route downloads.
@@ -44,14 +44,16 @@ function IntegrationSection({ icon, title, description, children, sectionId }: S
 export function IntegrationsTab() {
   return (
     <div className="space-y-10">
-      <IntegrationSection
-        sectionId="byok"
-        icon={<Key className="w-4 h-4" />}
-        title="API Keys (BYOK)"
-        description="Bring your own keys for AI models, scraping, and enrichment"
-      >
-        <ApiKeysSettings />
-      </IntegrationSection>
+      <div className="flex items-start gap-3 rounded-lg border bg-muted/30 p-3 text-sm text-muted-foreground">
+        <Key className="h-4 w-4 mt-0.5 shrink-0" />
+        <p>
+          Accounts and apps ACA connects to. Keys for AI, scraping and enrichment providers live in{" "}
+          <Link to="/settings?tab=api-keys" className="font-medium text-foreground underline underline-offset-2">
+            Provider API keys
+          </Link>
+          .
+        </p>
+      </div>
 
       <IntegrationSection
         icon={<MessageSquare className="w-4 h-4" />}

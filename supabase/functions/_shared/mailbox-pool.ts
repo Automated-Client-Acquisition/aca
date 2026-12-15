@@ -102,6 +102,8 @@ async function fetchEligibleMailboxes(
       // skipped them — so the sequence quietly under-delivered its target.
       .eq('imap_connected', true)
       .gte('health_score', MIN_HEALTH_SCORE)
+      .gt('daily_limit', 0)
+      .order('id', { ascending: true })
       .range(page * PAGE_SIZE, (page + 1) * PAGE_SIZE - 1);
 
     const tags = (cfg.tags ?? []).filter(Boolean);
@@ -118,6 +120,15 @@ async function fetchEligibleMailboxes(
   }
 
   return rows;
+}
+
+/**
+ * An auto pool that resolved to nothing means "wait", never "whole org". Rotation
+ * reads an empty id list as org-wide, with no warmup check, so callers must test
+ * this first: leads wait for a mailbox instead of sending from a warming inbox.
+ */
+export function isEmptyAutoPool(pool: Pick<ResolvedPool, 'mode' | 'mailboxIds'>): boolean {
+  return pool.mode === 'auto' && pool.mailboxIds?.length === 0;
 }
 
 export async function resolveMailboxPool(

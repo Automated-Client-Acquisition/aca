@@ -8,8 +8,9 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { AppLayout } from "@/components/AppLayout";
+import { HubNav } from "@/components/hub/HubNav";
 import { UserProfileMenu } from "@/components/UserProfileMenu";
-import { IdeasHeader } from "@/components/IdeasHeader";
+import { IdeasAddMenu, IdeasHeader } from "@/components/IdeasHeader";
 import { IdeasTable } from "@/components/IdeasTable";
 import { AddIdeaDialog } from "@/components/AddIdeaDialog";
 import { AddIdeasManuallyDialog } from "@/components/AddIdeasManuallyDialog";
@@ -33,7 +34,7 @@ import { autopilotsFedBy } from "@/lib/idea-feeds";
 function legacyTabRedirect(params: URLSearchParams): string | null {
   const tab = params.get("tab");
   if (!tab || tab === "ideas") return null;
-  if (tab === "images") return "/assets?tab=images";
+  if (tab === "images") return "/strategy/brand-kit?tab=images";
   const research = new URLSearchParams();
   if (tab === "signals" || tab === "trending") research.set("tab", tab);
   else if (tab === "scraped") {
@@ -47,7 +48,7 @@ function legacyTabRedirect(params: URLSearchParams): string | null {
     research.set("tab", "sources");
     research.set("source", "searches");
   } else return null;
-  return `/research?${research.toString()}`;
+  return `/strategy/research?${research.toString()}`;
 }
 
 /** What to post about next: the list blueprints and autopilots write from. */
@@ -104,6 +105,15 @@ const Ideas = () => {
     [ideas, usage, fuel, exclusions],
   );
 
+  const addIdeasMenu = (
+    <IdeasAddMenu
+      onAddClick={() => setAddIdeaOpen(true)}
+      onAddManualClick={() => setAddManualOpen(true)}
+      onImportCSVClick={() => setImportCSVOpen(true)}
+      onStarterPackClick={() => setStarterPackOpen(true)}
+    />
+  );
+
   const redirect = legacyTabRedirect(searchParams);
   if (redirect) return <Navigate to={redirect} replace />;
 
@@ -117,12 +127,8 @@ const Ideas = () => {
     >
       <div className="flex-1 p-4 sm:p-8">
         <div className="max-w-[1600px] mx-auto">
-          <IdeasHeader
-            onAddClick={() => setAddIdeaOpen(true)}
-            onAddManualClick={() => setAddManualOpen(true)}
-            onImportCSVClick={() => setImportCSVOpen(true)}
-            onStarterPackClick={() => setStarterPackOpen(true)}
-          />
+          <IdeasHeader actions={ideas.length > 0 ? addIdeasMenu : undefined} />
+          <HubNav className="mb-5" />
           <AutopilotFuelStrip
             fuel={fuel}
             existingTagNames={tagNames}
@@ -146,6 +152,7 @@ const Ideas = () => {
           />
           <IdeasTable
             onAdd={() => setAddIdeaOpen(true)}
+            firstIdeaAction={addIdeasMenu}
             folderFilter={selectedFolder}
             onClearFolder={() => setSelectedFolder(null)}
             folderControls={

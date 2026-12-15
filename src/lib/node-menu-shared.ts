@@ -70,6 +70,7 @@ export const NODE_ICONS: Partial<Record<SequenceNodeType, typeof Plus>> = {
   scheduleMeeting: Calendar,
   sendToSmartlead: Zap,
   sendToInstantly: Zap,
+  sendToPlusVibe: Zap,
   sendToLeadConnector: ArrowRight,
   sendToZapMail: Mail,
   email: Mail,
@@ -126,6 +127,7 @@ export const CONTROL_TYPES: SequenceNodeType[] = ["delay", "switchChannel", "goT
 export const EMAIL_TOOL_TYPES: SequenceNodeType[] = [
   "sendToSmartlead",
   "sendToInstantly",
+  "sendToPlusVibe",
   "sendToLeadConnector",
   "sendToZapMail",
 ];
@@ -185,6 +187,7 @@ export function getFilteredNodeGroups(existingNodes: SequenceNode[]): FilteredNo
 export function getEmailToolColorClass(type: SequenceNodeType): string {
   if (type === "sendToSmartlead") return "text-blue-500";
   if (type === "sendToInstantly") return "text-orange-500";
+  if (type === "sendToPlusVibe") return "text-violet-500";
   if (type === "sendToZapMail") return "text-emerald-600";
   return "text-emerald-500";
 }

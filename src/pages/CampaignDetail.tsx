@@ -49,8 +49,12 @@ import {
   Bot,
   Unplug,
   type LucideIcon,
+  UserPlus,
 } from "lucide-react";
 import { AppLayout } from "@/components/AppLayout";
+import { PageHeader } from "@/components/PageHeader";
+import { EmptyState } from "@/components/EmptyState";
+import { SectionHeader, StatTile, SurfaceCard } from "@/components/surfaces";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -90,10 +94,11 @@ import { CampaignPowerSettings } from "@/components/campaigns/CampaignPowerSetti
 import { CampaignLeadTable } from "@/components/campaigns/CampaignLeadTable";
 import { useAuth } from "@/contexts/AuthContext";
 import { supabase } from "@/integrations/supabase/client";
-import { NODE_TYPE_CONFIGS, type SequenceNodeType } from "@/lib/sequence-utils";
+import { NODE_TYPE_CONFIGS, RETIRED_NODE_TYPES, type SequenceNodeType } from "@/lib/sequence-utils";
 import { cn } from "@/lib/utils";
+import { CampaignEntryOverview } from "@/components/campaign-builder/CampaignEntryOverview";
 import { CampaignTriggerActivity } from "@/components/campaign-builder/CampaignTriggerActivity";
-import { normalizeEntryRules, entryRuleSummary } from "@/lib/campaign-entry";
+import { normalizeEntryRules } from "@/lib/campaign-entry";
 import {
   DEFAULT_CAMPAIGN_POWER_SETTINGS,
   DEFAULT_CAMPAIGN_RATE_SETTINGS,
@@ -160,23 +165,18 @@ export default function CampaignDetail() {
               <Skeleton className="h-[400px] rounded-xl" />
             </div>
           ) : !campaign || !currentOrganization ? (
-            <div className="rounded-xl border bg-card px-6 py-16 text-center">
-              <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-xl bg-muted">
-                <AlertTriangle className="h-5 w-5 text-muted-foreground" />
-              </div>
-              <h1 className="text-lg font-semibold">
-                {notFound ? "Campaign not found" : "Unable to load campaign"}
-              </h1>
-              <p className="mx-auto mt-2 max-w-md text-sm text-muted-foreground">
-                {notFound
+            <SurfaceCard>
+              <EmptyState
+                concept="automations"
+                title={notFound ? "Campaign not found" : "Unable to load campaign"}
+                description={notFound
                   ? "This campaign may have been removed or belongs to another workspace."
                   : "The campaign could not be loaded. Retry to reconnect to your workspace."}
-              </p>
-              <div className="mt-6 flex flex-wrap justify-center gap-2">
+                actions={<>
                 <Button variant="outline" asChild>
-                  <Link to="/campaigns">
+                  <Link to="/automations">
                     <ArrowLeft className="mr-2 h-4 w-4" />
-                    All campaigns
+                    All automations
                   </Link>
                 </Button>
                 {!notFound && (
@@ -194,8 +194,9 @@ export default function CampaignDetail() {
                     Retry
                   </Button>
                 )}
-              </div>
-            </div>
+                </>}
+              />
+            </SurfaceCard>
           ) : (
             <CampaignWorkspace
               key={`${currentOrganization.id}:${campaign.id}`}
@@ -561,8 +562,14 @@ function CampaignWorkspace({
   const runningCount = stats
     ? stats.pending + stats.inProgress + stats.waiting
     : null;
-  const launchBlocker =
-    allSenderIds.length === 0
+  // Same rule as the builder's validation: a retired Email step or open/click
+  // condition blocks starting (and resuming) from here too.
+  const hasRetiredStep = (campaign.sequence_nodes || []).some((node) =>
+    RETIRED_NODE_TYPES.has(node.type as SequenceNodeType),
+  );
+  const launchBlocker = hasRetiredStep
+    ? 'This sequence still has a retired Email step or "If email opened / clicked" check. Edit the sequence and replace it with "Enroll in Email Sequence" before starting.'
+    : allSenderIds.length === 0
       ? "Choose a sender in Settings before starting."
       : actionCount === 0
         ? "Add an action to your sequence before starting."
@@ -626,27 +633,23 @@ function CampaignWorkspace({
         className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground"
       >
         <Link
-          to="/campaigns"
-          onClick={savedLink("/campaigns")}
+          to="/automations"
+          onClick={savedLink("/automations")}
           className="inline-flex shrink-0 items-center gap-1.5 hover:text-foreground"
         >
           <ArrowLeft className="h-3.5 w-3.5" />
-          Campaigns
+          Automations
         </Link>
         <ChevronRight className="h-3 w-3 shrink-0" />
         <span className="truncate" title={campaign.name}>
           {campaign.name}
         </span>
       </nav>
-      <header className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <h1
-              className="min-w-0 max-w-full break-words text-xl font-semibold tracking-tight sm:text-2xl"
-              title={campaign.name}
-            >
-              {campaign.name}
-            </h1>
+      <PageHeader
+        concept="automations"
+        title={<span className="break-words" title={campaign.name}>{campaign.name}</span>}
+        meta={
+          <>
             <CampaignStatusBadge status={campaign.status} />
             {isActive && (
               <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
@@ -654,8 +657,10 @@ function CampaignWorkspace({
                 Live
               </span>
             )}
-          </div>
-          <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-muted-foreground">
+          </>
+        }
+        description={
+          <span className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-muted-foreground">
             <span className="inline-flex items-center gap-1.5">
               <HeaderChannelIcon className="h-3.5 w-3.5" />
               {channelLabel}
@@ -672,9 +677,10 @@ function CampaignWorkspace({
                 {campaign.description}
               </span>
             )}
-          </div>
-        </div>
-        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          </span>
+        }
+        actions={
+          <>
           {canEdit && (
             <Button
               variant="outline"
@@ -773,8 +779,9 @@ function CampaignWorkspace({
               )}
             </DropdownMenuContent>
           </DropdownMenu>
-        </div>
-      </header>
+          </>
+        }
+      />
       {refreshFailed && (
         <Notice
           icon={RefreshCw}
@@ -875,16 +882,16 @@ function CampaignWorkspace({
       >
         <div className="min-w-0 overflow-x-auto border-b">
           <TabsList
-            aria-label="Campaign workspace"
+            aria-label="Automation workspace"
             className="h-12 w-max justify-start gap-5 rounded-none bg-transparent p-0"
           >
-            <WorkspaceTab value="leads" icon={Users}>
-              Leads
-            </WorkspaceTab>
             <WorkspaceTab value="sequence" icon={GitBranch}>
-              Sequence
+              Steps
             </WorkspaceTab>
-            <WorkspaceTab value="triggers" icon={Activity}>Triggers</WorkspaceTab>
+            <WorkspaceTab value="leads" icon={Users}>
+              People
+            </WorkspaceTab>
+            <WorkspaceTab value="triggers" icon={Activity}>Starts when</WorkspaceTab>
             <WorkspaceTab value="review" icon={MessageSquare}>
               Review
               {pendingReviewCount > 0 && (
@@ -906,46 +913,53 @@ function CampaignWorkspace({
             <MessagingFunnelCard campaignId={campaign.id} />
           )}
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <Metric
-              icon={Users}
-              label="Enrolled"
-              value={totalEnrolled.toLocaleString()}
-              detail={
-                runningCount === null
-                  ? "Contacts in this campaign"
-                  : `${runningCount.toLocaleString()} queued or in sequence`
-              }
-            />
-            <Metric
-              icon={Send}
-              label="Reached"
-              value={reached.toLocaleString()}
-              detail="Sent an invitation or a message"
-            />
-            <Metric
-              icon={UserCheck}
-              label="Connections accepted"
-              value={
-                stats?.connectionsSent
+            {[
+              {
+                icon: Users,
+                tone: "text-sky-600 dark:text-sky-400",
+                label: "Enrolled",
+                value: totalEnrolled.toLocaleString(),
+                hint:
+                  runningCount === null
+                    ? "Contacts in this campaign"
+                    : `${runningCount.toLocaleString()} queued or in sequence`,
+              },
+              {
+                icon: Send,
+                tone: "text-amber-600 dark:text-amber-400",
+                label: "Reached",
+                value: reached.toLocaleString(),
+                hint: "Invites or messages sent",
+              },
+              {
+                icon: UserCheck,
+                tone: "text-violet-600 dark:text-violet-400",
+                label: "Connections accepted",
+                value: stats?.connectionsSent
                   ? `${stats.connectionRate.toFixed(1)}%`
-                  : "—"
-              }
-              detail={
-                stats
-                  ? `${stats.connectionsAccepted.toLocaleString()} accepted / ${stats.connectionsSent.toLocaleString()} invitations`
-                  : statsError ? "Invitation results unavailable" : "Invitation results are loading"
-              }
-            />
-            <Metric
-              icon={MessageSquare}
-              label="Replies"
-              value={replied.toLocaleString()}
-              detail={
-                reached > 0
-                  ? `${replyRate.toFixed(1)}% of ${reached.toLocaleString()} reached contacts`
-                  : "Reply rate appears after outreach"
-              }
-            />
+                  : "—",
+                hint: stats
+                  ? `${stats.connectionsAccepted.toLocaleString()} of ${stats.connectionsSent.toLocaleString()} invitations`
+                  : statsError ? "Invitation results unavailable" : "Loading results",
+              },
+              {
+                icon: MessageSquare,
+                tone: "text-emerald-600 dark:text-emerald-400",
+                label: "Replies",
+                value: replied.toLocaleString(),
+                hint:
+                  reached > 0
+                    ? `${replyRate.toFixed(1)}% of ${reached.toLocaleString()} reached`
+                    : "Rate shows after outreach",
+              },
+            ].map((t) => (
+              <StatTile
+                key={t.label}
+                label={<span className="inline-flex items-center gap-1.5"><t.icon className={cn("h-3.5 w-3.5 shrink-0", t.tone)} />{t.label}</span>}
+                value={t.value}
+                hint={t.hint}
+              />
+            ))}
           </div>
           {statsError && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-4 py-3 text-xs text-muted-foreground">
@@ -987,40 +1001,29 @@ function CampaignWorkspace({
         <TabsContent value="review" className="mt-5">
           <CampaignSequenceReview campaignId={campaign.id} />
         </TabsContent>
-        <TabsContent value="triggers" className="mt-5 space-y-5">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <h2 className="text-lg font-semibold">Campaign entry</h2>
-              <p className="mt-1 text-sm text-muted-foreground">Qualification decisions and people entering from incoming events.</p>
-            </div>
-            {canEdit && <Button variant="outline" asChild><Link to={`/campaigns/${campaign.id}/edit?section=triggers`}>Configure triggers</Link></Button>}
-          </div>
-          {normalizeEntryRules(campaign.entry_triggers).length > 0 && (
-            <div className="flex flex-wrap gap-2">
-              {normalizeEntryRules(campaign.entry_triggers).map(rule => (
-                <div key={rule.id} className="rounded-lg border bg-card px-3 py-2">
-                  <p className="text-xs font-medium">{rule.name}</p>
-                  <p className="mt-1 text-[11px] text-muted-foreground">{rule.enabled ? entryRuleSummary(rule) : "Paused"}</p>
-                </div>
-              ))}
-            </div>
-          )}
+        <TabsContent value="triggers" className="mt-5 space-y-8">
+          <CampaignEntryOverview
+            campaignId={campaign.id}
+            rules={normalizeEntryRules(campaign.entry_triggers)}
+            campaignActive={campaign.status === "active"}
+            canEdit={canEdit}
+          />
           <CampaignTriggerActivity campaignId={campaign.id} rules={normalizeEntryRules(campaign.entry_triggers)} active={campaign.status === "active"} />
         </TabsContent>
         <TabsContent value="settings" className="mt-5">
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-sm font-semibold">Campaign settings</h2>
-              <p className="mt-1 text-xs text-muted-foreground">
-                {canEdit
-                  ? "Changes save automatically. Sender schedules and daily limits are shared across campaigns."
-                  : "Completed campaigns are read-only. Duplicate this campaign to reuse its setup."}
-              </p>
-            </div>
-            <span className="text-xs text-muted-foreground">
-              Created {format(new Date(campaign.created_at), "MMM d, yyyy")}
-            </span>
-          </div>
+          <SectionHeader
+            concept="settings"
+            className="mb-5"
+            title="Campaign settings"
+            description={canEdit
+              ? "Changes save automatically. Sender schedules and daily limits are shared across campaigns."
+              : "Completed campaigns are read-only. Duplicate this campaign to reuse its setup."}
+            actions={
+              <span className="rounded-full border bg-card px-2.5 py-1 text-xs text-muted-foreground">
+                Created {format(new Date(campaign.created_at), "MMM d, yyyy")}
+              </span>
+            }
+          />
           <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
             <div className="min-w-0 space-y-4">
               <SettingsSection
@@ -1065,9 +1068,10 @@ function CampaignWorkspace({
                           return (
                             <div
                               key={senderId}
-                              className="flex min-w-0 items-start gap-3 rounded-lg border px-3 py-3"
+                              className="flex min-w-0 items-start gap-3 rounded-xl border bg-gradient-to-br from-sky-500/[0.04] to-transparent px-4 py-3.5"
                             >
-                              <Avatar className="h-8 w-8">
+                              <div className="relative shrink-0">
+                              <Avatar className="h-10 w-10 ring-2 ring-background">
                                 <AvatarImage
                                   src={account?.avatar_url || undefined}
                                 />
@@ -1077,19 +1081,21 @@ function CampaignWorkspace({
                                     .toUpperCase()}
                                 </AvatarFallback>
                               </Avatar>
+                              <span className={cn("absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full ring-2 ring-card", account?.status === "active" ? "bg-emerald-500" : "bg-amber-500")} />
+                              </div>
                               <div className="min-w-0 flex-1">
                                 <div className="flex flex-wrap items-center gap-2">
-                                  <p className="truncate text-xs font-medium">
+                                  <p className="truncate text-sm font-semibold">
                                     {account?.display_name ||
                                       account?.username ||
                                       "Unavailable account"}
                                   </p>
                                   <span
                                     className={cn(
-                                      "text-[10px]",
+                                      "rounded-full border px-2 py-0.5 text-[10px] font-medium",
                                       account?.status === "active"
-                                        ? "text-emerald-600 dark:text-emerald-400"
-                                        : "text-amber-600 dark:text-amber-400",
+                                        ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                                        : "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400",
                                     )}
                                   >
                                     {account?.status === "active"
@@ -1098,21 +1104,24 @@ function CampaignWorkspace({
                                   </span>
                                 </div>
                                 {account?.provider === "LINKEDIN" && (
-                                  <>
-                                    <p className="mt-1 text-[11px] text-muted-foreground">
-                                      {account.limits.connection_requests}{" "}
-                                      invitations · {account.limits.messages}{" "}
-                                      messages / day
-                                    </p>
-                                    <p className="mt-1 flex flex-wrap items-center gap-1 text-[11px] text-muted-foreground">
+                                  <div className="mt-2 flex flex-wrap gap-1.5">
+                                    <span className="inline-flex items-center gap-1 rounded-md bg-sky-500/10 px-2 py-0.5 text-[11px] font-medium text-sky-700 dark:text-sky-400">
+                                      <UserPlus className="h-3 w-3" />
+                                      {account.limits.connection_requests} invites / day
+                                    </span>
+                                    <span className="inline-flex items-center gap-1 rounded-md bg-violet-500/10 px-2 py-0.5 text-[11px] font-medium text-violet-700 dark:text-violet-400">
+                                      <MessageSquare className="h-3 w-3" />
+                                      {account.limits.messages} messages / day
+                                    </span>
+                                    <span className="inline-flex items-center gap-1 rounded-md bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
                                       <Clock className="h-3 w-3" />
                                       {account.channel_limits?.some(
                                         (limit) => limit.business_hours_only,
                                       )
                                         ? `${account.schedule.business_hours_start.slice(0, 5)}–${account.schedule.business_hours_end.slice(0, 5)} · ${account.schedule.timezone}`
-                                        : "No business-hours restriction"}
-                                    </p>
-                                  </>
+                                        : "Any time of day"}
+                                    </span>
+                                  </div>
                                 )}
                                 {account && account.provider !== "LINKEDIN" && (
                                   <p className="mt-1 text-[11px] text-muted-foreground">
@@ -1125,19 +1134,20 @@ function CampaignWorkspace({
                         })}
                       </div>
                     )}
-                    <fieldset
-                      disabled={!canEdit}
-                      className="rounded-lg border p-3"
-                    >
-                      <legend className="px-1 text-xs font-medium">
-                        LinkedIn senders
+                    <fieldset disabled={!canEdit} className="space-y-2">
+                      <legend className="mb-2 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                        LinkedIn senders for this campaign
                       </legend>
                       {accountsData?.linkedinAccounts.length ? (
-                        <div className="max-h-48 space-y-3 overflow-y-auto pr-1">
+                        <div className="max-h-56 space-y-1.5 overflow-y-auto pr-1">
                           {accountsData.linkedinAccounts.map((account) => (
                             <label
                               key={account.id}
-                              className="flex cursor-pointer items-center gap-2.5 text-xs"
+                              className={cn(
+                                "flex cursor-pointer items-center gap-3 rounded-lg border px-3 py-2.5 text-sm transition hover:bg-muted/40",
+                                draft.senderIds.includes(account.id) && "border-sky-500/40 bg-sky-500/[0.05]",
+                                account.status !== "active" && "opacity-60",
+                              )}
                             >
                               <Checkbox
                                 checked={draft.senderIds.includes(account.id)}
@@ -1155,7 +1165,8 @@ function CampaignWorkspace({
                                   account.username ||
                                   "LinkedIn account"}
                               </span>
-                              <span className="shrink-0 text-[10px] text-muted-foreground">
+                              <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground">
+                                <span className={cn("h-1.5 w-1.5 rounded-full", account.status === "active" ? "bg-emerald-500" : "bg-muted-foreground/40")} />
                                 {account.status === "active"
                                   ? "Connected"
                                   : "Disconnected"}
@@ -1174,6 +1185,7 @@ function CampaignWorkspace({
               </SettingsSection>
               <SettingsSection
                 icon={Gauge}
+                tone="violet"
                 title="Sending pace"
                 description="Random delay between actions from the same sender account."
               >
@@ -1232,6 +1244,30 @@ function CampaignWorkspace({
                     </div>
                   </div>
                 </fieldset>
+                {(() => {
+                  const min = Number(rateInputs.min) || 0;
+                  const max = Math.max(Number(rateInputs.max) || 0, min);
+                  const scale = 600;
+                  return (
+                    <div className="mt-4 rounded-lg border bg-muted/30 p-3.5">
+                      <div className="relative h-2 rounded-full bg-muted">
+                        <div
+                          className="absolute inset-y-0 rounded-full bg-gradient-to-r from-violet-500 to-purple-500"
+                          style={{ left: `${Math.min(100, (min / scale) * 100)}%`, width: `${Math.max(2, Math.min(100, ((max - min) / scale) * 100))}%` }}
+                        />
+                      </div>
+                      <div className="mt-2 flex justify-between text-[10px] text-muted-foreground tabular-nums">
+                        <span>0s</span>
+                        <span>5 min</span>
+                        <span>10 min</span>
+                      </div>
+                      <p className="mt-2 text-xs">
+                        Each sender waits <span className="font-semibold">{min}–{max} seconds</span> between actions
+                        {max > 0 && <>, so at most <span className="font-semibold">{Math.floor(3600 / Math.max(min, 1))}</span> actions an hour</>}.
+                      </p>
+                    </div>
+                  );
+                })()}
                 <p className="mt-3 text-[11px] leading-5 text-muted-foreground">
                   Saved when you leave the field. This pacing applies across
                   campaigns sharing the same sender.
@@ -1239,6 +1275,7 @@ function CampaignWorkspace({
               </SettingsSection>
               <SettingsSection
                 icon={ListFilter}
+                tone="amber"
                 title="Audience & exclusions"
                 description="Manage where contacts enter and avoid overlapping outreach."
                 action={
@@ -1262,10 +1299,13 @@ function CampaignWorkspace({
                           key={list.id}
                           to={`/leads/lists/${list.id}`}
                           onClick={savedLink(`/leads/lists/${list.id}`)}
-                          className="flex min-w-0 items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-xs hover:bg-muted/40"
+                          className="flex min-w-0 items-center justify-between gap-3 rounded-lg border px-3 py-2.5 text-sm transition hover:border-amber-500/40 hover:bg-amber-500/[0.03]"
                         >
-                          <span className="truncate font-medium">
-                            {list.name}
+                          <span className="flex min-w-0 items-center gap-2.5">
+                            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-amber-500/10 text-amber-600 dark:text-amber-400">
+                              <ListFilter className="h-3.5 w-3.5" />
+                            </span>
+                            <span className="truncate font-medium">{list.name}</span>
                           </span>
                           <span className="inline-flex shrink-0 items-center gap-2 text-muted-foreground">
                             {list.lead_count !== null &&
@@ -1322,7 +1362,7 @@ function CampaignWorkspace({
                       </p>
                     )}
                   </div>
-                  <div className="divide-y">
+                  <div className="space-y-2">
                     <SettingToggle
                       id="campaign-exclude-other"
                       label="Exclude contacts in other campaigns"
@@ -1362,6 +1402,7 @@ function CampaignWorkspace({
             </div>
             <SettingsSection
               icon={Bot}
+              tone="emerald"
               title="Replies & automation"
               description="Stopping rules, follow-ups, the reply agent, and AI lead filtering."
             >
@@ -1522,29 +1563,39 @@ function Notice({
     </div>
   );
 }
+const SECTION_TONES = {
+  sky: { tile: "bg-sky-500/10 text-sky-600 dark:text-sky-400", bar: "from-sky-500/70 to-blue-500/70" },
+  violet: { tile: "bg-violet-500/10 text-violet-600 dark:text-violet-400", bar: "from-violet-500/70 to-purple-500/70" },
+  amber: { tile: "bg-amber-500/10 text-amber-600 dark:text-amber-400", bar: "from-amber-500/70 to-orange-500/70" },
+  emerald: { tile: "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400", bar: "from-emerald-500/70 to-teal-500/70" },
+} as const;
+
 function SettingsSection({
   icon: Icon,
   title,
   description,
   action,
+  tone = "sky",
   children,
 }: {
   icon: LucideIcon;
   title: string;
   description: string;
   action?: ReactNode;
+  tone?: keyof typeof SECTION_TONES;
   children: ReactNode;
 }) {
+  const t = SECTION_TONES[tone];
   return (
-    <section className="min-w-0 overflow-hidden rounded-xl border bg-card">
+    <SurfaceCard className="min-w-0 overflow-hidden">
       <div className="flex flex-wrap items-start justify-between gap-3 border-b px-5 py-4">
         <div className="flex min-w-0 flex-1 items-start gap-3">
-          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-blue-500/10 text-blue-600 dark:text-blue-400">
-            <Icon className="h-4 w-4" />
+          <span className={cn("flex h-10 w-10 shrink-0 items-center justify-center rounded-xl", t.tile)}>
+            <Icon className="h-5 w-5" />
           </span>
           <div className="min-w-0">
-            <h3 className="text-sm font-semibold">{title}</h3>
-            <p className="mt-1 text-xs leading-5 text-muted-foreground">
+            <h3 className="font-semibold">{title}</h3>
+            <p className="mt-0.5 text-xs leading-5 text-muted-foreground">
               {description}
             </p>
           </div>
@@ -1552,7 +1603,7 @@ function SettingsSection({
         {action}
       </div>
       <div className="p-5">{children}</div>
-    </section>
+    </SurfaceCard>
   );
 }
 function SettingToggle({
@@ -1571,9 +1622,9 @@ function SettingToggle({
   onChange: (value: boolean) => void;
 }) {
   return (
-    <div className="flex items-start justify-between gap-4 py-3">
+    <div className={cn("flex items-start justify-between gap-4 rounded-lg border px-3.5 py-3 transition", checked ? "border-emerald-500/30 bg-emerald-500/[0.04]" : "bg-background")}>
       <div className="min-w-0">
-        <Label htmlFor={id} className="text-xs font-medium leading-5">
+        <Label htmlFor={id} className="text-sm font-medium leading-5">
           {label}
         </Label>
         <p className="mt-1 text-[11px] leading-5 text-muted-foreground">

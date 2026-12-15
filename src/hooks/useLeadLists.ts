@@ -32,6 +32,12 @@ export interface SegmentRuleGroup {
 export interface SmartListFilterCriteria {
   /** v2 nested rules. Flat fields below remain supported for existing lists. */
   rule_group?: SegmentRuleGroup;
+  /**
+   * Plain-language fit criteria for campaign / sequence enrollment only.
+   * Checked by AI (lead-fit-check); filter_contact_ids_by_criteria lets only
+   * contacts with a 'match' verdict through. Ignored by smart lists.
+   */
+  ai_fit?: { text: string; icp_id?: string | null; product_id?: string | null };
   // Source filtering
   source?: "linkedin_connection" | "linkedin_comment" | "instagram_comment" | "manual" | "import";
   // Status filtering

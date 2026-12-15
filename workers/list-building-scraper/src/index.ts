@@ -86,7 +86,8 @@ async function getBrowser(): Promise<Browser> {
       '--disable-background-timer-throttling',
       '--disable-backgrounding-occluded-windows',
       '--disable-renderer-backgrounding',
-      '--single-process',
+      // No '--single-process': with it, BrowserContext.close() never
+      // resolves, so every scrape hung until the request deadline.
     ],
   });
   browser.on('disconnected', () => {

@@ -117,7 +117,7 @@ export function CreateMcpApiKeyDialog({ open, onOpenChange }: CreateMcpApiKeyDia
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent className="max-w-lg overflow-hidden">
+      <DialogContent className="max-w-lg overflow-y-auto">
         <DialogHeader>
           <DialogTitle>
             {createdKey ? "API Key Created" : "Create MCP API Key"}
@@ -125,7 +125,7 @@ export function CreateMcpApiKeyDialog({ open, onOpenChange }: CreateMcpApiKeyDia
           <DialogDescription>
             {createdKey
               ? "Copy your API key now. You won't be able to see it again!"
-              : "Create a new API key for Claude Desktop or other MCP clients"
+              : "For MCP clients that can't sign in with the ACA connector. Claude doesn't need a key."
             }
           </DialogDescription>
         </DialogHeader>
@@ -164,9 +164,9 @@ export function CreateMcpApiKeyDialog({ open, onOpenChange }: CreateMcpApiKeyDia
               </div>
             </div>
 
-            {/* Claude Cloud URL */}
+            {/* URL with embedded key */}
             <div className="space-y-2">
-              <p className="text-sm font-medium">For Claude Cloud (claude.ai):</p>
+              <p className="text-sm font-medium">For clients that only accept a URL:</p>
               <div className="flex items-start gap-2 p-3 rounded-lg bg-muted">
                 <code className="flex-1 text-xs break-all">
                   {MCP_SERVER_URL}?api_key={createdKey}
@@ -185,10 +185,10 @@ export function CreateMcpApiKeyDialog({ open, onOpenChange }: CreateMcpApiKeyDia
               </div>
             </div>
 
-            {/* Claude Desktop Config */}
+            {/* Bearer header config */}
             <details className="text-sm">
               <summary className="font-medium cursor-pointer text-muted-foreground hover:text-foreground">
-                For Claude Desktop (config file)
+                Config with a bearer header (mcp.json)
               </summary>
               <div className="mt-2 relative rounded-lg bg-muted">
                 <Button
@@ -248,7 +248,7 @@ export function CreateMcpApiKeyDialog({ open, onOpenChange }: CreateMcpApiKeyDia
                     <FormLabel>Key Name</FormLabel>
                     <FormControl>
                       <Input
-                        placeholder="e.g., Claude Desktop, My MacBook"
+                        placeholder="e.g., Codex, Hermes, My MacBook"
                         {...field}
                       />
                     </FormControl>

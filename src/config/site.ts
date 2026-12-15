@@ -37,6 +37,10 @@ export const API_URL = trimSlash(
   (env.VITE_API_URL as string | undefined) || "https://api.automatedclientacquisition.com",
 );
 
+/** Remote connector URL (OAuth sign-in) that users paste into Claude, Cursor and other connector-aware clients. */
+export const MCP_CONNECTOR_URL =
+  (env.VITE_MCP_CONNECTOR_URL as string | undefined) || "https://mcp.automatedclientacquisition.com/mcp";
+
 /** MCP server URL for clients that authenticate with an API key. */
 export const MCP_SERVER_URL =
   (env.VITE_MCP_SERVER_URL as string | undefined) || `${PUBLIC_SITE_URL}/api/mcp`;

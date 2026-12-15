@@ -40,7 +40,9 @@ export function EnrollmentJobBanner({ sequenceId }: { sequenceId: string | undef
   const reasons = getEmailEnrollmentReasons(job.results);
   const failed = job.status === "failed";
 
-  const title = job.status === "pending" || job.status === "snapshotting"
+  const title = job.status === "queued"
+    ? "Enrollment queued"
+    : job.status === "pending" || job.status === "snapshotting"
     ? "Preparing audience…"
     : job.status === "running"
       ? "Enrolling audience…"
@@ -50,9 +52,11 @@ export function EnrollmentJobBanner({ sequenceId }: { sequenceId: string | undef
           ? `Enrollment stopped: ${enrolled.toLocaleString()} enrolled before it stopped`
           : "Enrollment couldn't finish";
 
-  const detail = job.status === "pending" || job.status === "snapshotting"
+  const detail = job.status === "queued"
+    ? "Starts when the enrollment ahead of it finishes."
+    : job.status === "pending" || job.status === "snapshotting"
     ? `${job.total.toLocaleString()} contacts found so far`
-    : `${job.processed.toLocaleString()} of ${job.total.toLocaleString()} checked · ${enrolled.toLocaleString()} enrolled`;
+    : `${job.processed.toLocaleString()} of ${job.total.toLocaleString()} checked · ${enrolled.toLocaleString()} enrolled${job.results.awaitingMailbox > 0 ? " · sending starts once a mailbox is ready" : ""}`;
 
   return (
     <div
@@ -76,6 +80,7 @@ export function EnrollmentJobBanner({ sequenceId }: { sequenceId: string | undef
             <p className="text-xs text-muted-foreground mt-0.5">
               Runs in the background. You can leave this page.
               {job.attempts > 0 && " Retrying a batch that failed…"}
+              {job.queuedBehind > 0 && ` ${job.queuedBehind.toLocaleString()} more enrollment${job.queuedBehind === 1 ? "" : "s"} queued after this one.`}
             </p>
           )}
           {failed && job.error_message && (

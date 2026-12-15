@@ -104,7 +104,7 @@ export function useOnboardingState() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['onboarding-status'] });
-      toast.success('Welcome to ContentAI Studio!');
+      toast.success('Welcome to ACA!');
     },
   });
 

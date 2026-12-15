@@ -12,7 +12,7 @@ import {
   AlertTriangle,
   Zap,
   TrendingUp,
-  Infinity,
+  Infinity as InfinityIcon,
   Clock,
   Calendar,
 } from "lucide-react";
@@ -60,7 +60,7 @@ function QuotaProgress({
             )}
             {unlimited && (
               <span className="text-muted-foreground flex items-center gap-1 ml-1">
-                <Infinity className="w-3 h-3" />
+                <InfinityIcon className="w-3 h-3" />
               </span>
             )}
           </span>

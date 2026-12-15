@@ -14,6 +14,7 @@ import type { Browser, BrowserContext } from 'playwright';
 import type { DiscoveredCompany, ProxyConfig, CompanyScraperQuery } from './types.js';
 import { buildProxyOption } from './proxy.js';
 import { normalizeDomain } from './dedup.js';
+import { closeContext } from './close-context.js';
 
 const NAV_TIMEOUT_MS = 30_000;
 
@@ -116,6 +117,6 @@ export async function scrapeLinkedInCompanies(
     console.log(`[linkedin] collected ${out.length} companies for "${q}"`);
     return out;
   } finally {
-    await context.close().catch(() => {});
+    await closeContext(context);
   }
 }

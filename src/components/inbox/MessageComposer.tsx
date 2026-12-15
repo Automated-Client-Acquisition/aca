@@ -54,10 +54,13 @@ import {
   PenLine,
   Type,
   MoreHorizontal,
+  Maximize2,
+  Minimize2,
+  ChevronsDown,
 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { getChannelCapabilities } from "@/lib/channel-capabilities";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useSendWhatsAppTemplate, useWhatsAppTemplates, useWhatsAppWindow } from "@/hooks/useWhatsAppTemplates";
@@ -69,8 +72,13 @@ import { ChannelSwitcher } from "@/components/inbox/ChannelSwitcher";
 import { useAiDraft } from "@/hooks/crm/useAiDraft";
 import { useToggleConversationAI } from "@/hooks/crm/useConversations";
 import { useQueueMessage, type QueueMessageInput } from "@/hooks/crm/useMessages";
-import { format, addHours, setHours, setMinutes, nextMonday } from "date-fns";
+import { addHours, setHours, setMinutes, nextMonday } from "date-fns";
+import { Switch } from "@/components/ui/switch";
+import * as PopoverPrimitive from "@radix-ui/react-popover";
+import { ScheduledRepliesStrip } from "@/components/inbox/ScheduledRepliesStrip";
+import { toLocalInputValue, formatScheduledFor } from "@/lib/scheduled-reply-format";
 import { Loader2 } from "lucide-react";
+import { RecipientInput, appendRecipients, parseRecipientList } from "@/components/inbox/RecipientInput";
 
 /** An HTML body with only an `<img>` (e.g. a Loom thumbnail) has no plain text but isn't empty. */
 function isHtmlBodyEmpty(html: string): boolean {
@@ -89,14 +97,27 @@ interface ComposerDraft {
   message: string;
   bodyFormat: "html" | "text";
   emailSubject: string;
+  emailCc: string;
+  emailBcc: string;
   attachments: MessageAttachment[];
   isNoteMode: boolean;
 }
 
-const emptyDraft = (): ComposerDraft => ({ message: "", bodyFormat: "text", emailSubject: "", attachments: [], isNoteMode: false });
+const emptyDraft = (): ComposerDraft => ({ message: "", bodyFormat: "text", emailSubject: "", emailCc: "", emailBcc: "", attachments: [], isNoteMode: false });
+
 // Session memory only: never persist customer messages to browser storage.
 const composerDrafts = new Map<string, ComposerDraft>();
 let composerDraftScope: string | undefined;
+
+/** True when this conversation has text or files waiting in the reply box. */
+export function hasUnsentDraft(userId: string | undefined, organizationId: string | undefined, conversationId: string) {
+  const scope = `${userId || ""}:${organizationId || ""}`;
+  if (composerDraftScope !== scope) return false;
+  const draft = composerDrafts.get(`${scope}:${conversationId}`);
+  if (!draft) return false;
+  const text = draft.bodyFormat === "html" ? draft.message.replace(/<[^>]*>/g, "").replace(/&nbsp;/g, " ") : draft.message;
+  return !!text.trim() || draft.attachments.length > 0 || /<img\b/i.test(draft.message);
+}
 
 interface MessageComposerProps {
   conversation: ConversationWithContact;
@@ -104,6 +125,13 @@ interface MessageComposerProps {
   fillHeight?: boolean;
   onMessageSent?: () => void;
   onSwitchConversation?: (conversationId: string) => void;
+  /** Shrinks the reply box back to its one-line bar. */
+  onCollapse?: () => void;
+  /** Grows the reply box over most of the thread, for long emails. */
+  onToggleMaximize?: () => void;
+  maximized?: boolean;
+  /** Puts the cursor in the editor when the box opens. */
+  autoFocus?: boolean;
 }
 
 export function MessageComposer({
@@ -112,7 +140,21 @@ export function MessageComposer({
   fillHeight = false,
   onMessageSent,
   onSwitchConversation,
+  onCollapse,
+  onToggleMaximize,
+  maximized = false,
+  autoFocus = false,
 }: MessageComposerProps) {
+  const rootRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!autoFocus) return;
+    // The rich-text editor mounts its contenteditable a frame later.
+    const frame = requestAnimationFrame(() => {
+      const target = rootRef.current?.querySelector<HTMLElement>('[contenteditable="true"], textarea:not([disabled])');
+      target?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [autoFocus, conversation.id]);
   const { user, currentOrganization } = useAuth();
   const draftScope = `${user?.id || ""}:${currentOrganization?.id || ""}`;
   const draftKey = `${draftScope}:${conversation.id}`;
@@ -121,10 +163,14 @@ export function MessageComposer({
   const [draftState, setDraftState] = useState<{ key: string; draft: ComposerDraft }>(() => ({ key: draftKey, draft: composerDrafts.get(draftKey) || emptyDraft() }));
   const draft = draftState.key === draftKey ? draftState.draft : (composerDraftScope === draftScope ? composerDrafts.get(draftKey) : undefined) || emptyDraft();
   const { message, bodyFormat, emailSubject, attachments, isNoteMode } = draft;
+  const emailCc = draft.emailCc ?? "";
+  const emailBcc = draft.emailBcc ?? "";
   const [editorSeed, setEditorSeed] = useState(0);
   const [isExpanded, setIsExpanded] = useState(false);
   const [showSubject, setShowSubject] = useState(false);
-  const [showFormatting, setShowFormatting] = useState(false);
+  const [showCcBcc, setShowCcBcc] = useState(false);
+  // Email replies open with the formatting toolbar (links, bold, lists) visible.
+  const [showFormatting, setShowFormatting] = useState(true);
   const [showTools, setShowTools] = useState(false);
   const [isSavingNote, setIsSavingNote] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -140,7 +186,8 @@ export function MessageComposer({
     setDraftState({ key: draftKey, draft: composerDrafts.get(draftKey) || emptyDraft() });
     setIsExpanded(false);
     setShowSubject(false);
-    setShowFormatting(false);
+    setShowCcBcc(false);
+    setShowFormatting(true);
     setShowTools(false);
     setShowSchedulePicker(false);
     setShowAiDirectionPicker(false);
@@ -161,6 +208,8 @@ export function MessageComposer({
   const setMessage = (value: string | ((previous: string) => string)) => updateDraft((current) => ({ message: typeof value === "function" ? value(current.message) : value }));
   const setBodyFormat = (value: "html" | "text") => updateDraft({ bodyFormat: value });
   const setEmailSubject = (value: string) => updateDraft({ emailSubject: value });
+  const setEmailCc = (value: string) => updateDraft({ emailCc: value });
+  const setEmailBcc = (value: string) => updateDraft({ emailBcc: value });
   const setAttachments = (value: MessageAttachment[] | ((previous: MessageAttachment[]) => MessageAttachment[])) => updateDraft((current) => ({ attachments: typeof value === "function" ? value(current.attachments) : value }));
   const setIsNoteMode = (value: boolean) => updateDraft({ isNoteMode: value });
   const resetSentDraft = () => {
@@ -168,6 +217,7 @@ export function MessageComposer({
     updateDraft((current) => (
       current.message === message && current.bodyFormat === bodyFormat &&
       current.emailSubject === emailSubject && current.attachments === attachments &&
+      (current.emailCc ?? "") === emailCc && (current.emailBcc ?? "") === emailBcc &&
       current.isNoteMode === isNoteMode
         ? emptyDraft()
         : current
@@ -180,9 +230,74 @@ export function MessageComposer({
 
   // Determine if this is an SMTP email conversation (has mailbox_id)
   const isSmtpEmail = conversation.channel === "email" && !!conversation.mailbox_id;
+  // Cc/Bcc work on every email transport (SMTP, Microsoft Graph, Unipile email).
+  const supportsCcBcc = conversation.channel === "email";
+  const ccParsed = parseRecipientList(supportsCcBcc ? emailCc : "");
+  const bccParsed = parseRecipientList(supportsCcBcc ? emailBcc : "");
+  const ccBccInvalid = [...ccParsed.invalid, ...bccParsed.invalid];
+  const ccBccVisible = showCcBcc || !!emailCc.trim() || !!emailBcc.trim();
+  // Read Cc/Bcc from the stored draft, not this render: clicking Send blurs the
+  // recipient field first, which commits a typed address only to the store.
+  const readCcBcc = () => {
+    const stored = composerDrafts.get(draftKey);
+    const cc = parseRecipientList(supportsCcBcc ? stored?.emailCc ?? emailCc : "");
+    const bcc = parseRecipientList(supportsCcBcc ? stored?.emailBcc ?? emailBcc : "");
+    return {
+      invalid: [...cc.invalid, ...bcc.invalid],
+      payload: {
+        email_cc: cc.emails.length ? cc.emails : undefined,
+        email_bcc: bcc.emails.length ? bcc.emails : undefined,
+      },
+    };
+  };
   const { data: mailbox } = useEmailMailbox(
     isSmtpEmail ? conversation.mailbox_id! : undefined
   );
+  // Reply all: everyone else on the latest inbound email (its From, To and Cc),
+  // minus the contact (already the To) and our own sending address.
+  const { data: latestInbound } = useQuery({
+    queryKey: ["crm-messages", conversation.id, "latest-inbound-recipients", currentOrganization?.id],
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from("crm_messages")
+        .select("id, email_from, email_to, email_cc")
+        .eq("organization_id", currentOrganization!.id)
+        .eq("conversation_id", conversation.id)
+        .eq("direction", "inbound")
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (error) throw error;
+      return data;
+    },
+    enabled: supportsCcBcc && !!currentOrganization,
+  });
+  const replyAllRecipients = (() => {
+    if (!latestInbound) return [] as string[];
+    const ownAddress = mailbox?.email_address?.toLowerCase();
+    // Without a known mailbox (e.g. Unipile email) To holds our own address, so only Cc counts.
+    const pool = [
+      latestInbound.email_from,
+      ...(ownAddress ? latestInbound.email_to || [] : []),
+      ...(latestInbound.email_cc || []),
+    ];
+    const skip = new Set([ownAddress, conversation.external_participant_id?.toLowerCase()].filter(Boolean));
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const raw of pool) {
+      const address = (raw || "").trim().toLowerCase();
+      if (!address || skip.has(address) || seen.has(address)) continue;
+      seen.add(address);
+      out.push(address);
+    }
+    return out;
+  })();
+  const replyAllPending = replyAllRecipients.filter((address) => !parseRecipientList(`${emailCc},${emailBcc}`).emails.some((e) => e.toLowerCase() === address));
+  const applyReplyAll = () => {
+    if (!replyAllPending.length) return;
+    setEmailCc(appendRecipients(emailCc, replyAllPending));
+    setShowCcBcc(true);
+  };
   const {
     data: leadMagnetContext,
     isLoading: isLoadingLeadMagnetContext,
@@ -207,6 +322,8 @@ export function MessageComposer({
 
   // Schedule send
   const [showSchedulePicker, setShowSchedulePicker] = useState(false);
+  const [cancelScheduledOnReply, setCancelScheduledOnReply] = useState(true);
+  const [customScheduleAt, setCustomScheduleAt] = useState("");
   const queueMessage = useQueueMessage();
 
   // AI direction picker
@@ -248,7 +365,16 @@ export function MessageComposer({
 
   // Schedule send handler
   const handleScheduleSend = (scheduledFor: Date) => {
-    if (isMessageEmpty || !conversation) return;
+    if ((isMessageEmpty && attachments.length === 0) || !conversation || queueMessage.isPending) return;
+    const ccBcc = readCcBcc();
+    if (ccBcc.invalid.length) {
+      toast.error(`Fix the Cc/Bcc address${ccBcc.invalid.length > 1 ? "es" : ""}: ${ccBcc.invalid.join(", ")}`);
+      return;
+    }
+    if (scheduledFor.getTime() <= Date.now() + 60_000) {
+      toast.error("Pick a time at least a minute from now");
+      return;
+    }
 
     queueMessage.mutate(
       {
@@ -261,14 +387,21 @@ export function MessageComposer({
         channel_account_id: conversation.channel_account_id || undefined,
         recipient_display_name: conversation.contact?.display_name || undefined,
         email_subject: isSmtpEmail && emailSubject.trim() ? emailSubject.trim() : undefined,
+        ...ccBcc.payload,
+        attachments,
         scheduled_for: scheduledFor.toISOString(),
         source_type: 'manual',
+        cancel_on_reply: cancelScheduledOnReply,
       } as QueueMessageInput,
       {
         onSuccess: () => {
           resetSentDraft();
           setShowSchedulePicker(false);
-          toast.success(`Message scheduled for ${format(scheduledFor, 'PPp')}`);
+          setCustomScheduleAt("");
+          toast.success(
+            `Scheduled for ${formatScheduledFor(scheduledFor.toISOString())}` +
+              (cancelScheduledOnReply ? ". It won't send if they reply first." : ""),
+          );
         },
       }
     );
@@ -415,6 +548,12 @@ export function MessageComposer({
       return;
     }
 
+    const ccBcc = readCcBcc();
+    if (ccBcc.invalid.length) {
+      toast.error(`Fix the Cc/Bcc address${ccBcc.invalid.length > 1 ? "es" : ""}: ${ccBcc.invalid.join(", ")}`);
+      return;
+    }
+
     if (sendAsLeadMagnet && leadMagnetContext?.status !== "ready") {
       if (leadMagnetContext?.sourceSequenceId) {
         toast.info(leadMagnetContext.message || "Configure this campaign’s recovery route first");
@@ -440,6 +579,7 @@ export function MessageComposer({
         external_conversation_id: conversation.external_conversation_id,
         // Email-specific fields
         email_subject: isSmtpEmail && emailSubject.trim() ? emailSubject.trim() : undefined,
+        ...ccBcc.payload,
         lead_magnet_delivery: isSmtpEmail && sendAsLeadMagnet ? true : undefined,
       },
       {
@@ -621,6 +761,7 @@ export function MessageComposer({
 
   return (
     <div
+      ref={rootRef}
       className={cn(
         "relative min-w-0 rounded-lg border transition-all",
         fillHeight && "flex h-full min-h-0 flex-col",
@@ -629,8 +770,9 @@ export function MessageComposer({
         disabled && "opacity-50"
       )}
     >
+      <ScheduledRepliesStrip conversationId={conversation.id} />
       <div className="flex shrink-0 min-w-0 items-center justify-between gap-2 border-b px-3 py-2">
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
           <span className="truncate text-sm font-medium">
             {isNoteMode ? "Internal note" : `Reply to ${conversation.contact?.display_name || "contact"}`}
           </span>
@@ -640,10 +782,43 @@ export function MessageComposer({
             </span>
           )}
         </div>
-        {isSmtpEmail && !isNoteMode && (
-          <Button variant="ghost" size="sm" className="h-6 shrink-0 px-2 text-xs" onClick={() => setShowSubject((visible) => !visible)} aria-expanded={showSubject || !!emailSubject}>
-            {showSubject || emailSubject ? "Subject" : "Add subject"}
-          </Button>
+        {supportsCcBcc && !isNoteMode && (
+          <div className="flex shrink-0 items-center gap-0.5">
+            {replyAllRecipients.length > 0 && (
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-6 shrink-0 px-2 text-xs"
+                onClick={applyReplyAll}
+                disabled={replyAllPending.length === 0}
+                title={replyAllPending.length ? `Add to Cc: ${replyAllPending.join(", ")}` : "Everyone on the thread is already copied"}
+              >
+                Reply all{replyAllPending.length ? ` (+${replyAllPending.length})` : ""}
+              </Button>
+            )}
+            <Button variant="ghost" size="sm" className="h-6 shrink-0 px-2 text-xs" onClick={() => setShowCcBcc((visible) => !visible)} aria-expanded={ccBccVisible}>
+              Cc/Bcc
+            </Button>
+            {isSmtpEmail && (
+              <Button variant="ghost" size="sm" className="h-6 shrink-0 px-2 text-xs" onClick={() => setShowSubject((visible) => !visible)} aria-expanded={showSubject || !!emailSubject}>
+                {showSubject || emailSubject ? "Subject" : "Add subject"}
+              </Button>
+            )}
+          </div>
+        )}
+        {(onToggleMaximize || onCollapse) && (
+          <div className="flex shrink-0 items-center gap-0.5">
+            {onToggleMaximize && (
+              <Button variant="ghost" size="icon" className="h-6 w-6" onClick={onToggleMaximize} aria-label={maximized ? "Shrink reply editor" : "Enlarge reply editor"} title={maximized ? "Shrink editor" : "Enlarge editor"}>
+                {maximized ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+              </Button>
+            )}
+            {onCollapse && (
+              <Button variant="ghost" size="icon" className="h-6 w-6" onClick={onCollapse} aria-label="Minimise reply" title="Minimise (your draft is kept)">
+                <ChevronsDown className="h-3.5 w-3.5" />
+              </Button>
+            )}
+          </div>
         )}
       </div>
       {/* Note mode banner */}
@@ -662,6 +837,17 @@ export function MessageComposer({
           >
             <X className="h-3 w-3" />
           </Button>
+        </div>
+      )}
+
+      {/* Email: Cc / Bcc */}
+      {supportsCcBcc && !isNoteMode && ccBccVisible && (
+        <div className="shrink-0 px-3 pt-2 space-y-1">
+          <RecipientInput label="Cc" value={emailCc} onChange={setEmailCc} disabled={disabled} placeholder="Add people to copy" />
+          <RecipientInput label="Bcc" value={emailBcc} onChange={setEmailBcc} disabled={disabled} placeholder="Add hidden recipients" />
+          {ccBccInvalid.length > 0 && (
+            <p className="text-[11px] text-destructive">Not a valid email: {ccBccInvalid.join(", ")}</p>
+          )}
         </div>
       )}
 
@@ -908,8 +1094,9 @@ export function MessageComposer({
             </Tooltip>
             <DropdownMenuContent align="end">
               <DropdownMenuItem
-                onClick={() => setShowSchedulePicker(true)}
-                disabled={isMessageEmpty || isNoteMode}
+                // After the menu closes, or Radix focus handling dismisses the popover.
+                onClick={() => setTimeout(() => setShowSchedulePicker(true), 0)}
+                disabled={(isMessageEmpty && attachments.length === 0) || isNoteMode}
               >
                 <Clock className="h-4 w-4 mr-2" />
                 Schedule send
@@ -980,8 +1167,12 @@ export function MessageComposer({
           </DropdownMenu>
 
           {/* Schedule Send Picker */}
-          {showSchedulePicker && (
-            <div className="absolute bottom-full right-0 mb-2 p-3 bg-popover border rounded-lg shadow-lg z-50 w-72 max-w-[calc(100vw-2rem)]">
+          {/* Portalled so the resizable reply panel's overflow can't clip it. */}
+          <Popover open={showSchedulePicker} onOpenChange={setShowSchedulePicker}>
+            <PopoverPrimitive.Anchor asChild>
+              <span className="w-0 self-stretch" aria-hidden="true" />
+            </PopoverPrimitive.Anchor>
+            <PopoverContent side="top" align="end" className="w-72 max-w-[calc(100vw-2rem)] p-3">
               <div className="flex items-center justify-between mb-2">
                 <p className="text-sm font-medium">Schedule send</p>
                 <Button
@@ -1030,20 +1221,46 @@ export function MessageComposer({
                 </Button>
               </div>
               <div className="border-t pt-2">
-                <label className="text-xs text-muted-foreground mb-1 block">Custom date & time</label>
-                <input
-                  type="datetime-local"
-                  className="w-full border rounded px-2 py-1.5 text-sm bg-background"
-                  min={new Date().toISOString().slice(0, 16)}
-                  onChange={(e) => {
-                    if (e.target.value) {
-                      handleScheduleSend(new Date(e.target.value));
-                    }
-                  }}
-                />
+                <label htmlFor="schedule-send-custom" className="text-xs text-muted-foreground mb-1 block">Custom date & time</label>
+                <div className="flex gap-1.5">
+                  <input
+                    id="schedule-send-custom"
+                    type="datetime-local"
+                    className="min-w-0 flex-1 border rounded px-2 py-1 text-sm bg-background"
+                    min={toLocalInputValue(new Date())}
+                    value={customScheduleAt}
+                    onChange={(e) => setCustomScheduleAt(e.target.value)}
+                  />
+                  <Button
+                    variant="cta"
+                    size="sm"
+                    className="h-8 shrink-0 px-2.5 text-xs"
+                    disabled={!customScheduleAt || queueMessage.isPending}
+                    onClick={() => handleScheduleSend(new Date(customScheduleAt))}
+                  >
+                    Schedule
+                  </Button>
+                </div>
               </div>
-            </div>
-          )}
+              <label className="mt-3 flex cursor-pointer items-start gap-2 border-t pt-2.5">
+                <Switch
+                  checked={cancelScheduledOnReply}
+                  onCheckedChange={setCancelScheduledOnReply}
+                  className="mt-0.5 scale-90"
+                  aria-label="Cancel if they reply"
+                />
+                <span className="text-xs leading-snug">
+                  <span className="font-medium">Cancel if they reply</span>
+                  <span className="block text-muted-foreground">Skip this message if a reply comes in first</span>
+                </span>
+              </label>
+              {queueMessage.isPending && (
+                <p className="mt-2 flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <Loader2 className="h-3 w-3 animate-spin" /> Scheduling…
+                </p>
+              )}
+            </PopoverContent>
+          </Popover>
 
           {/* AI Direction Picker (triggered from dropdown menu) */}
           {showAiDirectionPicker && !(fillHeight ? showTools : isExpanded) && (

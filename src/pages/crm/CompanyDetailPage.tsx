@@ -338,7 +338,7 @@ function ContactRow({ contact }: ContactRowProps) {
       {/* Identity */}
       <div className="flex-1 min-w-0">
         <div className="flex items-center gap-2">
-          <Link to={`/people/${contact.id}`} className="font-medium text-sm truncate hover:underline">
+          <Link to={`/audiences/p/${contact.id}`} className="font-medium text-sm truncate hover:underline">
             {name}
           </Link>
           {contact.discovery_score !== null && contact.discovery_score !== undefined && (
@@ -376,7 +376,7 @@ function ContactRow({ contact }: ContactRowProps) {
           </Button>
         )}
         <Button variant="ghost" size="icon" className="h-7 w-7" asChild>
-          <Link to={`/people/${contact.id}`} aria-label="Open contact"><ExternalLink className="h-3.5 w-3.5" /></Link>
+          <Link to={`/audiences/p/${contact.id}`} aria-label="Open contact"><ExternalLink className="h-3.5 w-3.5" /></Link>
         </Button>
       </div>
     </div>
@@ -507,12 +507,12 @@ export default function CompanyDetailPage() {
                     <Activity className="h-8 w-8 text-muted-foreground/40 mx-auto" />
                     <p className="text-sm text-muted-foreground">No signals fired for this company yet.</p>
                     <p className="text-xs text-muted-foreground max-w-md mx-auto">
-                      When a Signal subscription matches this company (funding, hiring, leadership change),
+                      When a signal matches this company (funding, hiring, leadership change),
                       every event lands here as a timeline entry.
                     </p>
                     <Button variant="outline" size="sm" className="mt-2" asChild>
-                      <Link to="/signals/dashboard">
-                        <TrendingUp className="h-3.5 w-3.5 mr-1.5" /> Manage Signals
+                      <Link to="/tables/new/signal">
+                        <TrendingUp className="h-3.5 w-3.5 mr-1.5" /> New signal table
                       </Link>
                     </Button>
                   </div>

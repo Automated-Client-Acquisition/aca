@@ -170,9 +170,9 @@ export function AccountScheduleSheet({
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent className="w-[500px] sm:max-w-[500px] overflow-y-auto">
-        <SheetHeader className="pb-4">
-          <div className="flex items-center justify-between">
+      <SheetContent className="h-dvh w-full overflow-y-auto sm:max-w-[500px]">
+        <SheetHeader className="pb-4 pr-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-left">
             <SheetTitle>Setup sender schedule</SheetTitle>
             <Button
               variant="ghost"
@@ -234,11 +234,11 @@ export function AccountScheduleSheet({
                       handleDayToggle(day.key, checked as boolean)
                     }
                   />
-                  <span className="text-sm font-medium w-24">{day.label} Schedule</span>
+                  <span className="text-sm font-medium">{day.label} Schedule</span>
                 </div>
 
                 {schedule.enabled && (
-                  <div className="flex items-center gap-4 pl-7">
+                  <div className="flex flex-col gap-3 pl-7 sm:flex-row sm:items-center sm:gap-4">
                     {/* Time range slider */}
                     <div className="flex-1 space-y-2">
                       <div className="flex justify-between text-xs text-muted-foreground">
@@ -262,7 +262,7 @@ export function AccountScheduleSheet({
                     <Input
                       value={formatTimeRange(schedule.startHour, schedule.endHour)}
                       readOnly
-                      className="w-28 text-center text-sm"
+                      className="w-32 text-center text-sm"
                     />
                   </div>
                 )}

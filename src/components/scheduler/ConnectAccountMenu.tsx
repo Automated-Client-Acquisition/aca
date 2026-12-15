@@ -18,7 +18,7 @@ import { PlatformGlyph } from "./PlatformGlyph";
 
 /** Platforms connected through the org's own Zernio key, in ACA names. */
 const ZERNIO_PLATFORMS = ["facebook", "instagram", "tiktok", "youtube", "google", "threads", "pinterest", "twitter"];
-const KEYS_SETTINGS = "/settings?tab=integrations";
+const KEYS_SETTINGS = "/settings?tab=api-keys";
 
 /**
  * "Connect account": signs a social account in through Zernio's hosted flow (the org's own key),

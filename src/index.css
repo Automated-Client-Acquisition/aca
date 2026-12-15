@@ -19,7 +19,7 @@
       - Classes: text-primary, bg-primary, border-primary
 
    2. CTA (Gold) - Call-to-action
-      - Use for: Buttons, upgrade prompts, action items
+      - Use for: Public buttons and brand accents. Workspace actions use neutral surfaces.
       - Classes: bg-cta, text-cta-foreground, hover:bg-cta-hover
 
    3. PRO (Red-tinted) - Premium/upgrade features
@@ -37,6 +37,35 @@
    - gradient-cta: Gold CTA gradient (buttons)
 
    ============================================================================= */
+
+/* Scope to the route, including dialogs mounted in a portal outside AppLayout. */
+body:has(:where([data-app-workspace], [data-app-shell]))
+  :where(button, a, [role="button"]):is(.btn-cta, .btn-cta-outline, .bg-cta, .bg-gradient-cta, .gradient-cta) {
+  background: hsl(var(--background));
+  border: 1px solid hsl(var(--input));
+  color: hsl(var(--foreground));
+  --tw-shadow: 0 0 #0000;
+  --tw-shadow-colored: 0 0 #0000;
+}
+
+body:has(:where([data-app-workspace], [data-app-shell]))
+  :where(button, a, [role="button"]):is(.btn-cta, .btn-cta-outline, .bg-cta, .bg-gradient-cta, .gradient-cta):hover {
+  background: hsl(var(--accent));
+  color: hsl(var(--accent-foreground));
+}
+
+body:has(:where([data-app-workspace], [data-app-shell]))
+  :where(button[type="submit"]):is(.btn-cta, .bg-cta, .bg-gradient-cta, .gradient-cta) {
+  background: hsl(var(--foreground));
+  border-color: hsl(var(--foreground));
+  color: hsl(var(--background));
+}
+
+body:has(:where([data-app-workspace], [data-app-shell]))
+  :where(button[type="submit"]):is(.btn-cta, .bg-cta, .bg-gradient-cta, .gradient-cta):hover {
+  background: hsl(var(--foreground) / 0.88);
+  color: hsl(var(--background));
+}
 
 @layer base {
   :root {
@@ -335,6 +364,14 @@
    ============================================================================= */
 
 @layer components {
+  /* Shared centered Radix dialogs. Explicit sizing and overflow utilities
+     take precedence for dialogs with their own scrollable body. */
+  :where([role="dialog"], [role="alertdialog"]):where([data-state].fixed.top-\[50\%\].left-\[50\%\]) {
+    max-height: calc(100dvh - 2rem);
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+  }
+
   /* ---------------------------------------------------------------------------
      CTA BUTTONS
      Use for primary call-to-action buttons (upgrades, sign up, etc.)

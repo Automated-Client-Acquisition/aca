@@ -1,5 +1,5 @@
 import { ApiError, type Handler } from './rest-api.ts';
-import { entryQualificationDecision, entryTriggerMatches, entryTriggerProblem, safeEntryContext, scopedEntryScore, type CampaignEntryEvent, type CampaignEntryTrigger } from './campaign-entry-rules.ts';
+import { entryFitText, entryQualificationDecision, entryTriggerMatches, entryTriggerProblem, safeEntryContext, scopedEntryScore, type CampaignEntryEvent, type CampaignEntryTrigger, type EntryFitVerdict } from './campaign-entry-rules.ts';
 
 export interface CampaignEntryTestResult {
   triggerId: string;
@@ -36,7 +36,20 @@ export async function testCampaignEntryEvent(supabase: Parameters<Handler>[0]['s
     let score: number | null = null;
     let reason = !trigger.enabled ? 'This trigger is disabled; live events will not match it.'
       : problem || 'The received event does not match this trigger’s event type or filters.';
-    if (matched) {
+    const fitText = entryFitText(trigger);
+    if (matched && fitText && trigger.qualification?.enabled !== false) {
+      const { data: key, error: keyError } = await supabase.rpc('ai_fit_key', { p_text: fitText });
+      if (keyError) throw new Error(keyError.message);
+      const { data: row, error } = await supabase.from('contact_fit_checks').select('verdict,score,reason').eq('contact_id', event.contactId).eq('criteria_key', key).eq('organization_id', event.organizationId).maybeSingle();
+      if (error) throw new Error(error.message);
+      const verdict = (row?.verdict ?? null) as EntryFitVerdict | null;
+      score = typeof row?.score === 'number' ? row.score : null;
+      qualification = entryQualificationDecision(trigger, score, false, verdict);
+      reason = !row ? 'Payload matches. This person has not been checked against your ICP description yet; this test does not run the AI check.'
+        : qualification === 'match' ? `Payload matches. Fits your ICP: ${row.reason || 'AI judged a match'}`
+        : qualification === 'mismatch' ? `Payload matches. Not a fit: ${row.reason || 'AI judged no match'}`
+        : `Payload matches. Not enough information to tell: ${row.reason || 'missing data'}`;
+    } else if (matched) {
       const productId = trigger.qualification?.productId;
       if (trigger.qualification?.enabled !== false && productId) {
         if (!scores.has(productId)) {

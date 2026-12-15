@@ -50,7 +50,7 @@ export async function signProvisioningToken(
   const secret = options?.secret ?? Deno.env.get("PROVISIONING_TOKEN_SECRET");
   if (!secret) throw new Error("PROVISIONING_TOKEN_SECRET not configured");
 
-  const ttl = options?.ttlSeconds ?? 30 * 60; // 30 minutes
+  const ttl = options?.ttlSeconds ?? 7 * 24 * 60 * 60; // 7 days
   const payload: ProvisioningTokenPayload = {
     jobId,
     organizationId,

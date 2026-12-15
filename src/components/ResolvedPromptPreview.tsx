@@ -71,7 +71,7 @@ function resolvePromptWithData(
 ): { resolved: string; variables: ResolvedVariable[] } {
   const variables: ResolvedVariable[] = [];
 
-  let resolved = prompt.replace(/\{\{([^}]+)\}\}/g, (match, variable) => {
+  const resolved = prompt.replace(/\{\{([^}]+)\}\}/g, (match, variable) => {
     const trimmedVar = variable.trim();
     // Skip Mustache block tags (conditionals) — strip them from output
     if (trimmedVar.startsWith('#') || trimmedVar.startsWith('^') || trimmedVar.startsWith('/')) {

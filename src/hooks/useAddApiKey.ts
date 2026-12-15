@@ -45,6 +45,9 @@ export function useAddApiKey() {
       if (validation.encryptedSecondaryKey) metadata.secondary_key_encrypted = validation.encryptedSecondaryKey;
       if (plan && ['mailtester_ninja', 'moltsets', 'prospeo', 'quickenrich'].includes(provider)) metadata.plan = plan;
       if (provider === 'apollo' && requestsPerMinute) metadata.requests_per_minute = requestsPerMinute;
+      // BlitzAPI limits requests per second per endpoint by plan; the runners pace from this.
+      if (provider === 'blitzapi' && validation.max_requests_per_second) metadata.requests_per_second = validation.max_requests_per_second;
+      if (provider === 'getleads' && validation.plan) metadata.plan = validation.plan;
 
       // Store in database with encrypted key. The validator can file a key under a more specific
       // provider (a Unipile key with no endpoint is a v2 key: 'unipile_v2').

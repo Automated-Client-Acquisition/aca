@@ -23,19 +23,9 @@ interface OutputDetailPanelProps {
 }
 
 
-export function OutputDetailPanel({
-  output,
-  currentIndex,
-  totalCount,
-  onPrevious,
-  onNext,
-  onApprove,
-  onReject,
-  onDelete,
-  onCopy,
-}: OutputDetailPanelProps) {
+export function OutputDetailPanel(props: OutputDetailPanelProps) {
+  const { output, currentIndex, totalCount, onPrevious, onNext, onDelete, onCopy } = props;
   const pipeline = output.pipeline as PipelineId;
-  const data = output.data || {};
   
   // Check if this is a multi-stage pipeline
   const allStages = PIPELINE_STAGES[pipeline];
@@ -61,7 +51,24 @@ export function OutputDetailPanel({
       />
     );
   }
-  
+
+  return <OutputLayoutPanel {...props} pipeline={pipeline} />;
+}
+
+function OutputLayoutPanel({
+  output,
+  pipeline,
+  currentIndex,
+  totalCount,
+  onPrevious,
+  onNext,
+  onApprove,
+  onReject,
+  onDelete,
+  onCopy,
+}: OutputDetailPanelProps & { pipeline: PipelineId }) {
+  const data = output.data || {};
+
   // Shared hooks for all layouts
   const generateImage = useGenerateImage();
   const updateOutput = useUpdateContentOutput();

@@ -6,13 +6,14 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { WizardNavigation } from "@/components/campaign-builder/WizardNavigation";
 import { Step1Name } from "@/components/campaign-builder/Step1Name";
-import { Step2Leads } from "@/components/campaign-builder/Step2Leads";
-import { StepTriggers } from "@/components/campaign-builder/StepTriggers";
+import { StepEntry } from "@/components/campaign-builder/StepEntry";
 import { Step3Senders } from "@/components/campaign-builder/Step3Senders";
 import { Step4Sequence } from "@/components/campaign-builder/Step4Sequence";
 import { Step5Settings } from "@/components/campaign-builder/Step5Settings";
 import { StepReview } from "@/components/campaign-builder/StepReview";
 import { CampaignStatusBadge } from "@/components/campaigns/CampaignStatusBadge";
+import { GlyphTile } from "@/components/glyphs/GlyphTile";
+import { CONCEPTS } from "@/components/glyphs/concepts";
 import type { CampaignBuilderReturn } from "@/hooks/useCampaignBuilder";
 import { WIZARD_STEPS, STEP_LABELS } from "@/hooks/useCampaignBuilder";
 import { useStartCampaign, type CampaignStatus, type LinkedInCampaign } from "@/hooks/useCampaigns";
@@ -205,7 +206,7 @@ export function CampaignWizard({ builder, campaignId, campaignStatus, existingCa
     setWorkflowPending(true);
     try {
       if (!readOnly && (persistedIdRef.current || builderRef.current.validation.canSaveDraft)) await flushSave(!persistedIdRef.current);
-      if (mountedRef.current) navigate(persistedIdRef.current ? `/campaigns/${persistedIdRef.current}` : "/campaigns");
+      if (mountedRef.current) navigate(persistedIdRef.current ? `/campaigns/${persistedIdRef.current}` : "/automations");
     } catch { /* Stay with the retained edits on failure. */ }
     finally { navigationPendingRef.current = false; if (mountedRef.current) setWorkflowPending(false); }
   };
@@ -241,15 +242,18 @@ export function CampaignWizard({ builder, campaignId, campaignStatus, existingCa
     <div className="flex h-full min-h-0 min-w-0 flex-col">
       <header className="shrink-0 border-b bg-card px-4 py-3 sm:px-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="w-full min-w-0 sm:w-auto sm:flex-1">
+          <div className="flex w-full min-w-0 items-center gap-3 sm:w-auto sm:flex-1">
+            <GlyphTile glyph={CONCEPTS.automations.glyph} tone={CONCEPTS.automations.tone} size="sm" variant="soft" className="hidden sm:grid" />
+            <div className="min-w-0 flex-1">
             <nav aria-label="Breadcrumb" className="mb-1.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
-              <Link to={campaignId ? `/campaigns/${campaignId}` : "/campaigns"} onClick={backClick} className="inline-flex items-center gap-1 hover:text-foreground">
-                <ArrowLeft className="h-3 w-3" />{isEditing ? "Campaign overview" : "Campaigns"}
+              <Link to={campaignId ? `/campaigns/${campaignId}` : "/automations"} onClick={backClick} className="inline-flex items-center gap-1 hover:text-foreground">
+                <ArrowLeft className="h-3 w-3" />{isEditing ? "Campaign overview" : "Automations"}
               </Link><ChevronRight className="h-3 w-3" /><span>{isEditing ? "Editing" : "New campaign"}</span>
             </nav>
             <div className="flex min-w-0 flex-wrap items-center gap-2">
               <h1 className="min-w-0 max-w-full break-words text-base font-semibold tracking-tight sm:text-lg" title={builder.state.name}>{builder.state.name.trim() || "Untitled campaign"}</h1>
               {campaignStatus && <CampaignStatusBadge status={campaignStatus} className="px-2 py-0.5 text-[10px]" />}
+            </div>
             </div>
           </div>
           <div className="flex w-full flex-wrap items-center justify-between gap-2 sm:w-auto sm:justify-end">
@@ -276,8 +280,7 @@ export function CampaignWizard({ builder, campaignId, campaignStatus, existingCa
         <div className={cn("h-full min-h-0", !isSequenceStep && "mx-auto max-w-[1040px] p-4 sm:p-6")}>
           <fieldset disabled={readOnly || busy} className="h-full min-h-0 min-w-0">
             {builder.currentStep === "name" && <Step1Name builder={builder} />}
-            {builder.currentStep === "leads" && <Step2Leads builder={builder} campaignId={campaignId} />}
-            {builder.currentStep === "triggers" && <StepTriggers builder={builder} campaignId={campaignId} active={campaignStatus === "active"} />}
+            {builder.currentStep === "entry" && <StepEntry builder={builder} campaignId={campaignId} active={campaignStatus === "active"} />}
             {builder.currentStep === "senders" && <Step3Senders builder={builder} />}
             {builder.currentStep === "sequence" && <Step4Sequence builder={builder} />}
             {builder.currentStep === "settings" && <Step5Settings builder={builder} campaignId={campaignId} />}

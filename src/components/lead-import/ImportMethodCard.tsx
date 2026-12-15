@@ -34,8 +34,8 @@ export function ImportMethodCard({
         className={cn(
           "w-9 h-9 rounded-lg flex items-center justify-center shrink-0",
           source.requiresLinkedIn
-            ? "bg-blue-100 text-blue-700"
-            : "bg-green-100 text-green-600",
+            ? "bg-blue-500/10 text-blue-700 ring-1 ring-inset ring-blue-500/20 dark:text-blue-300"
+            : "bg-emerald-500/10 text-emerald-700 ring-1 ring-inset ring-emerald-500/20 dark:text-emerald-300",
           isDisabled && "bg-muted text-muted-foreground"
         )}
       >

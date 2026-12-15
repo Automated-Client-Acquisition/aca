@@ -2,7 +2,6 @@ import { useState, useMemo, useRef, useCallback, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import { Avatar, AvatarImage, AvatarFallback } from "@/components/ui/avatar";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -68,6 +67,8 @@ import { isFilteredOut } from "@/lib/sequence-utils";
 import { formatDistanceToNow } from "date-fns";
 import { CampaignLeadDetailSheet } from "@/components/campaigns/CampaignLeadDetailSheet";
 import type { CampaignLeadProgress } from "@/hooks/useCampaignProgress";
+import { LeadsEmptyState, MetaChip, SegmentedViews, StatusPill } from "@/components/campaigns/campaign-lead-ui";
+import { FILTERED_TONE, LEAD_STATUS_TONES, avatarTint, getContactIdentity } from "@/components/campaigns/campaign-lead-tones";
 
 interface CampaignLeadTableProps {
   campaignId: string;
@@ -96,29 +97,11 @@ const NODE_ACTIVITY_LABELS: Record<string, string> = {
   instagramDm: "Sending Instagram DM",
 };
 
-const STATUS_BADGES: Record<ProgressStatus, { label: string; color: string }> = {
-  pending: { label: "Pending", color: "bg-gray-500/10 text-gray-500 dark:text-gray-400 border-gray-500/20" },
-  in_progress: { label: "In Progress", color: "bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/20" },
-  waiting: { label: "Waiting", color: "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20" },
-  completed: { label: "Completed", color: "bg-green-500/10 text-green-600 dark:text-green-400 border-green-500/20" },
-  failed: { label: "Failed", color: "bg-red-500/10 text-red-600 dark:text-red-400 border-red-500/20" },
-  replied: { label: "Replied", color: "bg-purple-500/10 text-purple-600 dark:text-purple-400 border-purple-500/20" },
-  skipped: { label: "Skipped", color: "bg-slate-500/10 text-slate-500 dark:text-slate-400 border-slate-500/20" },
-  handed_off: { label: "Handed Off", color: "bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border-indigo-500/20" },
-  pending_review: { label: "Awaiting Review", color: "bg-orange-500/10 text-orange-600 dark:text-orange-400 border-orange-500/20" },
-  sender_disconnected: { label: "Sender Disconnected", color: "bg-orange-500/10 text-orange-600 dark:text-orange-400 border-orange-500/20" },
-};
-
-// Synthetic badge for leads that exited via a dead-end condition branch. Not a
-// real DB status — derived from a "completed" lead whose error_message carries
-// the "Filtered out at …" marker (see isFilteredOut).
-const FILTERED_BADGE = { label: "Filtered", color: "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20" };
-
 const COLUMNS = [
   { key: "lead", label: "Lead", defaultWidth: 240, minWidth: 140 },
   { key: "status", label: "Status", defaultWidth: 140, minWidth: 90 },
   { key: "sender", label: "Sender", defaultWidth: 160, minWidth: 100 },
-  { key: "nextAction", label: "Next Action", defaultWidth: 150, minWidth: 100 },
+  { key: "nextAction", label: "Next action", defaultWidth: 150, minWidth: 100 },
 ] as const;
 
 export function CampaignLeadTable({ campaignId, leadListId, leadListName, leadListIds, totalEnrolled,
@@ -389,23 +372,216 @@ export function CampaignLeadTable({ campaignId, leadListId, leadListName, leadLi
     clearSelection();
   };
 
+  const openLead = (lead: CampaignLeadProgress) => {
+    setSelectedLead(lead);
+    setDetailSheetOpen(true);
+  };
+
+  const renderNextAction = (lead: CampaignLeadProgress) => {
+    const activity = getActivityLabel(lead);
+    if (activity) {
+      return (
+        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-sky-700 dark:text-sky-300">
+          <Loader2 className="h-3 w-3 flex-shrink-0 animate-spin" />
+          <span className="truncate">{activity}…</span>
+        </span>
+      );
+    }
+    if (["pending", "waiting", "in_progress"].includes(lead.status) && lead.connection_sent_at && !lead.connection_accepted_at) {
+      return (
+        <span className="inline-flex items-center gap-1.5 text-xs text-amber-700 dark:text-amber-300">
+          <UserPlus className="h-3 w-3 flex-shrink-0" />
+          <span className="truncate">Awaiting connection</span>
+        </span>
+      );
+    }
+    // Terminal states have no upcoming action.
+    const TERMINAL = ["completed", "failed", "replied", "skipped", "handed_off", "pending_review", "sender_disconnected"];
+    if (TERMINAL.includes(lead.status)) {
+      return <span className="text-xs text-muted-foreground/60">No next step</span>;
+    }
+    if (lead.next_action_at) {
+      const due = new Date(lead.next_action_at);
+      // Past due time just means the lead is queued for the next processing
+      // pass, not late, so surface it as queued instead of "16 minutes ago".
+      const label = due.getTime() > Date.now() ? formatDistanceToNow(due, { addSuffix: true }) : "Processing soon";
+      return (
+        <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+          <Clock className="h-3 w-3 flex-shrink-0" />
+          <span className="truncate">{label}</span>
+        </span>
+      );
+    }
+    return <span className="text-xs text-muted-foreground/60">Not scheduled</span>;
+  };
+
+  const renderStatus = (lead: CampaignLeadProgress, filtered: boolean) => {
+    const tone = filtered ? FILTERED_TONE : LEAD_STATUS_TONES[lead.status] || LEAD_STATUS_TONES.pending;
+    return (
+      <div className="min-w-0 space-y-1">
+        <div className="flex flex-wrap items-center gap-1">
+          <StatusPill tone={tone} />
+          {lead.connection_sent_at && (lead.connection_accepted_at ? (
+            <MetaChip icon={UserCheck} tone="violet">Connected</MetaChip>
+          ) : (
+            <MetaChip icon={UserPlus} tone="amber">Invited</MetaChip>
+          ))}
+        </div>
+        {lead.error_message && (
+          <p
+            className={cn("truncate text-[11px]", filtered ? "text-amber-700 dark:text-amber-300" : "text-red-600 dark:text-red-400")}
+            title={lead.error_message}
+          >
+            {lead.error_message}
+          </p>
+        )}
+      </div>
+    );
+  };
+
+  const renderSender = (lead: CampaignLeadProgress) => {
+    const name = lead.sender_account?.display_name;
+    if (!name) return <span className="text-xs text-muted-foreground/60">Not assigned</span>;
+    const disconnected = lead.sender_account && lead.sender_account.status !== "active";
+    return (
+      <div className="flex min-w-0 items-center gap-2">
+        <span className={cn("flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold", avatarTint(name))}>
+          {getContactIdentity({ display_name: name }).initials}
+        </span>
+        <div className="min-w-0">
+          <span className="block truncate text-xs text-foreground/80">{name}</span>
+          {disconnected && (
+            <span className="mt-0.5 inline-flex items-center gap-1 text-[10px] font-medium text-red-600 dark:text-red-400">
+              <Unplug className="h-3 w-3" />
+              Disconnected
+            </span>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  const renderRowMenu = (lead: CampaignLeadProgress, displayName: string) => {
+    const contact = lead.contact;
+    return (
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground hover:text-foreground" aria-label={`Actions for ${displayName}`} disabled={isRefreshing || isMutating}>
+            <MoreHorizontal className="h-4 w-4" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          {contact?.linkedin_url && (
+            <DropdownMenuItem onClick={() => window.open(contact.linkedin_url, "_blank")}>
+              <ExternalLink className="h-4 w-4 mr-2" />
+              Open LinkedIn
+            </DropdownMenuItem>
+          )}
+          {contact?.id && (
+            <DropdownMenuItem onClick={() => setTimeout(() => navigate(`/audiences/p/${contact.id}`), 0)}>
+              <Users className="h-4 w-4 mr-2" />
+              View contact
+            </DropdownMenuItem>
+          )}
+          {["pending", "waiting", "in_progress"].includes(lead.status) && (
+            <DropdownMenuItem
+              onClick={() => setTimeout(() => updateStatusMutation.mutate({ id: lead.id, campaignId, status: "skipped" }), 0)}
+            >
+              <SkipForward className="h-4 w-4 mr-2" />
+              Skip
+            </DropdownMenuItem>
+          )}
+          {["failed", "skipped", "completed"].includes(lead.status) && (
+            <DropdownMenuItem
+              onClick={() => setTimeout(() => updateStatusMutation.mutate({ id: lead.id, campaignId, status: "pending" }), 0)}
+            >
+              <RotateCcw className="h-4 w-4 mr-2" />
+              Reset to pending
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            onClick={() => setTimeout(() => removeMutation.mutate({ id: lead.id, campaignId }), 0)}
+            className="text-destructive focus:text-destructive"
+          >
+            <Trash2 className="h-4 w-4 mr-2" />
+            Remove
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    );
+  };
+
+  const renderIdentity = (
+    contact: { avatar_url?: string | null; job_title?: string | null; company?: string | null } | null | undefined,
+    displayName: string,
+    initials: string,
+    onOpen: () => void,
+  ) => (
+    <div className="flex min-w-0 items-center gap-3">
+      <Avatar className="h-9 w-9 shrink-0 ring-1 ring-border">
+        <AvatarImage src={contact?.avatar_url || undefined} alt="" referrerPolicy="no-referrer" />
+        <AvatarFallback className={cn("text-xs font-semibold", avatarTint(displayName))}>{initials}</AvatarFallback>
+      </Avatar>
+      <div className="min-w-0">
+        <button type="button" className="block max-w-full truncate rounded-sm text-left text-sm font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          onClick={(event) => { event.stopPropagation(); onOpen(); }}>
+          {displayName}
+        </button>
+        {(contact?.job_title || contact?.company) && (
+          <p className="truncate text-xs text-muted-foreground">
+            {contact?.job_title}
+            {contact?.job_title && contact?.company && <span className="px-1 text-muted-foreground/50">at</span>}
+            {contact?.company && <span className="text-foreground/70">{contact.company}</span>}
+          </p>
+        )}
+      </div>
+    </div>
+  );
+
+  const pagination = (items: number, pages: number) => items > 0 && (
+    <div className="border-t">
+      <TablePagination
+        currentPage={page}
+        totalPages={Math.max(1, pages)}
+        responsive
+        pageSize={pageSize}
+        totalItems={items}
+        onPageChange={handlePageChange}
+        onPageSizeChange={handlePageSizeChange}
+      />
+    </div>
+  );
+
+  const thClass = "h-10 px-4 text-left align-middle text-[11px] font-medium uppercase tracking-wide text-muted-foreground";
+
   return (
     <div className="min-w-0 overflow-hidden rounded-xl border bg-card shadow-sm" aria-busy={isRefreshing}>
       <div className="space-y-4 border-b px-4 py-4 sm:px-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <h2 className="text-sm font-semibold">{showListFallback ? "Audience preview" : "Campaign leads"}</h2>
-            {enrolledTotal !== null && !showListFallback && (
-              <Badge variant="secondary" className="rounded-md px-2 text-xs font-medium tabular-nums">
-                {enrolledTotal.toLocaleString()}
-              </Badge>
-            )}
-            {isRefreshing && <Loader2 aria-label="Updating leads" className="h-3.5 w-3.5 animate-spin text-muted-foreground" />}
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-sky-500/10 text-sky-600 dark:text-sky-400">
+              <Users className="h-4 w-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h2 className="truncate text-sm font-semibold">{showListFallback ? "Audience preview" : "Campaign leads"}</h2>
+                {enrolledTotal !== null && !showListFallback && (
+                  <span className="rounded-full border bg-muted/60 px-2 py-px text-[11px] font-medium tabular-nums text-muted-foreground">
+                    {enrolledTotal.toLocaleString()}
+                  </span>
+                )}
+                {isRefreshing && <Loader2 aria-label="Updating leads" className="h-3.5 w-3.5 animate-spin text-muted-foreground" />}
+              </div>
+              <p className="truncate text-xs text-muted-foreground">
+                {showListFallback ? "Contacts that will enter when the campaign starts" : isActive ? "Live progress for every enrolled contact" : "Every contact enrolled in this campaign"}
+              </p>
+            </div>
           </div>
           <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
-            <div className="relative min-w-0 flex-1 sm:w-64">
+            <div className="relative min-w-0 flex-1 sm:w-64 sm:flex-none">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-              <Input aria-label="Search campaign leads" placeholder="Search name, company or email…"
+              <Input aria-label="Search campaign leads" placeholder="Search name, company or email"
                 value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }}
                 className="h-9 bg-background pl-9 pr-8" />
               {search && <Button variant="ghost" size="icon" aria-label="Clear search"
@@ -414,15 +590,15 @@ export function CampaignLeadTable({ campaignId, leadListId, leadListName, leadLi
               </Button>}
             </div>
             {!showListFallback && <Select value={statusFilter} onValueChange={(value) => setStatusFilter(value as CampaignLeadFilter)}>
-              <SelectTrigger aria-label="Filter leads by status" className="h-9 w-[165px] bg-background">
+              <SelectTrigger aria-label="Filter leads by status" className="h-9 w-full bg-background sm:w-[165px]">
                 <SelectValue placeholder="All statuses" />
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">All statuses</SelectItem>
                 <SelectItem value="in_sequence">In sequence</SelectItem>
                 <SelectItem value="filtered">Filtered out</SelectItem>
-                {(Object.keys(STATUS_BADGES) as ProgressStatus[]).map(status => (
-                  <SelectItem key={status} value={status}>{STATUS_BADGES[status].label}</SelectItem>
+                {(Object.keys(LEAD_STATUS_TONES) as ProgressStatus[]).map(status => (
+                  <SelectItem key={status} value={status}>{LEAD_STATUS_TONES[status].label}</SelectItem>
                 ))}
                 <SelectItem value="sequence_changed">Sequence changed</SelectItem>
               </SelectContent>
@@ -430,7 +606,7 @@ export function CampaignLeadTable({ campaignId, leadListId, leadListName, leadLi
           </div>
         </div>
         {showListFallback ? (
-          <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-sky-500/20 bg-sky-500/5 px-3 py-2.5">
             <p className="max-w-xl text-xs leading-relaxed text-muted-foreground">
               Previewing {sourceIds.length > 1 ? "one source list" : "the source list"}. These contacts are not enrolled yet; exclusions apply when the campaign starts.
             </p>
@@ -441,17 +617,14 @@ export function CampaignLeadTable({ campaignId, leadListId, leadListName, leadLi
                   {leadLists.find(list => list.id === sourceId)?.name || (sourceId === leadListId ? leadListName : null) || `Source list ${index + 1}`}
                 </SelectItem>)}</SelectContent>
               </Select>
-            ) : <Badge variant="outline" className="max-w-full truncate text-xs">{selectedSourceName}</Badge>}
+            ) : (
+              <span className="max-w-full truncate rounded-full border bg-background px-2.5 py-0.5 text-[11px] font-medium">{selectedSourceName}</span>
+            )}
           </div>
         ) : (
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap gap-1" aria-label="Lead views">
-              {views.map(view => <button key={view.filter} type="button"
-                onClick={() => setStatusFilter(view.filter)} aria-pressed={statusFilter === view.filter}
-                className={cn("inline-flex h-8 items-center gap-2 rounded-md px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                  statusFilter === view.filter ? "bg-foreground text-background" : "text-muted-foreground hover:bg-muted hover:text-foreground")}>
-                {view.label}{view.count !== undefined && <span className="tabular-nums opacity-70">{view.count.toLocaleString()}</span>}
-              </button>)}
+            <div className="min-w-0 max-w-full">
+              <SegmentedViews views={views} value={statusFilter} onChange={setStatusFilter} />
             </div>
             {!bodyLoading && !bodyError && !isRefreshing && hasFilters && (
               <span className="text-xs text-muted-foreground">{visibleTotal.toLocaleString()} matching</span>
@@ -459,29 +632,26 @@ export function CampaignLeadTable({ campaignId, leadListId, leadListName, leadLi
           </div>
         )}
       </div>
-      {/* Bulk Actions Bar */}
+
+      {/* Bulk actions bar */}
       {selectedIds.size > 0 && (
-        <div className="border-b bg-muted/25 px-4 py-3">
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="flex items-center gap-2">
-              <Badge variant="secondary" className="h-7 px-3 text-sm font-medium">
-                {selectedIds.size} selected
-              </Badge>
-              <Button variant="ghost" size="icon" className="h-7 w-7" onClick={clearSelection} aria-label="Clear selection">
-                <X className="h-4 w-4" />
-              </Button>
-            </div>
-
-            <div className="h-6 w-px bg-border" />
-
+        <div className="flex flex-wrap items-center gap-2 border-b bg-sky-500/5 px-4 py-2.5 sm:px-5">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-sky-500/25 bg-sky-500/10 px-2.5 py-0.5 text-xs font-medium tabular-nums text-sky-700 dark:text-sky-300">
+            {selectedIds.size} selected
+          </span>
+          <Button variant="ghost" size="sm" className="h-7 px-2 text-xs text-muted-foreground" onClick={clearSelection}>
+            <X className="mr-1 h-3.5 w-3.5" />
+            Clear
+          </Button>
+          <div className="ml-auto">
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button variant="cta" size="sm">
+                <Button variant="cta" size="sm" className="h-8">
                   Actions
-                  <ChevronDown className="h-4 w-4 ml-1" />
+                  <ChevronDown className="ml-1 h-4 w-4" />
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="center" className="w-48">
+              <DropdownMenuContent align="end" className="w-52">
                 <DropdownMenuItem disabled={skippableIds.length === 0 || isMutating || isRefreshing} onClick={() => setTimeout(handleBulkSkip, 0)}>
                   <SkipForward className="h-4 w-4 mr-2" />
                   Skip {skippableIds.length} lead{skippableIds.length === 1 ? "" : "s"}
@@ -501,7 +671,7 @@ export function CampaignLeadTable({ campaignId, leadListId, leadListName, leadLi
                   className="text-destructive focus:text-destructive"
                 >
                   <Trash2 className="h-4 w-4 mr-2" />
-                  Remove Selected
+                  Remove selected
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
@@ -510,438 +680,215 @@ export function CampaignLeadTable({ campaignId, leadListId, leadListName, leadLi
       )}
 
       {bodyError ? (
-        <div className="flex flex-col items-center gap-3 px-5 py-12 text-center" role="alert">
-          <AlertCircle className="h-7 w-7 text-destructive" />
-          <div><h3 className="text-sm font-semibold">Couldn’t load {showListFallback ? "the audience preview" : "campaign leads"}</h3>
-            <p className="mt-1 text-xs text-muted-foreground">Try again to refresh this view.</p></div>
-          <Button variant="outline" size="sm" onClick={retry}>Try again</Button>
-        </div>
+        <LeadsEmptyState
+          role="alert"
+          icon={AlertCircle}
+          tone="red"
+          title={`Couldn't load ${showListFallback ? "the audience preview" : "campaign leads"}`}
+          body="Try again to refresh this view."
+          action={<Button variant="outline" size="sm" onClick={retry}>Try again</Button>}
+        />
       ) : bodyLoading ? (
-        <div className="space-y-4 px-5 py-5" aria-label="Loading campaign leads">
-          {[1, 2, 3, 4, 5].map(row => <div key={row} className="flex items-center gap-3">
-            <Skeleton className="h-9 w-9 rounded-full" /><Skeleton className="h-8 flex-1" />
-          </div>)}
+        <div className="divide-y" aria-label="Loading campaign leads">
+          {[1, 2, 3, 4, 5].map(row => (
+            <div key={row} className="flex items-center gap-3 px-4 py-3.5 sm:px-5">
+              <Skeleton className="h-9 w-9 shrink-0 rounded-full" />
+              <div className="flex-1 space-y-1.5">
+                <Skeleton className="h-3.5 w-40 max-w-full" />
+                <Skeleton className="h-3 w-56 max-w-full" />
+              </div>
+              <Skeleton className="hidden h-5 w-20 rounded-full sm:block" />
+              <Skeleton className="hidden h-3.5 w-24 md:block" />
+            </div>
+          ))}
         </div>
       ) : showListFallback ? (
-        <div className="overflow-hidden">
-          <div className="overflow-auto">
-            <table
-              className="w-full caption-bottom text-sm"
-              style={{ tableLayout: "fixed", minWidth: "500px" }}
-            >
-              <thead className="[&_tr]:border-b sticky top-0 z-10 bg-muted/35">
-                <tr className="border-b">
-                  <th className="h-10 px-4 text-left align-middle font-medium text-muted-foreground" style={{ width: 280 }}>
-                    Lead
-                  </th>
-                  <th className="h-10 px-4 text-left align-middle font-medium text-muted-foreground" style={{ width: 180 }}>
-                    Email
-                  </th>
-                  <th className="h-10 px-4 text-left align-middle font-medium text-muted-foreground" style={{ width: 120 }}>
-                    Status
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="[&_tr:last-child]:border-0">
-                {listMembers.map((member) => {
-                  const c = member.contact;
-                  const displayName =
-                    c?.first_name || c?.last_name
-                      ? `${c?.first_name || ""} ${c?.last_name || ""}`.trim()
-                      : c?.display_name || "Unknown";
-                  const initials =
-                    (c?.first_name?.[0] || "") + (c?.last_name?.[0] || "") ||
-                    c?.display_name?.[0] || "?";
-
-                  return (
-                    <tr
-                      key={member.id}
-                      className="border-b transition-colors cursor-pointer hover:bg-muted/50"
-                      onClick={() => c?.id && navigate(`/contacts/${c.id}`)}
-                    >
-                      <td className="px-4 py-3 align-middle" style={{ width: 280 }}>
-                        <div className="flex items-center gap-3">
-                          <Avatar className="h-8 w-8 shrink-0">
-                            <AvatarImage src={c?.avatar_url || undefined} alt="" referrerPolicy="no-referrer" />
-                            <AvatarFallback className="text-xs font-medium">{initials}</AvatarFallback>
-                          </Avatar>
-                          <div className="min-w-0">
-                            <button type="button" className="block max-w-full truncate text-left text-sm font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                              onClick={(event) => { event.stopPropagation(); if (c?.id) navigate(`/contacts/${c.id}`); }}>
-                              {displayName}
-                            </button>
-                            {c?.job_title && <p className="text-xs text-muted-foreground truncate">{c.job_title}</p>}
-                            {c?.company && <p className="text-xs text-muted-foreground truncate">{c.company}</p>}
-                          </div>
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 align-middle" style={{ width: 180 }}>
-                        <span className="text-xs text-muted-foreground truncate block">{c?.primary_email || "--"}</span>
-                      </td>
-                      <td className="px-4 py-3 align-middle" style={{ width: 120 }}>
-                        <Badge variant="outline" className="text-xs bg-gray-500/10 text-gray-500 dark:text-gray-400 border-gray-500/20">
-                          Source preview
-                        </Badge>
-                      </td>
-                    </tr>
-                  );
-                })}
-                {listMembers.length === 0 && (
-                  <tr>
-                    <td colSpan={3} className="px-4 py-12 text-center text-sm text-muted-foreground">
-                      {search ? `No leads match “${search}”` : "This source list has no contacts yet."}
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-          {listTotalItems > 0 && (
-            <TablePagination
-              currentPage={page}
-              totalPages={Math.max(1, listTotalPages)}
-              responsive
-              pageSize={pageSize}
-              totalItems={listTotalItems}
-              onPageChange={handlePageChange}
-              onPageSizeChange={handlePageSizeChange}
-            />
-          )}
-        </div>
-      ) : totalItems === 0 && !hasFilters ? (
-        <div className="flex flex-col items-center px-5 py-14 text-center">
-          <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-xl bg-muted"><Users className="h-5 w-5 text-muted-foreground" /></div>
-          <h3 className="text-sm font-semibold">No leads enrolled yet</h3>
-          <p className="mt-1 max-w-md text-xs leading-relaxed text-muted-foreground">
-            {isActive ? "Leads will appear here as the campaign prepares its audience or receives contacts from a connected list workflow." : "Choose a source list or route a list workflow to this campaign to build your audience."}
-          </p>
-          <Button variant="outline" size="sm" className="mt-4" onClick={() => navigate(`/campaigns/${campaignId}/edit`)}>Manage lead sources</Button>
-        </div>
-      ) : (
-      <div className="overflow-hidden">
-        <div className="overflow-auto">
-          <table
-            className="w-full caption-bottom text-sm"
-            style={{
-              tableLayout: "fixed",
-              minWidth: `${columnWidths.reduce((s, w) => s + w, 0) + 40 + 40}px`,
-            }}
-          >
-            <thead className="[&_tr]:border-b sticky top-0 z-10 bg-muted/35">
-              <tr className="border-b">
-                <th
-                  className="h-10 px-4 text-left align-middle font-medium text-muted-foreground w-10"
-                  style={{ width: 40 }}
-                >
-                  <Checkbox
-                    checked={allPageSelected ? true : somePageSelected ? "indeterminate" : false}
-                    onCheckedChange={toggleSelectAll}
-                    aria-label="Select this page"
-                    disabled={isRefreshing || isMutating}
-                  />
-                </th>
-                {COLUMNS.map((col, colIdx) => (
-                  <th
-                    key={col.key}
-                    className="h-10 px-4 text-left align-middle font-medium text-muted-foreground relative select-none"
-                    style={{ width: columnWidths[colIdx] }}
+        listMembers.length === 0 ? (
+          <LeadsEmptyState
+            icon={search ? Search : Users}
+            title={search ? "No matching contacts" : "This source list is empty"}
+            body={search ? `No contacts match "${search}".` : "Add contacts to the source list and they will show up here."}
+            action={search ? <Button variant="outline" size="sm" onClick={clearFilters}>Clear search</Button> : undefined}
+          />
+        ) : (
+          <div>
+            <ul className="divide-y">
+              {listMembers.map((member) => {
+                const c = member.contact;
+                const { displayName, initials } = getContactIdentity(c);
+                const open = () => c?.id && navigate(`/audiences/p/${c.id}`);
+                return (
+                  <li
+                    key={member.id}
+                    className="flex cursor-pointer flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 transition-colors hover:bg-muted/40 sm:px-5"
+                    onClick={open}
                   >
-                    {col.key === "nextAction" ? (
-                      <button
-                        className="flex items-center gap-1 hover:text-foreground transition-colors"
-                        onClick={handleSortByNextAction}
-                      >
-                        {col.label}
-                        {sortBy === "next_action_at" ? (
-                          sortDir === "asc" ? (
-                            <ChevronUp className="h-3.5 w-3.5" />
-                          ) : (
-                            <ChevronDown className="h-3.5 w-3.5" />
-                          )
-                        ) : (
-                          <ChevronsUpDown className="h-3.5 w-3.5 opacity-40" />
-                        )}
-                      </button>
-                    ) : (
-                      col.label
-                    )}
-                    <div
-                      className="absolute right-0 top-0 h-full w-1.5 cursor-col-resize hover:bg-primary/30 active:bg-primary/50 transition-colors"
-                      onMouseDown={(e) => handleResizeStart(colIdx, e)}
-                    />
-                  </th>
-                ))}
-                <th
-                  className="h-10 px-4 text-left align-middle font-medium text-muted-foreground w-10"
-                  style={{ width: 40 }}
-                />
-              </tr>
-            </thead>
-            <tbody className="[&_tr:last-child]:border-0">
+                    <div className="min-w-0 flex-1 basis-56">{renderIdentity(c, displayName, initials, open)}</div>
+                    <span className="min-w-0 max-w-full basis-48 truncate pl-12 text-xs text-muted-foreground sm:pl-0">{c?.primary_email || "No email"}</span>
+                    <StatusPill tone={{ label: "Not enrolled", ...LEAD_STATUS_TONES.completed }} className="ml-12 sm:ml-0" />
+                  </li>
+                );
+              })}
+            </ul>
+            {pagination(listTotalItems, listTotalPages)}
+          </div>
+        )
+      ) : totalItems === 0 && !hasFilters ? (
+        <LeadsEmptyState
+          icon={Users}
+          tone="sky"
+          title="No leads enrolled yet"
+          body={isActive ? "Leads will appear here as the campaign prepares its audience or receives contacts from a connected list workflow." : "Choose a source list or route a list workflow to this campaign to build your audience."}
+          action={<Button variant="cta" size="sm" onClick={() => navigate(`/campaigns/${campaignId}/edit`)}>Manage lead sources</Button>}
+        />
+      ) : leads.length === 0 ? (
+        <LeadsEmptyState
+          icon={Search}
+          title="No leads match these filters"
+          body="Try a different view or clear the search to see everyone."
+          action={<Button variant="outline" size="sm" onClick={clearFilters}>Clear filters</Button>}
+        />
+      ) : (
+        <div>
+          {/* Mobile: stacked cards */}
+          <div className="md:hidden">
+            <div className="flex items-center gap-3 border-b bg-muted/30 px-4 py-2">
+              <Checkbox
+                checked={allPageSelected ? true : somePageSelected ? "indeterminate" : false}
+                onCheckedChange={toggleSelectAll}
+                aria-label="Select this page"
+                disabled={isRefreshing || isMutating}
+              />
+              <span className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Select page</span>
+              <button type="button" onClick={handleSortByNextAction}
+                className="ml-auto inline-flex items-center gap-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground hover:text-foreground">
+                Next action
+                {sortBy === "next_action_at" ? (sortDir === "asc" ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />) : <ChevronsUpDown className="h-3.5 w-3.5 opacity-40" />}
+              </button>
+            </div>
+            <ul className="divide-y">
               {leads.map((lead) => {
                 const filtered = lead.status === "completed" && isFilteredOut(lead.error_message);
-                const statusConfig = filtered
-                  ? FILTERED_BADGE
-                  : STATUS_BADGES[lead.status] || STATUS_BADGES.pending;
                 const isSelected = selectedIds.has(lead.id);
-                const contact = lead.contact;
-                const displayName =
-                  contact?.first_name || contact?.last_name
-                    ? `${contact?.first_name || ""} ${contact?.last_name || ""}`.trim()
-                    : contact?.display_name || "Unknown";
-                const initials =
-                  (contact?.first_name?.[0] || "") + (contact?.last_name?.[0] || "") ||
-                  contact?.display_name?.[0] ||
-                  "?";
-
+                const { displayName, initials } = getContactIdentity(lead.contact);
                 return (
-                  <tr
+                  <li
                     key={lead.id}
-                    className={cn(
-                      "border-b transition-colors cursor-pointer hover:bg-muted/50",
-                      isSelected && "bg-muted/30",
-                    )}
-                    onClick={() => {
-                      setSelectedLead(lead);
-                      setDetailSheetOpen(true);
-                    }}
+                    className={cn("flex cursor-pointer gap-3 px-4 py-3 transition-colors hover:bg-muted/40", isSelected && "bg-sky-500/5")}
+                    onClick={() => openLead(lead)}
                   >
-                    <td
-                      className="px-4 py-3 align-middle w-10"
-                      style={{ width: 40 }}
-                      onClick={(e) => e.stopPropagation()}
-                    >
+                    <div className="pt-2.5" onClick={(e) => e.stopPropagation()}>
                       <Checkbox
                         checked={isSelected}
                         onCheckedChange={() => toggleSelect(lead.id)}
                         aria-label={`Select ${displayName}`}
                         disabled={isRefreshing || isMutating}
                       />
-                    </td>
-
-                    {/* Lead */}
-                    <td className="px-4 py-3 align-middle overflow-hidden" style={{ width: columnWidths[0] }}>
-                      <div className="flex items-center gap-3">
-                        <Avatar className="h-8 w-8 shrink-0">
-                          <AvatarImage src={contact?.avatar_url || undefined} alt="" referrerPolicy="no-referrer" />
-                          <AvatarFallback className="text-xs font-medium">{initials}</AvatarFallback>
-                        </Avatar>
-                        <div className="min-w-0">
-                          <button type="button" className="block max-w-full truncate text-left text-sm font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                            onClick={(event) => { event.stopPropagation(); setSelectedLead(lead); setDetailSheetOpen(true); }}>
-                            {displayName}
-                          </button>
-                          {contact?.job_title && (
-                            <p className="text-xs text-muted-foreground truncate">
-                              {contact.job_title}
-                            </p>
-                          )}
-                          {contact?.company && (
-                            <p className="text-xs text-muted-foreground truncate">
-                              {contact.company}
-                            </p>
-                          )}
-                        </div>
+                    </div>
+                    <div className="min-w-0 flex-1 space-y-2">
+                      {renderIdentity(lead.contact, displayName, initials, () => openLead(lead))}
+                      <div className="pl-12">{renderStatus(lead, filtered)}</div>
+                      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 pl-12">
+                        {renderNextAction(lead)}
+                        <div className="min-w-0 max-w-[60%]">{renderSender(lead)}</div>
                       </div>
-                    </td>
-
-                    {/* Status */}
-                    <td className="px-4 py-3 align-middle overflow-hidden" style={{ width: columnWidths[1] }}>
-                      <Badge variant="outline" className={cn("text-xs", statusConfig.color)}>
-                        {statusConfig.label}
-                      </Badge>
-                      {lead.connection_sent_at && (
-                        <div className="flex items-center gap-1 mt-1">
-                          {lead.connection_accepted_at ? (
-                            <span className="text-[10px] text-emerald-600 dark:text-emerald-400 flex items-center gap-0.5">
-                              <UserCheck className="h-3 w-3" />
-                              Connected
-                            </span>
-                          ) : (
-                            <span className="text-[10px] text-amber-600 dark:text-amber-400 flex items-center gap-0.5">
-                              <UserPlus className="h-3 w-3" />
-                              Pending
-                            </span>
-                          )}
-                        </div>
-                      )}
-                      {lead.error_message && (
-                        <p
-                          className={cn(
-                            "text-[10px] mt-1 truncate",
-                            filtered ? "text-amber-600 dark:text-amber-400" : "text-destructive",
-                          )}
-                          title={lead.error_message}
-                        >
-                          {lead.error_message}
-                        </p>
-                      )}
-                    </td>
-
-                    {/* Sender */}
-                    <td className="px-4 py-3 align-middle overflow-hidden" style={{ width: columnWidths[2] }}>
-                      <span className="text-xs text-muted-foreground truncate block">
-                        {lead.sender_account?.display_name || "--"}
-                      </span>
-                      {lead.sender_account && lead.sender_account.status !== 'active' && (
-                        <span className="text-[10px] text-orange-600 dark:text-orange-400 flex items-center gap-0.5 mt-0.5">
-                          <Unplug className="h-3 w-3" />
-                          Disconnected
-                        </span>
-                      )}
-                    </td>
-
-                    {/* Next Action */}
-                    <td className="px-4 py-3 align-middle overflow-hidden" style={{ width: columnWidths[3] }}>
-                      {(() => {
-                        const activity = getActivityLabel(lead);
-                        if (activity) {
-                          return (
-                            <span className="text-xs flex items-center gap-1.5 text-blue-600 dark:text-blue-400 font-medium">
-                              <Loader2 className="h-3 w-3 flex-shrink-0 animate-spin" />
-                              {activity}…
-                            </span>
-                          );
-                        }
-                        if (["pending", "waiting", "in_progress"].includes(lead.status) && lead.connection_sent_at && !lead.connection_accepted_at) {
-                          return (
-                            <span className="text-xs flex items-center gap-1 text-blue-500">
-                              <UserPlus className="h-3 w-3 flex-shrink-0" />
-                              Awaiting connection
-                            </span>
-                          );
-                        }
-                        // Terminal states have no upcoming action.
-                        const TERMINAL = ["completed", "failed", "replied", "skipped", "handed_off", "pending_review", "sender_disconnected"];
-                        if (TERMINAL.includes(lead.status)) {
-                          return <span className="text-xs text-muted-foreground">--</span>;
-                        }
-                        if (lead.next_action_at) {
-                          const due = new Date(lead.next_action_at);
-                          // Future schedule (a real delay) → show the countdown.
-                          if (due.getTime() > Date.now()) {
-                            return (
-                              <span className="text-xs flex items-center gap-1 text-muted-foreground">
-                                <Clock className="h-3 w-3 flex-shrink-0" />
-                                {formatDistanceToNow(due, { addSuffix: true })}
-                              </span>
-                            );
-                          }
-                          // Past due time just means the lead is queued for the next
-                          // processing pass — not late. Showing "16 minutes ago" is
-                          // misleading, so surface it as queued instead.
-                          return (
-                            <span className="text-xs flex items-center gap-1 text-muted-foreground">
-                              <Clock className="h-3 w-3 flex-shrink-0" />
-                              Processing soon
-                            </span>
-                          );
-                        }
-                        return <span className="text-xs text-muted-foreground">--</span>;
-                      })()}
-                    </td>
-
-                    {/* Actions */}
-                    <td
-                      className="px-4 py-3 align-middle w-10"
-                      style={{ width: 40 }}
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <DropdownMenu>
-                        <DropdownMenuTrigger asChild>
-                          <Button variant="ghost" size="icon" className="h-7 w-7" aria-label={`Actions for ${displayName}`} disabled={isRefreshing || isMutating}>
-                            <MoreHorizontal className="h-4 w-4" />
-                          </Button>
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent align="end">
-                          {contact?.linkedin_url && (
-                            <DropdownMenuItem
-                              onClick={() => window.open(contact.linkedin_url, "_blank")}
-                            >
-                              <ExternalLink className="h-4 w-4 mr-2" />
-                              Open LinkedIn
-                            </DropdownMenuItem>
-                          )}
-                          {contact?.id && (
-                            <DropdownMenuItem
-                              onClick={() => setTimeout(() => navigate(`/contacts/${contact.id}`), 0)}
-                            >
-                              <Users className="h-4 w-4 mr-2" />
-                              View Contact
-                            </DropdownMenuItem>
-                          )}
-                          {["pending", "waiting", "in_progress"].includes(lead.status) && (
-                            <DropdownMenuItem
-                              onClick={() =>
-                                setTimeout(() => updateStatusMutation.mutate({
-                                  id: lead.id,
-                                  campaignId,
-                                  status: "skipped",
-                                }), 0)
-                              }
-                            >
-                              <SkipForward className="h-4 w-4 mr-2" />
-                              Skip
-                            </DropdownMenuItem>
-                          )}
-                          {["failed", "skipped", "completed"].includes(lead.status) && (
-                            <DropdownMenuItem
-                              onClick={() =>
-                                setTimeout(() => updateStatusMutation.mutate({
-                                  id: lead.id,
-                                  campaignId,
-                                  status: "pending",
-                                }), 0)
-                              }
-                            >
-                              <RotateCcw className="h-4 w-4 mr-2" />
-                              Reset to Pending
-                            </DropdownMenuItem>
-                          )}
-                          <DropdownMenuSeparator />
-                          <DropdownMenuItem
-                            onClick={() => setTimeout(() => removeMutation.mutate({ id: lead.id, campaignId }), 0)}
-                            className="text-destructive focus:text-destructive"
-                          >
-                            <Trash2 className="h-4 w-4 mr-2" />
-                            Remove
-                          </DropdownMenuItem>
-                        </DropdownMenuContent>
-                      </DropdownMenu>
-                    </td>
-                  </tr>
+                    </div>
+                    <div onClick={(e) => e.stopPropagation()}>{renderRowMenu(lead, displayName)}</div>
+                  </li>
                 );
               })}
-              {leads.length === 0 && (debouncedSearch || statusFilter !== "all") && (
-                <tr>
-                  <td
-                    colSpan={COLUMNS.length + 2}
-                    className="py-8 text-center text-sm text-muted-foreground"
-                  >
-                    No leads match the current filters
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-        {totalItems > 0 && (
-          <TablePagination
-            currentPage={page}
-            totalPages={Math.max(1, totalPages)}
-            responsive
-            pageSize={pageSize}
-            totalItems={totalItems}
-            onPageChange={handlePageChange}
-            onPageSizeChange={handlePageSizeChange}
-          />
-        )}
-      </div>
+            </ul>
+          </div>
 
+          {/* Desktop: resizable table */}
+          <div className="hidden overflow-x-auto md:block">
+            <table
+              className="w-full caption-bottom text-sm"
+              style={{
+                tableLayout: "fixed",
+                minWidth: `${columnWidths.reduce((s, w) => s + w, 0) + 44 + 52}px`,
+              }}
+            >
+              <thead className="sticky top-0 z-10 bg-muted/40 backdrop-blur">
+                <tr className="border-b">
+                  <th className={thClass} style={{ width: 44 }}>
+                    <Checkbox
+                      checked={allPageSelected ? true : somePageSelected ? "indeterminate" : false}
+                      onCheckedChange={toggleSelectAll}
+                      aria-label="Select this page"
+                      disabled={isRefreshing || isMutating}
+                    />
+                  </th>
+                  {COLUMNS.map((col, colIdx) => (
+                    <th key={col.key} className={cn(thClass, "relative select-none")} style={{ width: columnWidths[colIdx] }}>
+                      {col.key === "nextAction" ? (
+                        <button className="inline-flex items-center gap-1 uppercase tracking-wide transition-colors hover:text-foreground" onClick={handleSortByNextAction}>
+                          {col.label}
+                          {sortBy === "next_action_at" ? (
+                            sortDir === "asc" ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />
+                          ) : (
+                            <ChevronsUpDown className="h-3.5 w-3.5 opacity-40" />
+                          )}
+                        </button>
+                      ) : (
+                        col.label
+                      )}
+                      <div
+                        className="absolute right-0 top-2 h-6 w-1.5 cursor-col-resize rounded-full transition-colors hover:bg-primary/30 active:bg-primary/50"
+                        onMouseDown={(e) => handleResizeStart(colIdx, e)}
+                      />
+                    </th>
+                  ))}
+                  <th className={thClass} style={{ width: 52 }} />
+                </tr>
+              </thead>
+              <tbody className="[&_tr:last-child]:border-0">
+                {leads.map((lead) => {
+                  const filtered = lead.status === "completed" && isFilteredOut(lead.error_message);
+                  const isSelected = selectedIds.has(lead.id);
+                  const { displayName, initials } = getContactIdentity(lead.contact);
+                  return (
+                    <tr
+                      key={lead.id}
+                      className={cn(
+                        "group cursor-pointer border-b transition-colors hover:bg-muted/40",
+                        isSelected && "bg-sky-500/5 hover:bg-sky-500/10",
+                      )}
+                      onClick={() => openLead(lead)}
+                    >
+                      <td className="px-4 py-3 align-middle" style={{ width: 44 }} onClick={(e) => e.stopPropagation()}>
+                        <Checkbox
+                          checked={isSelected}
+                          onCheckedChange={() => toggleSelect(lead.id)}
+                          aria-label={`Select ${displayName}`}
+                          disabled={isRefreshing || isMutating}
+                        />
+                      </td>
+                      <td className="overflow-hidden px-4 py-3 align-middle" style={{ width: columnWidths[0] }}>
+                        {renderIdentity(lead.contact, displayName, initials, () => openLead(lead))}
+                      </td>
+                      <td className="overflow-hidden px-4 py-3 align-middle" style={{ width: columnWidths[1] }}>
+                        {renderStatus(lead, filtered)}
+                      </td>
+                      <td className="overflow-hidden px-4 py-3 align-middle" style={{ width: columnWidths[2] }}>
+                        {renderSender(lead)}
+                      </td>
+                      <td className="overflow-hidden px-4 py-3 align-middle" style={{ width: columnWidths[3] }}>
+                        {renderNextAction(lead)}
+                      </td>
+                      <td className="px-2 py-3 text-right align-middle" style={{ width: 52 }} onClick={(e) => e.stopPropagation()}>
+                        <div className="opacity-60 transition-opacity group-hover:opacity-100">{renderRowMenu(lead, displayName)}</div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          {pagination(totalItems, totalPages)}
+        </div>
       )}
-      {!bodyLoading && !bodyError && !isRefreshing && visibleTotal === 0 && hasFilters && (
-        <div className="flex justify-center border-t px-4 py-3"><Button variant="outline" size="sm" onClick={clearFilters}>Clear filters</Button></div>
-      )}
+
       {/* Remove confirmation dialog */}
       <AlertDialog open={removeDialogOpen} onOpenChange={setRemoveDialogOpen}>
         <AlertDialogContent>

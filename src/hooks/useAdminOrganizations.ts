@@ -199,13 +199,27 @@ export function useChangeOrganizationPlan() {
       // Get current org data for audit log
       const { data: org, error: fetchError } = await supabase
         .from("organizations")
-        .select("name, plan_tier")
+        .select("name, plan_tier, subscription_status, stripe_subscription_id")
         .eq("id", orgId)
         .single();
 
       if (fetchError) throw fetchError;
 
       const previousPlan = org?.plan_tier || "free";
+
+      // A manual upgrade has no Stripe subscription, so nothing else ever moves
+      // subscription_status off 'trialing'. Left alone, the org keeps getting
+      // the trial banner and the winback "we archive tomorrow" drip. Orgs with
+      // a real Stripe subscription stay owned by stripe-webhook.
+      const billingUpdates: Record<string, unknown> = {};
+      if (!org?.stripe_subscription_id) {
+        if (newPlan !== "free" && org?.subscription_status !== "active") {
+          billingUpdates.subscription_status = "active";
+          billingUpdates.trial_ends_at = null;
+        } else if (newPlan === "free" && org?.subscription_status === "active") {
+          billingUpdates.subscription_status = "canceled";
+        }
+      }
 
       // Update plan
       const { error: updateError } = await supabase
@@ -214,6 +228,7 @@ export function useChangeOrganizationPlan() {
           plan_tier: newPlan,
           plan_changed_at: new Date().toISOString(),
           plan_changed_by: user?.id,
+          ...billingUpdates,
         })
         .eq("id", orgId);
 

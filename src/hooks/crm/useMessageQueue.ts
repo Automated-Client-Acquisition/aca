@@ -45,6 +45,9 @@ export interface CrmMessageQueueItem {
   external_message_id: string | null;
   message_id: string | null;
   metadata: Record<string, unknown>;
+  cancel_on_reply?: boolean;
+  cancelled_reason?: string | null;
+  cancelled_at?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -220,10 +223,13 @@ export function useCancelQueueItem() {
     mutationFn: async (itemId: string) => {
       const { data, error } = await supabase
         .from('crm_message_queue')
+        // cancelled_reason/cancelled_at are newer than the generated DB types.
         .update({
           status: 'cancelled',
+          cancelled_reason: 'user_cancelled',
+          cancelled_at: new Date().toISOString(),
           updated_at: new Date().toISOString(),
-        })
+        } as never)
         .eq('id', itemId)
         .eq('status', 'pending') // Can only cancel pending items
         .select()
@@ -473,5 +479,83 @@ export function useUpdateQueuePriority() {
     onError: (error) => {
       toast.error(error instanceof Error ? error.message : 'Failed to update priority');
     },
+  });
+}
+
+// ============================================================================
+// Scheduled inbox replies ("send later")
+// ============================================================================
+
+const SCHEDULED_REPLY_COLUMNS =
+  'id, conversation_id, contact_id, channel, content, content_type, email_subject, attachments, scheduled_for, status, cancel_on_reply, cancelled_reason, cancelled_at, error_message, sent_at, updated_at';
+
+export type ScheduledReply = Pick<
+  CrmMessageQueueItem,
+  | 'id' | 'conversation_id' | 'contact_id' | 'channel' | 'content' | 'content_type' | 'email_subject'
+  | 'attachments' | 'scheduled_for' | 'status' | 'cancel_on_reply' | 'cancelled_reason' | 'cancelled_at'
+  | 'error_message' | 'sent_at' | 'updated_at'
+>;
+
+/**
+ * Scheduled replies for one conversation: everything still pending, plus the
+ * ones that were cancelled by the contact's reply or failed in the last 24h,
+ * so the user sees why a follow-up didn't go out.
+ */
+export function useConversationScheduledReplies(conversationId: string | undefined) {
+  const { currentOrganization } = useAuth();
+
+  return useQuery({
+    queryKey: ['crm-message-queue', 'conversation', currentOrganization?.id, conversationId],
+    queryFn: async () => {
+      if (!currentOrganization || !conversationId) return [] as ScheduledReply[];
+      const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+      const { data, error } = await supabase
+        .from('crm_message_queue')
+        .select(SCHEDULED_REPLY_COLUMNS)
+        .eq('organization_id', currentOrganization.id)
+        .eq('conversation_id', conversationId)
+        .eq('source_type', 'manual')
+        .or(`status.in.(pending,processing,rate_limited),and(status.eq.failed,updated_at.gte.${since}),and(status.eq.cancelled,cancelled_reason.eq.contact_replied,updated_at.gte.${since})`)
+        .order('scheduled_for', { ascending: true })
+        .limit(20);
+      if (error) throw error;
+      return (data || []) as unknown as ScheduledReply[];
+    },
+    enabled: !!currentOrganization && !!conversationId,
+    // A pending item flips to sent at its due minute; keep the strip honest.
+    refetchInterval: 60_000,
+  });
+}
+
+/**
+ * Conversation ids in the org with a pending scheduled reply (inbox list clock badge).
+ */
+export function useScheduledReplyConversationIds() {
+  const { currentOrganization } = useAuth();
+
+  return useQuery({
+    queryKey: ['crm-message-queue', 'scheduled-conversation-ids', currentOrganization?.id],
+    queryFn: async () => {
+      if (!currentOrganization) return new Map<string, string>();
+      const { data, error } = await supabase
+        .from('crm_message_queue')
+        .select('conversation_id, scheduled_for')
+        .eq('organization_id', currentOrganization.id)
+        .eq('source_type', 'manual')
+        .eq('status', 'pending')
+        .not('conversation_id', 'is', null)
+        .order('scheduled_for', { ascending: true })
+        .limit(1000);
+      if (error) throw error;
+      // conversation_id -> next scheduled_for
+      const map = new Map<string, string>();
+      for (const row of data || []) {
+        if (row.conversation_id && !map.has(row.conversation_id)) map.set(row.conversation_id, row.scheduled_for);
+      }
+      return map;
+    },
+    enabled: !!currentOrganization,
+    staleTime: 30_000,
+    refetchInterval: 120_000,
   });
 }

@@ -4,7 +4,7 @@ import {
   SidebarInset,
   SidebarTrigger,
 } from "@/components/ui/sidebar";
-import { AppSidebar } from "@/components/AppSidebar";
+import { AppSidebar, APP_SIDEBAR_STYLE } from "@/components/AppSidebar";
 import { Separator } from "@/components/ui/separator";
 import { ImpersonationBanner } from "@/components/admin/ImpersonationBanner";
 import { FloatingChecklist } from "@/components/activation/FloatingChecklist";
@@ -25,6 +25,8 @@ interface AppLayoutProps {
   header?: ReactNode;
   disableScroll?: boolean;
   hideActivationChecklist?: boolean;
+  /** Full-width workspace (Tables): the sidebar starts collapsed to its icon rail and the top bar is dropped. */
+  workspace?: boolean;
 }
 
 export function AppLayout({
@@ -32,6 +34,7 @@ export function AppLayout({
   header,
   disableScroll = false,
   hideActivationChecklist = false,
+  workspace = false,
 }: AppLayoutProps) {
   const contentRef = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
@@ -56,7 +59,7 @@ export function AppLayout({
   useMailtesterJobProgressSync();
 
   return (
-    <SidebarProvider defaultOpen={true}>
+    <SidebarProvider defaultOpen={!workspace} style={APP_SIDEBAR_STYLE}>
       {/* data-app-shell keeps the marketing heading defaults (aca-home.css) out of the app */}
       <div
         data-app-shell
@@ -69,13 +72,13 @@ export function AppLayout({
           <AppSidebar />
           <SidebarInset className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
             {/* Header with trigger */}
-            <header className="flex h-16 shrink-0 items-center gap-2 border-b border-border px-4 bg-card">
+            {!workspace && <header className="flex h-16 shrink-0 items-center gap-2 border-b border-border/60 bg-card/80 px-4 backdrop-blur supports-[backdrop-filter]:bg-card/70">
               <SidebarTrigger className="-ml-1" />
               <Separator orientation="vertical" className="mr-2 h-4" />
               <div className="flex items-center gap-2 flex-1">
                 <div className="ml-auto flex items-center gap-2">{header}</div>
               </div>
-            </header>
+            </header>}
 
             {/* Past-due red banner — non-dismissible, sits above the trial banner */}
             {!SELF_HOSTED && <PastDueBanner />}
@@ -83,8 +86,10 @@ export function AppLayout({
             {/* Trial banner — shown to orgs on the free 3-day trial */}
             {!SELF_HOSTED && <TrialBanner />}
 
-            {/* Demo mode banner */}
-            <DemoModeBanner />
+            {/* Hosted workspaces run the AI from Claude (connector or CLI) and fall
+                back to the platform key, so "connect your AI key to unlock" is only
+                true when self-hosted. */}
+            {SELF_HOSTED && <DemoModeBanner />}
 
             {/* Global background task progress */}
             <BackgroundTasksBar />

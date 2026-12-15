@@ -31,10 +31,12 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { ContactDetails } from "@/components/inbox/ContactDetails";
+import { IntentBadge } from "@/components/inbox/IntentBadge";
 import { AgentSettingsPanel } from "@/components/autopilot/AgentSettingsPanel";
 import { AgentProfileSelector } from "@/components/autopilot/AgentProfileSelector";
 import { AgentEditConfirmDialog } from "@/components/autopilot/AgentEditConfirmDialog";
 import {
+  getCorrectedEscalationIntent,
   useConversationAutopilotItems,
   useApproveAutopilotItem,
   type AutopilotQueueItem,
@@ -292,7 +294,7 @@ export function ConversationAgentPanel({
                     Pending Drafts
                   </h4>
                   {autopilotItems!.map((item) => (
-                    <AgentDraftCard key={item.id} item={item} />
+                    <AgentDraftCard key={item.id} item={item} correctedIntent={getCorrectedEscalationIntent(item, conversation)} />
                   ))}
                 </div>
               ) : isAiEnabled ? (
@@ -482,7 +484,7 @@ export function ConversationAgentPanel({
 // Agent Draft Card — renders within Agent tab
 // ============================================================================
 
-function AgentDraftCard({ item }: { item: AutopilotQueueItem }) {
+function AgentDraftCard({ item, correctedIntent }: { item: AutopilotQueueItem; correctedIntent: string | null }) {
   const [isEditing, setIsEditing] = useState(false);
   const [editedMessage, setEditedMessage] = useState(item.draft_message);
   const approveMutation = useApproveAutopilotItem();
@@ -536,10 +538,14 @@ function AgentDraftCard({ item }: { item: AutopilotQueueItem }) {
         >
           {isEscalated ? "Escalated" : "AI Draft"}
         </span>
-        <Badge variant="outline" className="h-4 text-[9px] px-1">
-          {intentLabel}
-        </Badge>
-        {confidence != null && (
+        {correctedIntent ? (
+          <IntentBadge intent={correctedIntent} />
+        ) : (
+          <Badge variant="outline" className="h-4 text-[9px] px-1">
+            {intentLabel}
+          </Badge>
+        )}
+        {correctedIntent == null && confidence != null && (
           <Badge
             variant="outline"
             className={cn(
@@ -557,9 +563,9 @@ function AgentDraftCard({ item }: { item: AutopilotQueueItem }) {
       </div>
 
       {/* Escalation reason */}
-      {isEscalated && escalationReason && (
+      {isEscalated && (correctedIntent || escalationReason) && (
         <p className="text-[10px] text-red-600 dark:text-red-400 mb-2">
-          {escalationReason}
+          {correctedIntent ? "Autopilot paused — reply manually" : escalationReason}
         </p>
       )}
 

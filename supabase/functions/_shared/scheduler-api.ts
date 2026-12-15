@@ -10,6 +10,9 @@
  */
 import type { SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2.81.1';
 import { APP_URL } from './site-config.ts';
+import { resolveFormatBrandKit, toFormat } from './formats.ts';
+import { closeSubjectTasks } from './agent-task-store.ts';
+import { ensureKeywordCampaigns, extractCommentKeywords, type KeywordCampaignResult, type SlotAccount } from './keyword-campaigns.ts';
 
 export class SchedulerError extends Error {
   constructor(message: string, readonly status = 400, readonly details?: unknown) {
@@ -20,6 +23,8 @@ export class SchedulerError extends Error {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EDITABLE = ['draft', 'pending', 'failed'];
+// Open slots (an autopilot waiting for Claude to fill them) and skipped ones can be removed, not edited.
+const REMOVABLE = [...EDITABLE, 'open', 'skipped'];
 const MIN_GAP_MS = 90 * 60_000;
 const DAY = 86400_000;
 
@@ -152,9 +157,70 @@ export interface SchedulerAccount {
 const handleOf = (s: unknown) => String(s ?? '').trim().replace(/^@/, '').toLowerCase();
 
 /**
+ * What a LinkedIn account id posts as: a company page id, or "profile" for the member.
+ * GHL ids end in `_<page id>_page` or `_profile`; native ids are `unipile:<account>:<page id>|profile`.
+ */
+export function linkedInTarget(id: string): string | null {
+  const native = /^unipile:[^:]+:(profile|\d+)$/.exec(id);
+  if (native) return native[1];
+  const page = /_(\d+)_page$/.exec(id);
+  if (page) return page[1];
+  return /_profile$/.test(id) ? 'profile' : null;
+}
+
+export interface TwinCandidate {
+  id: string;
+  platform: string;
+  name: string;
+  username?: string | null;
+  provider: string;
+}
+
+/**
+ * GHL copies of accounts the org also posts to without GHL, each mapped to the account that
+ * takes its place (posting to both would publish twice). Keep in sync with src/lib/scheduler.ts.
+ * - Zernio: same channel, same handle or name.
+ * - Native LinkedIn: a GHL company page whose id carries the same LinkedIn page id
+ *   (`…_80761922_page` → `unipile:<account>:80761922`). Page names are not used: two pages can
+ *   share one. A GHL profile matches the native profile of the same name, only when exactly one
+ *   native profile and one GHL profile have that name.
+ */
+export function findGhlTwins(accounts: TwinCandidate[]): Record<string, string> {
+  const keys = (a: TwinCandidate) => [...new Set([a.username, a.name].map(handleOf).filter(Boolean))];
+  const ghl = accounts.filter((a) => a.provider === 'ghl');
+  const twins: Record<string, string> = {};
+
+  const zernio = new Map<string, string>();
+  for (const a of accounts) {
+    if (a.provider === 'zernio') for (const k of keys(a)) zernio.set(`${normPlatform(a.platform)}:${k}`, a.id);
+  }
+  for (const g of ghl) {
+    const twin = keys(g).map((k) => zernio.get(`${normPlatform(g.platform)}:${k}`)).find(Boolean);
+    if (twin) twins[g.id] = twin;
+  }
+
+  const native = accounts.filter((a) => a.provider === 'linkedin_native' && a.id.startsWith('unipile:'));
+  const ghlLinkedIn = ghl.filter((g) => !twins[g.id] && normPlatform(g.platform) === 'linkedin');
+  const ghlProfiles = ghlLinkedIn.filter((g) => linkedInTarget(g.id) === 'profile');
+  for (const g of ghlLinkedIn) {
+    const target = linkedInTarget(g.id);
+    if (!target) continue;
+    if (target !== 'profile') {
+      const page = native.find((n) => linkedInTarget(n.id) === target);
+      if (page) twins[g.id] = page.id;
+      continue;
+    }
+    const same = (a: TwinCandidate) => !!handleOf(a.name) && handleOf(a.name) === handleOf(g.name);
+    const profiles = native.filter((n) => linkedInTarget(n.id) === 'profile' && same(n));
+    if (profiles.length === 1 && ghlProfiles.filter(same).length === 1) twins[g.id] = profiles[0].id;
+  }
+  return twins;
+}
+
+/**
  * Every account the org can post to, as the Scheduler offers them. A GHL copy of an account
- * also connected through Zernio is left out (posting to both would publish twice);
- * `replaced_by` maps such an id to the Zernio account that takes its place.
+ * also connected through Zernio or natively (LinkedIn) is left out (posting to both would
+ * publish twice); `replaced_by` maps such an id to the account that takes its place.
  */
 export async function listSchedulerAccounts(supabase: SupabaseClient, orgId: string): Promise<{
   accounts: SchedulerAccount[];
@@ -209,16 +275,7 @@ export async function listSchedulerAccounts(supabase: SupabaseClient, orgId: str
     });
   }
 
-  // Hide GHL twins of Zernio accounts (same channel, same handle or name).
-  const keys = (a: SchedulerAccount) => [a.username, a.name].map(handleOf).filter(Boolean).map((h) => `${a.platform}:${h}`);
-  const zernio = new Map<string, string>();
-  for (const a of accounts) if (a.provider === 'zernio') for (const k of keys(a)) zernio.set(k, a.id);
-  const replaced: Record<string, string> = {};
-  for (const a of accounts) {
-    if (a.provider !== 'ghl') continue;
-    const twin = keys(a).map((k) => zernio.get(k)).find(Boolean);
-    if (twin) replaced[a.id] = twin;
-  }
+  const replaced = findGhlTwins(accounts);
   return {
     accounts: accounts.filter((a) => !replaced[a.id] && a.platform !== 'wordpress'),
     replaced_by: replaced,
@@ -272,7 +329,7 @@ function rowContent(row: Row): { caption: string; images: string[]; video: strin
 }
 
 const groupKey = (row: Row) => row.post_group_id ?? (row.output_id ? `${row.output_id}|${row.scheduled_for}` : row.id);
-const STATUS_RANK: Record<string, number> = { failed: 5, publishing: 4, draft: 3, pending: 2, published: 1 };
+const STATUS_RANK: Record<string, number> = { failed: 5, publishing: 4, draft: 3, open: 2.5, pending: 2, published: 1, skipped: 0 };
 /** The API's word for a status: "scheduled" for the queue's "pending". */
 const apiStatus = (s: string) => (s === 'pending' ? 'scheduled' : s);
 const dbStatus = (s: string) => (s === 'scheduled' ? 'pending' : s);
@@ -329,11 +386,13 @@ function toPost(rows: Row[], statsByQueue: Map<string, any>) {
     stats: rowStats(statsByQueue.get(r.id)),
   }));
   const origin = first.source || (first.autopilot_id ? 'autopilot' : first.output?.source === 'manual' ? 'manual' : 'agent');
+  const slot = first.publish_content?.slot ?? null;
+  const slotTitle = slot ? `${status === 'open' ? 'Open slot' : status === 'skipped' ? 'Skipped slot' : 'Slot'}: ${slot.format_name ?? 'format'}${slot.idea_title ? ` · ${slot.idea_title}` : ''}` : null;
   return {
     id: first.post_group_id ?? rows[0].id,
     status: apiStatus(status),
     origin,
-    title: String(first.output?.d_title || content.caption.split('\n').find((l: string) => l.trim()) || 'Untitled post').slice(0, 140),
+    title: String(first.output?.d_title || content.caption.split('\n').find((l: string) => l.trim()) || slotTitle || 'Untitled post').slice(0, 140),
     caption: content.caption,
     captions,
     media: { images: content.images, video: content.video },
@@ -343,6 +402,7 @@ function toPost(rows: Row[], statsByQueue: Map<string, any>) {
     published_at: status === 'published' ? first.published_at : null,
     autopilot: first.autopilot?.name ?? null,
     rationale: first.agent_rationale ?? null,
+    slot,
     error: rows.find((r) => r.status === 'failed')?.last_error ?? null,
     editable: rows.some((r) => EDITABLE.includes(r.status)),
     destinations,
@@ -384,7 +444,7 @@ export async function listSchedulerPosts(supabase: SupabaseClient, orgId: string
   if (to <= from) throw new SchedulerError('to must be after from');
   if (to.getTime() - from.getTime() > 120 * DAY) throw new SchedulerError('The window can span at most 120 days');
   const statuses = (Array.isArray(opts.status) ? opts.status : typeof opts.status === 'string' ? opts.status.split(',') : [])
-    .map((s) => dbStatus(String(s).trim())).filter((s) => ['draft', 'pending', 'publishing', 'published', 'failed'].includes(s));
+    .map((s) => dbStatus(String(s).trim())).filter((s) => ['open', 'draft', 'pending', 'publishing', 'published', 'failed', 'skipped'].includes(s));
   const limit = Math.min(Math.max(Number(opts.limit) || 50, 1), 200);
 
   let q = supabase.from('publish_queue').select(ROW_SELECT)
@@ -495,7 +555,7 @@ function readTime(input: PostInput, fallback: Date | null): Date {
   return at;
 }
 
-/** Account ids → accounts the org can post to. A hidden GHL twin is swapped for its Zernio account. */
+/** Account ids → accounts the org can post to. A hidden GHL twin is swapped for the account that replaced it. */
 async function resolveAccounts(supabase: SupabaseClient, orgId: string, ids: unknown): Promise<{ targets: SchedulerAccount[]; notes: string[] }> {
   const wanted = (Array.isArray(ids) ? ids : typeof ids === 'string' ? [ids] : []).map(String).filter(Boolean);
   if (!wanted.length) throw new SchedulerError('accounts is required: account ids from list_scheduler_accounts (GET /v1/scheduler/accounts)');
@@ -508,14 +568,14 @@ async function resolveAccounts(supabase: SupabaseClient, orgId: string, ids: unk
     const swapped = replaced_by[id];
     const account = byId.get(swapped ?? id);
     if (!account) throw new SchedulerError(`Unknown account ${id}. List them with list_scheduler_accounts (GET /v1/scheduler/accounts).`, 404);
-    if (swapped) notes.push(`${account.name} (${account.platform}) goes out through Zernio, not its GHL copy.`);
+    if (swapped) notes.push(`${account.name} (${account.platform}) goes out ${account.provider === 'zernio' ? 'through Zernio' : 'directly'}, not through its GHL copy.`);
     if (!targets.some((t) => t.id === account.id)) targets.push(account);
   }
   return { targets, notes };
 }
 
 /** Create a post on one or more accounts: scheduled (default) or a draft to review. */
-export async function createSchedulerPost(supabase: SupabaseClient, orgId: string, input: PostInput, createdBy: string | null = null) {
+export async function createSchedulerPost(supabase: SupabaseClient, orgId: string, input: PostInput, createdBy: string | null = null, groupId = crypto.randomUUID()) {
   const { targets, notes } = await resolveAccounts(supabase, orgId, input.accounts);
   const media = readMedia(input) ?? { images: [], video: null };
   const { caption, captions } = readCaptions(input);
@@ -541,7 +601,6 @@ export async function createSchedulerPost(supabase: SupabaseClient, orgId: strin
   }).select('id').single();
   if (outputError || !output) throw new SchedulerError(outputError?.message ?? 'Could not create the post', 500);
 
-  const groupId = crypto.randomUUID();
   const { error } = await supabase.from('publish_queue').insert(targets.map((t) => ({
     organization_id: orgId,
     output_id: output.id,
@@ -563,6 +622,7 @@ export async function createSchedulerPost(supabase: SupabaseClient, orgId: strin
 export async function updateSchedulerPost(supabase: SupabaseClient, orgId: string, id: unknown, input: PostInput) {
   const rows = await loadRows(supabase, orgId, id);
   const editable = rows.filter((r) => EDITABLE.includes(r.status));
+  if (!editable.length && rows.some((r) => r.status === 'open')) throw new SchedulerError('This is an open slot: fill it with fill_slot (POST /v1/scheduler/slots/{id}/fill)', 409);
   if (!editable.length) throw new SchedulerError('This post has already gone out and can no longer be edited', 409);
   const groupId = rows[0].post_group_id ?? crypto.randomUUID();
   const media = readMedia(input);
@@ -640,10 +700,15 @@ export async function updateSchedulerPost(supabase: SupabaseClient, orgId: strin
 /** Remove a post's unsent rows. What already went out stays as the record. */
 export async function deleteSchedulerPost(supabase: SupabaseClient, orgId: string, id: unknown) {
   const rows = await loadRows(supabase, orgId, id);
-  const ids = rows.filter((r) => EDITABLE.includes(r.status)).map((r) => r.id);
+  const ids = rows.filter((r) => REMOVABLE.includes(r.status)).map((r) => r.id);
   if (!ids.length) throw new SchedulerError('This post has already gone out; there is nothing to remove', 409);
-  const { error } = await supabase.from('publish_queue').delete().in('id', ids).eq('organization_id', orgId).in('status', EDITABLE);
+  const { error } = await supabase.from('publish_queue').delete().in('id', ids).eq('organization_id', orgId).in('status', REMOVABLE);
   if (error) throw new SchedulerError(error.message, 500);
+  // A removed open slot hands its idea back to the autopilot's pool, and its fill_slot task goes.
+  if (rows.some((r) => r.status === 'open') && rows[0].post_group_id) {
+    await releaseSlotIdea(supabase, rows[0].post_group_id);
+    await closeSubjectTasks(supabase, orgId, 'fill_slot', 'post_group', [rows[0].post_group_id], 'cancelled', { reason: 'The slot was removed' });
+  }
   return { deleted: true, removed_destinations: ids.length, kept_published: rows.length - ids.length };
 }
 
@@ -707,6 +772,152 @@ export async function publishSchedulerPostNow(supabase: SupabaseClient, orgId: s
   if (issues.length) throw new SchedulerError(`The post can't go out as it is: ${issues.map((i) => i.message).join('; ')}`, 422, { issues });
   const n = await setRows(supabase, orgId, editable.map((r) => r.id), { status: 'pending', attempts: 0, last_error: null, scheduled_for: new Date().toISOString() }, EDITABLE);
   return { queued_destinations: n, note: 'Goes out at the next queue run, within 5 minutes.', post: await getSchedulerPost(supabase, orgId, id) };
+}
+
+// ---------------------------------------------------------------------------
+// Open slots: an autopilot (engine 'slots') orders posts, Claude fills them
+// ---------------------------------------------------------------------------
+
+const IDEA_SELECT = 'id, title, keywords, metadata, ai_analysis, content_framework, emotional_triggers, free_text, source_urls, brand_voice_id, product_id';
+
+/** The idea an open slot held goes back to its autopilot's pool. */
+export async function releaseSlotIdea(supabase: SupabaseClient, groupId: string) {
+  await supabase.from('autopilot_idea_pools')
+    .update({ status: 'available', slot_group_id: null, updated_at: new Date().toISOString() })
+    .eq('slot_group_id', groupId).eq('status', 'in_progress');
+}
+
+/**
+ * Open slots, soonest first: when, which accounts, the format (prompt, kind, render settings),
+ * the idea, and the Brand Kit to write with. Everything Claude needs to fill one in one call.
+ */
+export async function listSchedulerSlots(supabase: SupabaseClient, orgId: string, opts: { autopilot_id?: unknown; before?: unknown; limit?: unknown; ids?: string[] } = {}) {
+  const limit = Math.min(Math.max(Number(opts.limit) || 10, 1), 50);
+  let q = supabase.from('publish_queue')
+    .select('id, autopilot_id, account_id, platform, scheduled_for, post_group_id, publish_content')
+    .eq('organization_id', orgId).eq('status', 'open')
+    .order('scheduled_for', { ascending: true }).limit(500);
+  if (typeof opts.autopilot_id === 'string' && UUID.test(opts.autopilot_id)) q = q.eq('autopilot_id', opts.autopilot_id);
+  if (opts.before) q = q.lte('scheduled_for', isoOrThrow(opts.before, 'before').toISOString());
+  // Specific slots (the agent task queue builds a fill_slot task's context from its slot).
+  if (opts.ids) q = q.in('post_group_id', opts.ids.filter((id) => UUID.test(id)).slice(0, 50));
+  const { data, error } = await q;
+  if (error) throw new SchedulerError(error.message, 500);
+  const groups = groupRows((data ?? []) as Row[]);
+  const total = groups.length;
+  const page = groups.slice(0, limit);
+
+  const slotOf = (g: Row[]) => (g[0].publish_content?.slot ?? {}) as Record<string, any>;
+  const formatIds = [...new Set(page.map((g) => slotOf(g).format_id).filter(Boolean))];
+  const ideaIds = [...new Set(page.map((g) => slotOf(g).idea_id).filter(Boolean))];
+  const autopilotIds = [...new Set(page.map((g) => g[0].autopilot_id).filter(Boolean))];
+  const [fmts, ideas, aps] = await Promise.all([
+    formatIds.length ? supabase.from('blueprints').select('id, name, description, pipeline, format_kind, master_prompt, image_prompt, model_config, skip_image_generation, context, tags, updated_at').eq('organization_id', orgId).in('id', formatIds) : { data: [] },
+    ideaIds.length ? supabase.from('content_ideas').select(IDEA_SELECT).eq('organization_id', orgId).in('id', ideaIds) : { data: [] },
+    autopilotIds.length ? supabase.from('autopilots').select('id, name, slot_review').eq('organization_id', orgId).in('id', autopilotIds) : { data: [] },
+  ]);
+  const formatRows = new Map(((fmts.data ?? []) as Row[]).map((f) => [f.id, f]));
+  const ideaRows = new Map(((ideas.data ?? []) as Row[]).map((i) => [i.id, i]));
+  const apRows = new Map(((aps.data ?? []) as Row[]).map((a) => [a.id, a]));
+
+  // One Brand Kit per (format, idea links): most slots share it, so resolve each once.
+  const kits = new Map<string, Promise<unknown>>();
+  const kitFor = (format: Row | undefined, idea: Row | undefined) => {
+    const key = `${format?.id}|${idea?.brand_voice_id ?? ''}|${idea?.product_id ?? ''}`;
+    if (!kits.has(key)) kits.set(key, resolveFormatBrandKit(supabase, orgId, format?.context, idea ?? null));
+    return kits.get(key)!;
+  };
+
+  const slots = await Promise.all(page.map(async (g) => {
+    const slot = slotOf(g);
+    const format = formatRows.get(slot.format_id);
+    const idea = ideaRows.get(slot.idea_id);
+    const ap = apRows.get(g[0].autopilot_id);
+    const { brand_voice_id: _b, product_id: _p, ...ideaOut } = idea ?? {};
+    return {
+      id: g[0].post_group_id ?? g[0].id,
+      scheduled_for: g[0].scheduled_for,
+      autopilot: ap ? { id: ap.id, name: ap.name, lands_as: ap.slot_review ? 'draft' : 'scheduled' } : null,
+      accounts: g.map((r) => ({ id: r.account_id, platform: normPlatform(r.platform) })),
+      pinned: !!slot.pinned,
+      format: format ? toFormat(format) : { id: slot.format_id, name: slot.format_name, missing: true },
+      idea: idea ? ideaOut
+        : slot.idea_id ? { id: slot.idea_id, title: slot.idea_title, missing: true }
+        : { id: null, choose: 'No idea was assigned: pick the topic yourself from the strategy, research and recent results, and do not repeat a recent post.' },
+      brand_kit: await kitFor(format, idea),
+    };
+  }));
+  return {
+    total,
+    slots,
+    truncated: total > limit,
+    how_to_fill: 'Write the post from format.prompt (follow it as written) about the idea, in the Brand Kit voice. Make pictures for image/carousel formats, upload them to public https URLs, then call fill_slot with the caption (or captions per platform) and media.',
+  };
+}
+
+/**
+ * Fill an open slot: caption and media go on every account of the slot, which then
+ * becomes a draft (the autopilot asks for review, or status: "draft") or goes out at its time.
+ */
+export async function fillSchedulerSlot(supabase: SupabaseClient, orgId: string, id: unknown, input: PostInput) {
+  const rows = (await loadRows(supabase, orgId, id)).filter((r) => r.status === 'open');
+  if (!rows.length) throw new SchedulerError('No open slot with this id: it was filled, skipped or removed', 409);
+  const groupId = rows[0].post_group_id ?? crypto.randomUUID();
+  const { data: ap } = rows[0].autopilot_id
+    ? await supabase.from('autopilots').select('slot_review').eq('id', rows[0].autopilot_id).maybeSingle()
+    : { data: null };
+  const media = readMedia(input) ?? { images: [], video: null };
+  const { caption, captions } = readCaptions(input);
+  if (caption === null && !Object.keys(captions).length) throw new SchedulerError('caption (or captions per platform) is required');
+  const textFor = (p: string) => captions[p] ?? caption ?? '';
+  const draft = input.status === 'draft' || (input.status !== 'scheduled' && !!ap?.slot_review);
+  const platforms = [...new Set(rows.map((r) => normPlatform(r.platform)))];
+  const issues = checkPost(platforms, Object.fromEntries(platforms.map((p) => [p, textFor(p)])), media);
+  if (issues.length && !draft) throw new SchedulerError(`The post can't go out as it is: ${issues.map((i) => i.message).join('; ')}`, 422, { issues });
+  const firstComment = typeof input.first_comment === 'string' ? input.first_comment : null;
+  const story = input.format === 'story';
+  // Filled after its time (before the skip pass caught it): out at the next queue run.
+  const late = new Date(rows[0].scheduled_for).getTime() < Date.now();
+
+  for (const r of rows) {
+    const platform = normPlatform(r.platform);
+    const patch: Record<string, unknown> = {
+      post_group_id: groupId,
+      status: draft ? 'draft' : 'pending',
+      publish_content: { ...contentFor(platform, textFor(platform), media, firstComment, story), slot: r.publish_content?.slot ?? null },
+    };
+    if (late) patch.scheduled_for = new Date().toISOString();
+    const { error } = await supabase.from('publish_queue').update(patch).eq('id', r.id).eq('organization_id', orgId).eq('status', 'open');
+    if (error) throw new SchedulerError(error.message, 500);
+  }
+  await supabase.from('autopilot_idea_pools')
+    .update({ status: 'produced', produced_at: new Date().toISOString(), can_recycle: true, updated_at: new Date().toISOString() })
+    .eq('slot_group_id', groupId).eq('status', 'in_progress');
+
+  // A "Comment KEYWORD" call to action needs a DM campaign on the account the post goes out on.
+  const keywords = extractCommentKeywords(platforms.map(textFor).join('\n'));
+  let keywordCampaigns: KeywordCampaignResult = { created: [], warnings: [] };
+  if (keywords.length) {
+    try {
+      let slotAccounts: SlotAccount[] = rows.map((r) => ({ id: r.account_id, platform: normPlatform(r.platform) }));
+      if (slotAccounts.some((a) => !a.id.startsWith('unipile:'))) {
+        const { accounts } = await listSchedulerAccounts(supabase, orgId);
+        const byId = new Map(accounts.map((a) => [a.id, a]));
+        slotAccounts = slotAccounts.map((a) => ({ ...a, name: byId.get(a.id)?.name ?? null, username: byId.get(a.id)?.username ?? null }));
+      }
+      keywordCampaigns = await ensureKeywordCampaigns(supabase, orgId, slotAccounts, keywords);
+    } catch (e) {
+      keywordCampaigns.warnings.push(`Could not check the DM campaigns for ${keywords.join(', ')}: ${e instanceof Error ? e.message : e}`);
+    }
+    if (keywordCampaigns.warnings.length) {
+      await supabase.from('publish_queue')
+        .update({ agent_rationale: `Keyword DMs: ${keywordCampaigns.warnings.join(' ')}` })
+        .eq('organization_id', orgId).eq('post_group_id', groupId);
+    }
+  }
+  // Filled directly (fill_slot) or through complete_task: either way its task is done.
+  await closeSubjectTasks(supabase, orgId, 'fill_slot', 'post_group', [groupId], 'done', { post_id: groupId, post_status: draft ? 'draft' : 'scheduled' });
+  return { post: await getSchedulerPost(supabase, orgId, groupId), issues, keyword_campaigns: keywordCampaigns };
 }
 
 // ---------------------------------------------------------------------------

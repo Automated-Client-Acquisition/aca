@@ -40,9 +40,10 @@ export const DOMAIN_MESH_RAMP_START = 10;
 export const DOMAIN_MESH_RAMP_STEP = 2;
 
 /**
- * `domainWarmupDay` is the highest warmup_day among the domain's mailboxes: that
- * mailbox's confirmed-delivered days are the domain's sending history, and a mailbox
- * added to an established domain should not drag it back to day 0.
+ * `domainWarmupDay` is the number of days the DOMAIN delivered warmup mail
+ * (email_sending_domains.warmup_day), or the best mailbox's warmup_day if higher.
+ * A mailbox added to an established domain should not drag it back to day 0, and
+ * a domain with many mailboxes must not be held back by how rarely each one sends.
  */
 export function domainMeshCapFor(domainWarmupDay: number): number {
   return Math.min(
@@ -174,6 +175,26 @@ export function warmupCeilingFor(mb: Pick<WarmupMailbox, 'daily_limit' | 'daily_
  * climbing instead of silently pretending progress, which is the exact failure
  * mode this whole engine exists to end.
  */
+/**
+ * Pause reasons meaning the mailbox CANNOT send at all, so every warmup attempt
+ * (original or reply) would fail and count against the mesh:
+ *   tenant_mail_send_missing  ACA app lacks Mail.Send on the tenant (capability probe)
+ *   tenant_outbound_blocked   Microsoft blocks all outbound from the tenant (operator)
+ *   mailbox_user_missing      the M365 user no longer exists in the tenant (capability probe)
+ */
+export const WARMUP_CANNOT_SEND_PAUSE_REASONS = new Set([
+  'tenant_mail_send_missing',
+  'tenant_outbound_blocked',
+  'mailbox_user_missing',
+]);
+
+export function warmupMailboxCannotSend(metadata: Record<string, unknown> | null | undefined): boolean {
+  const probe = metadata?.capability_probe as Record<string, unknown> | undefined;
+  const reason = metadata?.paused_reason;
+  return probe?.mail_send === false ||
+    (typeof reason === 'string' && WARMUP_CANNOT_SEND_PAUSE_REASONS.has(reason));
+}
+
 /** Absolute ceiling on warmup sends per mailbox per day, whatever the ramp or daily_limit say. */
 export const WARMUP_HARD_MAX_SENDS_PER_DAY = 3;
 export const SEED_REPLY_RATE_PCT = 70;

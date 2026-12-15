@@ -79,8 +79,8 @@ export function ByoDomainBlock({ domain }: ByoDomainBlockProps) {
               Provisioning
             </Badge>
           )}
-          <DomainReputationBadge domain={domain} />
           <DomainSendingBadge domain={domain} />
+          <DomainReputationBadge domain={domain} />
         </div>
         <div className="text-xs text-muted-foreground">
           DKIM selector: <code className="font-mono">{domain.dkim_selector || "aca1"}</code>
@@ -88,7 +88,7 @@ export function ByoDomainBlock({ domain }: ByoDomainBlockProps) {
           {records.filter((r) => r.verified).length}/{records.length} records verified
         </div>
       </div>
-      <div className="flex items-center gap-1.5 flex-shrink-0">
+      <div className="flex flex-wrap items-center gap-1.5">
         <Button variant="outline" size="sm" className="h-7 text-xs" onClick={() => setShowMonitoring(true)}>Monitor</Button>
         {recordsReady && !fullyVerified && (
           <Button

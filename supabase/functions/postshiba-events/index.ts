@@ -54,9 +54,26 @@ interface SendLog {
   sequence_id: string | null;
   recipient_email: string | null;
   status: string;
+  error_message: string | null;
 }
 
-const SEND_LOG_COLUMNS = 'id, organization_id, lead_id, sequence_id, recipient_email, status';
+const SEND_LOG_COLUMNS = 'id, organization_id, lead_id, sequence_id, recipient_email, status, error_message';
+
+// PostShiba gives up on a message after deferring it for its max age and reports
+// the bounce as "Next delivery time would be ... exceeds max_age", with no remote
+// response. The real reason is the last deferral, which the deferred handler keeps
+// in error_message as "Deferred: <detail>".
+const EXPIRED_RE = /exceeds max_age|next delivery time would be/i;
+const DEFERRED_PREFIX = 'Deferred: ';
+// Each of these is a 4xx on its own, but still failing after two days of retries
+// means the address is gone: the domain stopped resolving or can't route it.
+const DEAD_AFTER_RETRIES = [/failed to query dns/i, /temporary lookup failure/i, /mx lookup .* failed/i, /alias expansion error/i];
+
+/** The last deferral's text when this bounce is PostShiba giving up after retries. */
+function lastDeferral(detail: string, sendLog: SendLog): string | null {
+  if (!EXPIRED_RE.test(detail) || !sendLog.error_message?.startsWith(DEFERRED_PREFIX)) return null;
+  return sendLog.error_message.slice(DEFERRED_PREFIX.length);
+}
 
 async function findSendLog(supabase: SupabaseClient, organizationId: string, event: PostShibaEvent): Promise<SendLog | null> {
   const id = String(event.unique_args?.send_log_id ?? event.send_log_id ?? '');
@@ -120,7 +137,7 @@ async function applyFailure(
   override?: { status: string; category: string },
 ): Promise<string> {
   const classification = classifyDeliveryFailure(detail);
-  const hard = !override && classification.category === 'hard_bounce';
+  const hard = (override?.category ?? classification.category) === 'hard_bounce';
   const status = override?.status ??
     (hard ? 'bounced' : classification.isReputationBlock || classification.isTenantBlock ? 'blocked' : classification.category === 'content_block' ? 'spam' : 'failed');
   const category = override?.category ?? classification.category;
@@ -170,9 +187,14 @@ async function applyEvent(supabase: SupabaseClient, organizationId: string, even
       await supabase.from('email_send_log').update({ error_message: `Deferred: ${detail}`.slice(0, 2000) }).eq('id', sendLog.id).in('status', DELIVERY_PENDING.concat('delivered'));
       return 'deferred';
 
-    case 'bounce':
+    case 'bounce': {
       if (!sendLog) return 'no_send_log';
-      return await applyFailure(supabase, sendLog, detail);
+      const last = lastDeferral(detail, sendLog);
+      if (last && (classifyDeliveryFailure(last).category === 'hard_bounce' || DEAD_AFTER_RETRIES.some((re) => re.test(last)))) {
+        return 'expired/' + await applyFailure(supabase, sendLog, `${last} (still failing when PostShiba gave up after retries)`, { status: 'bounced', category: 'hard_bounce' });
+      }
+      return await applyFailure(supabase, sendLog, last ? `${last} (still failing when PostShiba gave up after retries)` : detail);
+    }
 
     case 'dropped': {
       // PostShiba drops a send it won't attempt, usually because the address is on

@@ -3,6 +3,8 @@ import { useNavigate, useSearchParams, Link } from "react-router-dom";
 import { useIdeas, ContentIdea } from "@/hooks/useIdeas";
 import { useIdeaTags } from "@/hooks/useIdeaTags";
 import { Skeleton } from "@/components/ui/skeleton";
+import { EmptyState } from "@/components/EmptyState";
+import { SurfaceCard } from "@/components/surfaces";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -56,7 +58,6 @@ import {
   SlidersHorizontal,
   LayoutGrid,
   List,
-  Lightbulb,
   Telescope,
   AlertCircle,
 } from "lucide-react";
@@ -97,6 +98,7 @@ const DEFAULT_COLUMNS = ["title", "status", "feeds", "created_at", "actions"];
 
 interface IdeasTableProps {
   onAdd?: () => void;
+  firstIdeaAction?: ReactNode;
   folderControls?: ReactNode;
   onClearFolder?: () => void;
   folderFilter?: string | null; // null = all, "uncategorized" = no folder, uuid = specific folder
@@ -110,6 +112,7 @@ interface IdeasTableProps {
 
 export function IdeasTable({
   onAdd,
+  firstIdeaAction,
   folderControls,
   onClearFolder,
   folderFilter,
@@ -953,27 +956,25 @@ export function IdeasTable({
     );
   if (!ideas.length)
     return (
-      <div className="rounded-xl border bg-card px-6 py-12 text-center">
-        <Lightbulb className="mx-auto mb-4 h-8 w-8 text-amber-700" />
-        <h2 className="text-lg font-semibold">Save your first idea</h2>
-        <p className="mx-auto mt-2 max-w-md text-sm text-muted-foreground">
-          An idea is a topic for your next post. Add one here or save
-          inspiration from Research, then shape its guidelines and create
-          content.
-        </p>
-        <div className="mt-5 flex flex-wrap justify-center gap-2">
-          <Button variant="cta" onClick={onAdd}>
-            Add ideas
-          </Button>
-          <Button variant="outline" asChild>
-            <Link to="/research">
-              <Telescope className="mr-2 h-4 w-4" />
-              Explore Research
-            </Link>
-          </Button>
-          {folderControls}
-        </div>
-      </div>
+      <SurfaceCard>
+        <EmptyState
+          concept="strategy"
+          title="Save your first idea"
+          description="Start with a topic you want to post about, or save inspiration from Research to turn into content later."
+          actions={
+            <>
+              {firstIdeaAction}
+              <Button variant="ghost" size="sm" asChild>
+                <Link to="/strategy/research">
+                  <Telescope className="h-4 w-4" />
+                  Explore Research
+                </Link>
+              </Button>
+              {folderControls}
+            </>
+          }
+        />
+      </SurfaceCard>
     );
 
   const views: Array<{
@@ -1336,28 +1337,31 @@ export function IdeasTable({
               Retry usage history to show these ideas accurately.
             </p>
           ) : sortedIdeas.length === 0 ? (
-            <div className="rounded-xl border bg-card p-8 text-center">
-              <h2 className="font-semibold">
-                {pickForAutopilotId
-                  ? "No unused, unassigned ideas"
-                  : filtersActive
-                    ? "No matching ideas"
-                    : view === "review"
-                      ? "All guidelines are approved"
-                      : view === "new"
-                        ? "Every idea has been used"
-                        : view === "used"
-                          ? "No content created yet"
-                          : "No ideas in this view"}
-              </h2>
-              <p className="mt-2 text-sm text-muted-foreground">
-                {pickForAutopilotId
-                  ? "Add ideas or assign an existing idea from the full library."
-                  : filtersActive
-                    ? "Try another search or clear your filters."
-                    : "Explore the full library or add another topic."}
-              </p>
-              <div className="mt-4 flex flex-wrap justify-center gap-2">
+            <SurfaceCard>
+              <EmptyState
+                // No Ideas glyph yet: Ideas sit under Strategy, so they take its glyph.
+                concept="strategy"
+                title={
+                  pickForAutopilotId
+                    ? "Add fresh ideas for this autopilot"
+                    : filtersActive
+                      ? "No matching ideas"
+                      : view === "review"
+                        ? "All guidelines are approved"
+                        : view === "new"
+                          ? "Every idea has been used"
+                          : view === "used"
+                            ? "Turn an idea into your first post"
+                            : "Add your first idea"
+                }
+                description={
+                  pickForAutopilotId
+                    ? "Add ideas or assign an existing idea from the full library."
+                    : filtersActive
+                      ? "Try another search or clear your filters."
+                      : "Explore the full library or add another topic."
+                }
+                actions={<>
                 {filtersActive && (
                   <Button variant="outline" onClick={clearFilters}>
                     Clear filters
@@ -1368,11 +1372,14 @@ export function IdeasTable({
                     View all ideas
                   </Button>
                 )}
-                <Button variant="cta" onClick={onAdd}>
-                  Add ideas
-                </Button>
-              </div>
-            </div>
+                {pickForAutopilotId && (
+                  <Button variant="outline" onClick={onAdd}>
+                    Add ideas
+                  </Button>
+                )}
+                </>}
+              />
+            </SurfaceCard>
           ) : (
             <>
               {layout === "cards" ? (

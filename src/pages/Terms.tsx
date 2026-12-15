@@ -1,21 +1,22 @@
 import { MarketingNav, MarketingFooter } from "@/components/marketing";
 import { SUPPORT_EMAIL } from "@/config/site";
 import "@/styles/aca-home.css";
+import "@/styles/marketing-system.css";
 
 const Terms = () => {
   return (
     <>
       <MarketingNav />
-      <main className="aca-marketing">
-        <section className="section section--tight" style={{ paddingTop: 80 }}>
-          <div className="wrap" style={{ maxWidth: 860 }}>
-            <header className="sect-head" style={{ marginBottom: 40 }}>
+      <main className="aca-marketing mkt-page">
+        <section className="section section--tight" style={{ paddingTop: 52 }}>
+          <div className="wrap" style={{ maxWidth: 880 }}>
+            <header className="sect-head" style={{ marginBottom: 32 }}>
               <span className="kicker">Legal</span>
-              <h1 className="h-section">Terms & Conditions</h1>
-              <p className="lead">Last updated: January 2026</p>
+              <h1 className="h-hero" style={{ marginTop: 18 }}>Terms &amp; Conditions</h1>
+              <p className="lead" style={{ marginTop: 10 }}>Last updated: December 2026</p>
             </header>
 
-            <div style={{ display: "flex", flexDirection: "column", gap: 40, fontSize: 15, lineHeight: 1.7, color: "var(--ink-2)" }}>
+            <div className="mkt-legal-card" style={{ display: "flex", flexDirection: "column", gap: 36, fontSize: 15, lineHeight: 1.7, color: "var(--ink-2)" }}>
               <section style={{ display: "flex", flexDirection: "column", gap: 14 }}>
                 <h2 className="h-card" style={{ fontSize: 22 }}>1. Introduction</h2>
                 <p>

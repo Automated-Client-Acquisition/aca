@@ -15,6 +15,7 @@ import {
   PartyPopper,
   Plus,
   RefreshCw,
+  Server,
   Trash2,
   Users,
   type LucideIcon,
@@ -46,8 +47,10 @@ import { cn } from "@/lib/utils";
 import { useAuth } from "@/contexts/AuthContext";
 import { useDeleteMailboxes } from "@/hooks/useEmailMailboxes";
 import { toast } from "sonner";
+import { usePostShibaConnection } from "@/hooks/usePostShiba";
 import {
   useSetPostShibaDailyVolume,
+  useSetPostShibaDomainCluster,
   getPostShibaProvisionError,
   type PostShibaDomain,
   type PostShibaSender,
@@ -106,6 +109,17 @@ export function PostShibaDomainCard(props: Props) {
   const waiting = nextCheckAt !== null;
   const { copiedKey, copy } = useCopy();
 
+  // With more than one cluster, show which one this domain sends through and let
+  // it move to another.
+  const connectionQuery = usePostShibaConnection();
+  const connection = connectionQuery.data?.connected ? connectionQuery.data.connection : null;
+  const clusters = connection?.clusters ?? [];
+  const currentClusterId = domain.cluster_id ?? connection?.cluster_id ?? null;
+  const currentCluster = clusters.find((c) => c.id === currentClusterId);
+  const moveTargets = clusters.filter((c) => c.id !== currentClusterId && c.status === "active");
+  const moveCluster = useSetPostShibaDomainCluster();
+  const [moveTo, setMoveTo] = useState<{ id: string; name: string } | null>(null);
+
   const summary = [
     stage === "ready" ? "All set up" : `${doneSteps} of ${steps.length} steps done`,
     `${senders.length} sender${senders.length === 1 ? "" : "s"}`,
@@ -140,6 +154,11 @@ export function PostShibaDomainCard(props: Props) {
                   {domain.dns_managed && (
                     <StatusPill tone="neutral" icon={Cloud}>
                       Cloudflare
+                    </StatusPill>
+                  )}
+                  {clusters.length > 1 && currentClusterId && (
+                    <StatusPill tone="neutral" icon={Server}>
+                      {currentCluster?.name || currentClusterId}
                     </StatusPill>
                   )}
                 </div>
@@ -183,6 +202,17 @@ export function PostShibaDomainCard(props: Props) {
                   <Users className="h-4 w-4" />
                   Add senders
                 </DropdownMenuItem>
+                {moveTargets.length > 0 && <DropdownMenuSeparator />}
+                {moveTargets.map((c) => (
+                  <DropdownMenuItem
+                    key={c.id}
+                    disabled={moveCluster.isPending}
+                    onSelect={() => setMoveTo({ id: c.id, name: c.name || c.id })}
+                  >
+                    <Server className="h-4 w-4" />
+                    Move to {c.name || c.id}
+                  </DropdownMenuItem>
+                ))}
                 <DropdownMenuSeparator />
                 <DropdownMenuItem onSelect={props.onRemove} className="text-destructive focus:text-destructive">
                   <Trash2 className="h-4 w-4" />
@@ -202,6 +232,38 @@ export function PostShibaDomainCard(props: Props) {
           </div>
         </CollapsibleContent>
       </Collapsible>
+
+      <AlertDialog open={!!moveTo} onOpenChange={(open) => !moveCluster.isPending && !open && setMoveTo(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Move {domain.domain} to {moveTo?.name}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Its {senders.length} sender{senders.length === 1 ? "" : "s"} will send through {moveTo?.name} from
+              the next email on, and its daily volume will come out of that cluster's limit. DNS, the reply inbox
+              and its sequences stay as they are.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={moveCluster.isPending}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={moveCluster.isPending}
+              onClick={async (e) => {
+                e.preventDefault();
+                if (!moveTo) return;
+                try {
+                  await moveCluster.mutateAsync({ domainId: domain.id, clusterId: moveTo.id });
+                  toast.success(`${domain.domain} now sends through ${moveTo.name}`);
+                  setMoveTo(null);
+                } catch (err) {
+                  toast.error(getPostShibaProvisionError(err).message);
+                }
+              }}
+            >
+              {moveCluster.isPending ? "Moving..." : "Move"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </Card>
   );
 }

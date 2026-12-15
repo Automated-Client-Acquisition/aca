@@ -291,7 +291,11 @@ export function BlueprintFoldersSidebar({
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
                     e.preventDefault();
-                    editingFolder ? handleUpdateFolder() : handleCreateFolder();
+                    if (editingFolder) {
+                      handleUpdateFolder();
+                    } else {
+                      handleCreateFolder();
+                    }
                   }
                 }}
                 autoFocus

@@ -76,6 +76,9 @@ export interface DiscoveredSender {
   wa_display_name?: string | null;
   wa_quality_rating?: string | null;
   wa_messaging_limit?: string | null;
+  /** US carrier registration, filled by twilio-connect from discoverUsRegistrations */
+  registration_status?: 'not_required' | 'registered' | 'in_review' | 'needs_registration' | 'failed' | null;
+  registration_detail?: string | null;
   metadata: Record<string, unknown>;
 }
 
@@ -184,7 +187,7 @@ export async function discoverSenders(creds: TwilioCredentials): Promise<{ sende
         wa_display_name: s.profile?.name ?? null,
         wa_quality_rating: s.properties?.quality_rating ?? null,
         wa_messaging_limit: s.properties?.messaging_limit ?? null,
-        metadata: { twilio_status: s.status, offline_reasons: s.offline_reasons ?? null },
+        metadata: { twilio_status: s.status, offline_reasons: s.offline_reasons ?? null, waba_id: s.configuration?.waba_id ?? null },
       });
     }
   } catch (err) {
@@ -388,4 +391,371 @@ export async function setWhatsAppSenderWebhook(creds: TwilioCredentials, senderS
   await twilioJson(creds, 'POST', `${MESSAGING_V2}/Channels/Senders/${senderSid}`, {
     webhook: { callback_url: url, callback_method: 'POST', status_callback_url: url, status_callback_method: 'POST' },
   });
+}
+
+// ── US carrier registration (A2P 10DLC, toll-free verification) ──────────────
+// tasks/twilio-compliance-onboarding-2026-11-11.md. Customers use their own Twilio
+// accounts, so they register as direct customers: every call runs on their credentials.
+
+const TRUSTHUB_V1 = 'https://trusthub.twilio.com/v1';
+
+/** Form-encoded POST (Trust Hub, Messaging v1). Arrays repeat the key. */
+async function twilioForm(creds: TwilioCredentials, url: string, params: Record<string, string | string[] | boolean | undefined | null>): Promise<any> {
+  const form = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null) continue;
+    if (Array.isArray(value)) for (const v of value) form.append(key, v);
+    else form.set(key, String(value));
+  }
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Basic ${btoa(`${creds.accountSid}:${creds.authToken}`)}`,
+      'Content-Type': 'application/x-www-form-urlencoded',
+      Accept: 'application/json',
+    },
+    body: form,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new TwilioError(data.message || `Twilio ${res.status}`, res.status);
+    err.code = data.code ?? null;
+    throw err;
+  }
+  return data;
+}
+
+export type RegistrationState = 'registered' | 'in_review' | 'needs_registration' | 'failed';
+
+export interface NumberRegistration {
+  state: RegistrationState;
+  detail: string | null;
+  /** 10DLC: the Messaging Service holding the number's campaign */
+  messagingServiceSid?: string;
+}
+
+function campaignState(status: string): RegistrationState {
+  const s = String(status || '').toUpperCase();
+  if (s === 'VERIFIED') return 'registered';
+  if (s === 'FAILED' || s === 'SUSPENDED') return 'failed';
+  return 'in_review';
+}
+
+function tollfreeState(status: string): RegistrationState {
+  const s = String(status || '').toUpperCase();
+  if (s === 'TWILIO_APPROVED') return 'registered';
+  if (s === 'TWILIO_REJECTED') return 'failed';
+  return 'in_review';
+}
+
+/**
+ * Registration state per phone number SID (PN…), read from the account:
+ * 10DLC = a Messaging Service that holds the number and has a US A2P campaign;
+ * toll-free = a toll-free verification for the number. Numbers missing from both
+ * maps are unregistered. Each section reports failures in `warnings` and
+ * `complete: false` so callers keep the previous state instead of clearing it.
+ */
+export async function discoverUsRegistrations(creds: TwilioCredentials): Promise<{
+  tenDlc: Map<string, NumberRegistration>;
+  tollFree: Map<string, NumberRegistration>;
+  tenDlcComplete: boolean;
+  tollFreeComplete: boolean;
+  warnings: string[];
+}> {
+  const tenDlc = new Map<string, NumberRegistration>();
+  const tollFree = new Map<string, NumberRegistration>();
+  const warnings: string[] = [];
+  let tenDlcComplete = true;
+  let tollFreeComplete = true;
+
+  try {
+    const services = await getAllPages(creds, `${MESSAGING_V1}/Services?PageSize=100`, 'services');
+    for (const svc of services) {
+      const campaigns = await getAllPages(creds, `${MESSAGING_V1}/Services/${svc.sid}/Compliance/Usa2p?PageSize=20`, 'compliance');
+      if (campaigns.length === 0) continue;
+      // A service holds one campaign; prefer a verified one if several show up
+      const states = campaigns.map((c) => ({ c, state: campaignState(c.campaign_status) }));
+      const best = states.find((s) => s.state === 'registered') ?? states.find((s) => s.state === 'in_review') ?? states[0];
+      const errors = Array.isArray(best.c.errors) ? best.c.errors : [];
+      const detail = best.state === 'registered'
+        ? `Campaign ${best.c.us_app_to_person_usecase ?? ''} approved`.trim()
+        : best.state === 'failed'
+          ? `Campaign rejected${errors[0]?.description ? `: ${errors[0].description}` : ''}`
+          : 'Campaign in carrier review';
+      const numbers = await getAllPages(creds, `${MESSAGING_V1}/Services/${svc.sid}/PhoneNumbers?PageSize=1000`, 'phone_numbers');
+      for (const n of numbers) {
+        const prior = tenDlc.get(n.sid);
+        if (prior?.state === 'registered') continue;
+        tenDlc.set(n.sid, { state: best.state, detail, messagingServiceSid: svc.sid });
+      }
+    }
+  } catch (err) {
+    tenDlcComplete = false;
+    warnings.push(`A2P 10DLC status: ${(err as Error).message}`);
+  }
+
+  try {
+    const verifications = await getAllPages(creds, `${MESSAGING_V1}/Tollfree/Verifications?PageSize=100`, 'verifications');
+    for (const v of verifications) {
+      const state = tollfreeState(v.status);
+      const prior = tollFree.get(v.tollfree_phone_number_sid);
+      if (prior?.state === 'registered') continue;
+      tollFree.set(v.tollfree_phone_number_sid, {
+        state,
+        detail: state === 'registered'
+          ? 'Toll-free verification approved'
+          : state === 'failed'
+            ? `Toll-free verification rejected${v.rejection_reason ? `: ${v.rejection_reason}` : ''}`
+            : 'Toll-free verification in review',
+      });
+    }
+  } catch (err) {
+    tollFreeComplete = false;
+    warnings.push(`Toll-free verification status: ${(err as Error).message}`);
+  }
+
+  return { tenDlc, tollFree, tenDlcComplete, tollFreeComplete, warnings };
+}
+
+// Trust Hub policies (Twilio constants). The customer profile policy is the one Twilio's
+// A2P guides use for business profiles; verify on the first real registration.
+export const POLICY_CUSTOMER_PROFILE = 'RNdfbf3fae0e1107f8aded0e7cead80bf5';
+export const POLICY_A2P_PROFILE = 'RNb0d4771c2c98518d916a3d4cd70a8f8b';
+
+export async function createTrustBundle(
+  creds: TwilioCredentials,
+  kind: 'CustomerProfiles' | 'TrustProducts',
+  input: { friendlyName: string; email: string; policySid: string; statusCallback?: string },
+): Promise<string> {
+  const data = await twilioForm(creds, `${TRUSTHUB_V1}/${kind}`, {
+    FriendlyName: input.friendlyName,
+    Email: input.email,
+    PolicySid: input.policySid,
+    StatusCallback: input.statusCallback,
+  });
+  return data.sid as string;
+}
+
+export async function createEndUser(creds: TwilioCredentials, type: string, friendlyName: string, attributes: Record<string, unknown>): Promise<string> {
+  const data = await twilioForm(creds, `${TRUSTHUB_V1}/EndUsers`, {
+    FriendlyName: friendlyName,
+    Type: type,
+    Attributes: JSON.stringify(attributes),
+  });
+  return data.sid as string;
+}
+
+export async function createAddress(creds: TwilioCredentials, a: {
+  customerName: string; street: string; city: string; region: string; postalCode: string; isoCountry: string;
+}): Promise<string> {
+  const data = await twilioForm(creds, `${API}/Accounts/${encodeURIComponent(creds.accountSid)}/Addresses.json`, {
+    CustomerName: a.customerName,
+    Street: a.street,
+    City: a.city,
+    Region: a.region,
+    PostalCode: a.postalCode,
+    IsoCountry: a.isoCountry,
+  });
+  return data.sid as string;
+}
+
+export async function createAddressDocument(creds: TwilioCredentials, friendlyName: string, addressSid: string): Promise<string> {
+  const data = await twilioForm(creds, `${TRUSTHUB_V1}/SupportingDocuments`, {
+    FriendlyName: friendlyName,
+    Type: 'customer_profile_address',
+    Attributes: JSON.stringify({ address_sids: addressSid }),
+  });
+  return data.sid as string;
+}
+
+export async function assignToBundle(creds: TwilioCredentials, kind: 'CustomerProfiles' | 'TrustProducts', bundleSid: string, objectSid: string): Promise<void> {
+  try {
+    await twilioForm(creds, `${TRUSTHUB_V1}/${kind}/${bundleSid}/EntityAssignments`, { ObjectSid: objectSid });
+  } catch (err) {
+    // Already assigned (resumed submission)
+    if (err instanceof TwilioError && err.status === 409) return;
+    throw err;
+  }
+}
+
+/** Twilio's own completeness check. Returns the problems it lists (empty = compliant). */
+export async function evaluateBundle(creds: TwilioCredentials, kind: 'CustomerProfiles' | 'TrustProducts', bundleSid: string, policySid: string): Promise<string[]> {
+  const data = await twilioForm(creds, `${TRUSTHUB_V1}/${kind}/${bundleSid}/Evaluations`, { PolicySid: policySid });
+  if (data.status === 'compliant') return [];
+  const problems: string[] = [];
+  for (const r of data.results ?? []) {
+    if (r.passed) continue;
+    const fields = (r.fields ?? []).filter((f: any) => !f.passed).map((f: any) => f.friendly_name || f.object_field).filter(Boolean);
+    problems.push(`${r.friendly_name || r.object_type}${fields.length ? `: ${fields.join(', ')}` : ''}${r.failure_reason ? ` (${r.failure_reason})` : ''}`);
+  }
+  return problems.length ? problems : ['Twilio marked the profile incomplete'];
+}
+
+export async function submitBundle(creds: TwilioCredentials, kind: 'CustomerProfiles' | 'TrustProducts', bundleSid: string): Promise<void> {
+  await twilioForm(creds, `${TRUSTHUB_V1}/${kind}/${bundleSid}`, { Status: 'pending-review' });
+}
+
+export async function fetchBundle(creds: TwilioCredentials, kind: 'CustomerProfiles' | 'TrustProducts', bundleSid: string): Promise<{ status: string; failure_reason?: string | null }> {
+  return twilioGet(creds, `${TRUSTHUB_V1}/${kind}/${bundleSid}`);
+}
+
+export interface BrandRegistration {
+  sid: string;
+  status: string;
+  brand_type?: string;
+  identity_status?: string;
+  failure_reason?: string | null;
+  errors?: { code?: number; description?: string }[];
+}
+
+/** Billable (brand registration fee). */
+export async function createBrandRegistration(creds: TwilioCredentials, input: {
+  customerProfileSid: string; a2pProfileSid: string; lowVolume: boolean;
+}): Promise<BrandRegistration> {
+  return twilioForm(creds, `${MESSAGING_V1}/a2p/BrandRegistrations`, {
+    CustomerProfileBundleSid: input.customerProfileSid,
+    A2PProfileBundleSid: input.a2pProfileSid,
+    SkipAutomaticSecVet: input.lowVolume ? true : undefined,
+  });
+}
+
+export async function fetchBrandRegistration(creds: TwilioCredentials, brandSid: string): Promise<BrandRegistration> {
+  return twilioGet(creds, `${MESSAGING_V1}/a2p/BrandRegistrations/${brandSid}`);
+}
+
+export async function createMessagingService(creds: TwilioCredentials, friendlyName: string, webhookUrl: string): Promise<string> {
+  const data = await twilioForm(creds, `${MESSAGING_V1}/Services`, {
+    FriendlyName: friendlyName,
+    InboundRequestUrl: webhookUrl,
+    InboundMethod: 'POST',
+    StatusCallback: webhookUrl,
+    // Keep each number's own incoming webhook (already pointed at ACA)
+    UseInboundWebhookOnNumber: true,
+  });
+  return data.sid as string;
+}
+
+export interface CampaignInput {
+  brandSid: string;
+  usecase: string;
+  description: string;
+  messageFlow: string;
+  samples: string[];
+  hasEmbeddedLinks: boolean;
+  hasEmbeddedPhone: boolean;
+  privacyPolicyUrl?: string;
+  termsUrl?: string;
+}
+
+/** Creates the US A2P campaign (billable: vetting fee, then monthly). */
+export async function createUsCampaign(creds: TwilioCredentials, serviceSid: string, input: CampaignInput): Promise<{ sid: string; campaign_status: string }> {
+  return twilioForm(creds, `${MESSAGING_V1}/Services/${serviceSid}/Compliance/Usa2p`, {
+    BrandRegistrationSid: input.brandSid,
+    UsAppToPersonUsecase: input.usecase,
+    Description: input.description,
+    MessageFlow: input.messageFlow,
+    MessageSamples: input.samples,
+    HasEmbeddedLinks: input.hasEmbeddedLinks,
+    HasEmbeddedPhone: input.hasEmbeddedPhone,
+    PrivacyPolicyUrl: input.privacyPolicyUrl,
+    TermsAndConditionsUrl: input.termsUrl,
+  });
+}
+
+export async function fetchUsCampaign(creds: TwilioCredentials, serviceSid: string, campaignSid: string): Promise<{ campaign_status: string; errors?: { description?: string }[] }> {
+  return twilioGet(creds, `${MESSAGING_V1}/Services/${serviceSid}/Compliance/Usa2p/${campaignSid}`);
+}
+
+export async function addNumberToService(creds: TwilioCredentials, serviceSid: string, phoneNumberSid: string): Promise<void> {
+  try {
+    await twilioForm(creds, `${MESSAGING_V1}/Services/${serviceSid}/PhoneNumbers`, { PhoneNumberSid: phoneNumberSid });
+  } catch (err) {
+    // 21710: already in this service
+    if (err instanceof TwilioError && err.code === 21710) return;
+    throw err;
+  }
+}
+
+export interface TollfreeVerificationInput {
+  phoneNumberSid: string;
+  businessName: string;
+  website: string;
+  notificationEmail: string;
+  useCaseCategories: string[];
+  useCaseSummary: string;
+  sample: string;
+  optInType: string;
+  optInImageUrls: string[];
+  messageVolume: string;
+  street: string; city: string; region: string; postalCode: string; country: string;
+  contactFirstName: string; contactLastName: string; contactEmail: string; contactPhone: string;
+  registrationNumber?: string;
+  businessType?: string;
+  additionalInformation?: string;
+}
+
+export async function createTollfreeVerification(creds: TwilioCredentials, v: TollfreeVerificationInput): Promise<{ sid: string; status: string }> {
+  return twilioForm(creds, `${MESSAGING_V1}/Tollfree/Verifications`, {
+    TollfreePhoneNumberSid: v.phoneNumberSid,
+    BusinessName: v.businessName,
+    BusinessWebsite: v.website,
+    NotificationEmail: v.notificationEmail,
+    UseCaseCategories: v.useCaseCategories,
+    UseCaseSummary: v.useCaseSummary,
+    ProductionMessageSample: v.sample,
+    OptInType: v.optInType,
+    OptInImageUrls: v.optInImageUrls,
+    MessageVolume: v.messageVolume,
+    BusinessStreetAddress: v.street,
+    BusinessCity: v.city,
+    BusinessStateProvinceRegion: v.region,
+    BusinessPostalCode: v.postalCode,
+    BusinessCountry: v.country,
+    BusinessContactFirstName: v.contactFirstName,
+    BusinessContactLastName: v.contactLastName,
+    BusinessContactEmail: v.contactEmail,
+    BusinessContactPhone: v.contactPhone,
+    BusinessRegistrationNumber: v.registrationNumber,
+    BusinessRegistrationAuthority: v.registrationNumber ? 'EIN' : undefined,
+    BusinessType: v.businessType,
+    AdditionalInformation: v.additionalInformation,
+  });
+}
+
+export async function fetchTollfreeVerification(creds: TwilioCredentials, sid: string): Promise<{ status: string; rejection_reason?: string | null }> {
+  return twilioGet(creds, `${MESSAGING_V1}/Tollfree/Verifications/${sid}`);
+}
+
+// ── WhatsApp senders (Senders API v2) ────────────────────────────────────────
+
+export interface WhatsAppSenderV2 {
+  sid: string;
+  status: string;
+  sender_id: string;
+  configuration?: { waba_id?: string };
+  profile?: { name?: string };
+  offline_reasons?: unknown;
+}
+
+/** Registers another number on the account's WhatsApp Business Account. Meta then sends an OTP. */
+export async function createWhatsAppSender(creds: TwilioCredentials, input: {
+  phoneE164: string; wabaId: string; displayName: string; verificationMethod: 'sms' | 'voice'; webhookUrl: string;
+}): Promise<WhatsAppSenderV2> {
+  return twilioJson(creds, 'POST', `${MESSAGING_V2}/Channels/Senders`, {
+    sender_id: `whatsapp:${input.phoneE164}`,
+    configuration: { waba_id: input.wabaId, verification_method: input.verificationMethod },
+    profile: { name: input.displayName },
+    webhook: {
+      callback_url: input.webhookUrl, callback_method: 'POST',
+      status_callback_url: input.webhookUrl, status_callback_method: 'POST',
+    },
+  });
+}
+
+export async function verifyWhatsAppSender(creds: TwilioCredentials, senderSid: string, code: string): Promise<WhatsAppSenderV2> {
+  return twilioJson(creds, 'POST', `${MESSAGING_V2}/Channels/Senders/${senderSid}`, { configuration: { verification_code: code } });
+}
+
+export async function fetchWhatsAppSender(creds: TwilioCredentials, senderSid: string): Promise<WhatsAppSenderV2> {
+  return twilioJson(creds, 'GET', `${MESSAGING_V2}/Channels/Senders/${senderSid}`);
 }

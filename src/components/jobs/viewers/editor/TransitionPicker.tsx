@@ -73,11 +73,12 @@ export function TransitionPicker({
           return (
             <Button
               key={opt.type}
-              variant={isSelected ? 'default' : 'ghost'}
+              variant="ghost"
               size="icon"
+              aria-pressed={isSelected}
               className={cn(
                 'h-7 w-7',
-                isSelected && 'bg-cta text-cta-foreground hover:bg-cta-hover',
+                isSelected && 'bg-foreground text-background hover:bg-foreground/90 hover:text-background',
               )}
               onClick={() => onChange(opt.type)}
               title={opt.label}

@@ -152,6 +152,8 @@ export interface QueueMessageInput {
   source_id?: string;
   scheduled_for?: string;
   priority?: number;
+  /** Cancel the scheduled reply if the contact replies first (default true). */
+  cancel_on_reply?: boolean;
 }
 
 export function useLeadMagnetRecoveryContext(conversationId?: string, enabled = true) {
@@ -513,7 +515,9 @@ export function useSendMessage() {
       queryClient.setQueriesData<{ messages: CrmMessage[]; total: number; hasMore: boolean }>(
         queryFilter,
         (old) => {
-          if (!old) return old;
+          // Other queries share the ['crm-messages', id] prefix (e.g. the composer's
+          // reply-all recipients lookup) so they refresh with the thread; leave those alone.
+          if (!old || !Array.isArray(old.messages)) return old;
           return {
             ...old,
             messages: [optimisticMessage, ...old.messages],
@@ -546,7 +550,11 @@ export function useSendMessage() {
 }
 
 /**
- * Queue a message for sending (through the message queue)
+ * Schedule a reply to send later ("Schedule send").
+ *
+ * Goes through crm-send-message with send_at, so the reply is queued server-side
+ * and later sent by crm-process-message-queue through the same threaded path as
+ * the Send button (mailbox signature, email threading, every channel).
  */
 export function useQueueMessage() {
   const { user, currentOrganization } = useAuth();
@@ -556,44 +564,40 @@ export function useQueueMessage() {
     mutationFn: async (input: QueueMessageInput) => {
       if (!user) throw new Error('Not authenticated');
       if (!currentOrganization) throw new Error('No organization selected');
+      if (!input.conversation_id) throw new Error('Scheduling needs a conversation');
+      if (!input.scheduled_for) throw new Error('Pick a time to send');
 
-      // Call the database function to queue the message
-      const { data, error } = await supabase.rpc('queue_crm_message', {
-        p_org_id: currentOrganization.id,
-        p_contact_id: input.contact_id,
-        p_channel: input.channel,
-        p_recipient_external_id: input.recipient_external_id,
-        p_content: input.content,
-        p_channel_account_id: input.channel_account_id || null,
-        p_conversation_id: input.conversation_id || null,
-        p_recipient_identity_id: input.recipient_identity_id || null,
-        p_recipient_display_name: input.recipient_display_name || null,
-        p_content_type: input.content_type || 'text',
-        p_attachments: JSON.stringify(input.attachments || []),
-        p_email_subject: input.email_subject || null,
-        p_email_cc: input.email_cc || null,
-        p_email_bcc: input.email_bcc || null,
-        p_sender_type: input.sender_type || 'user',
-        p_sender_user_id: user.id,
-        p_source_type: input.source_type || 'manual',
-        p_source_id: input.source_id || null,
-        p_scheduled_for: input.scheduled_for || new Date().toISOString(),
-        p_priority: input.priority || 0,
-        p_metadata: '{}',
+      const { data, error } = await supabase.functions.invoke('crm-send-message', {
+        body: {
+          conversation_id: input.conversation_id,
+          content: input.content,
+          content_type: input.content_type || 'text',
+          attachments: input.attachments || [],
+          email_subject: input.email_subject,
+          email_cc: input.email_cc,
+          email_bcc: input.email_bcc,
+          send_at: input.scheduled_for,
+          cancel_on_reply: input.cancel_on_reply !== false,
+        },
       });
 
-      if (error) throw error;
-      return data as string; // Returns queue item ID
-    },
-    onSuccess: (_, input) => {
-      queryClient.invalidateQueries({ queryKey: ['crm-message-queue'] });
-      if (input.conversation_id) {
-        queryClient.invalidateQueries({ queryKey: ['crm-messages', input.conversation_id] });
+      if (error) {
+        let message = error.message;
+        try {
+          const body = await (error as { context?: Response }).context?.json();
+          if (body?.error) message = body.error;
+        } catch { /* keep generic message */ }
+        throw new Error(message);
       }
-      toast.success('Message queued for sending');
+      if (!data?.success) throw new Error(data?.error || 'Could not schedule the message');
+      return data.queueItem as { id: string; scheduled_for: string };
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['crm-message-queue'] });
+      queryClient.invalidateQueries({ queryKey: ['crm-queue-pending-count'] });
     },
     onError: (error) => {
-      toast.error(error instanceof Error ? error.message : 'Failed to queue message');
+      toast.error(error instanceof Error ? error.message : 'Failed to schedule message');
     },
   });
 }

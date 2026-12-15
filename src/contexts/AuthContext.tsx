@@ -312,6 +312,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           orgContextFetchedRef.current = null;
           setLoading(false);
         } else if (event === 'INITIAL_SESSION' || event === 'SIGNED_IN') {
+          // Skool community members get free access. The skool-member-webhook
+          // records them; if they joined Skool before this account existed,
+          // claim it now and refetch the org so the trial gate lifts.
+          if (event === 'SIGNED_IN') {
+            const userId = session.user.id;
+            (supabase as any).rpc('claim_skool_membership')
+              .then(({ data, error }: { data: string | null; error: unknown }) => {
+                if (error) {
+                  console.warn('[AuthContext] Skool claim failed:', error);
+                } else if (data === 'activated' && isSubscribed) {
+                  fetchOrganizationContext(userId, 0, true).catch(() => {});
+                }
+              });
+          }
+
           // Fetch org context asynchronously - don't block the callback
           fetchOrganizationContext(session.user.id)
             .catch((err) => {
@@ -360,20 +375,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         password,
       });
 
-      // On successful login, trigger a Skool membership check in the background
-      // This ensures users get instant access if they've upgraded their Skool plan
-      if (!error) {
-        supabase.functions.invoke('sync-skool-memberships', {
-          body: { user_email: email },
-        }).then(({ error: skoolError }) => {
-          if (skoolError) {
-            console.warn('[AuthContext] Skool check failed:', skoolError);
-          }
-        }).catch((err) => {
-          console.warn('[AuthContext] Skool check error:', err);
-        });
-      }
-
+      // Skool community access is claimed on SIGNED_IN (onAuthStateChange),
+      // which also covers Google/SSO sign-ins.
       return { error };
     } catch (error) {
       return { error: error as Error };

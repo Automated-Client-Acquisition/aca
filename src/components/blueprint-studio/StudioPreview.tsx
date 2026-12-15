@@ -293,7 +293,7 @@ export function StudioPreview({ draft }: { draft: StudioDraft }) {
         <div className="rounded-lg bg-red-500/10 px-3 py-2.5 text-xs text-red-800 dark:text-red-300">
           {error.message}{" "}
           {error.code === "MISSING_API_KEY" && (
-            <Link to="/settings?tab=integrations" className="font-semibold underline underline-offset-2">
+            <Link to="/settings?tab=api-keys" className="font-semibold underline underline-offset-2">
               Open Settings
             </Link>
           )}

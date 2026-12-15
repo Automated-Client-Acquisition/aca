@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Search, Filter, X } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -15,6 +16,7 @@ interface ActiveFilter {
 
 interface ContentToolbarProps {
   searchValue: string;
+  actions?: ReactNode;
   onSearchChange: (value: string) => void;
   responsive?: boolean;
   searchPlaceholder?: string;
@@ -37,6 +39,7 @@ interface ContentToolbarProps {
 
 export function ContentToolbar({
   searchValue,
+  actions,
   onSearchChange,
   responsive = false,
   searchPlaceholder = "Search...",
@@ -121,6 +124,7 @@ export function ContentToolbar({
               filename={exportFilename}
             />
           )}
+          {actions}
         </div>
       </div>
 

@@ -94,6 +94,7 @@ const NODE_ICONS: Record<string, typeof Mail> = {
   warmupEngagement: Heart,
   sendToSmartlead: Send,
   sendToInstantly: Send,
+  sendToPlusVibe: Send,
   sendToLeadConnector: Send,
   sendToZapMail: Send,
   scheduleMeeting: Clock,

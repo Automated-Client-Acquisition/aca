@@ -45,6 +45,7 @@ import {
   PAIR_COOLDOWN_DAYS,
   SEED_MAX_RECEIVES_PER_DAY,
   WARMUP_HEADER,
+  warmupMailboxCannotSend,
   type WarmupMailbox,
 } from '../_shared/warmup-engine.ts';
 
@@ -125,17 +126,13 @@ Deno.serve(async (req) => {
     );
 
     // Paused is included on purpose (a resting domain keeps warming), but not a
-    // mailbox whose TENANT cannot send at all — every attempt just fails and
-    // counts against the mesh.
+    // mailbox that cannot send at all (tenant blocked, or the M365 user deleted) —
+    // every attempt just fails, and failures don't burn quota, so it would be
+    // retried every tick forever.
     const observations = new Map<string, WarmupSchedulerObservation>(senders.map((s) => [s.id, { mailbox_id: s.id, reason: 'ineligible', had_opportunity: false }]));
-    const CANNOT_SEND_REASONS = new Set(['tenant_outbound_blocked', 'tenant_mail_send_missing']);
     for (let i = senders.length - 1; i >= 0; i--) {
-      const reason = (senders[i].metadata as Record<string, unknown> | null)?.paused_reason;
-      const probe = (senders[i].metadata as Record<string, unknown> | null)?.capability_probe as Record<string, unknown> | undefined;
-      if (
-        probe?.mail_send === false ||
-        (senders[i].status === 'paused' && typeof reason === 'string' && CANNOT_SEND_REASONS.has(reason))
-      ) {
+      if (warmupMailboxCannotSend(senders[i].metadata as Record<string, unknown> | null)) {
+        observations.get(senders[i].id)!.reason = 'transport_blocked';
         senders.splice(i, 1);
       }
     }
@@ -199,6 +196,22 @@ Deno.serve(async (req) => {
           .range(from, to),
       )).map((r) => r.mailbox_id),
     );
+    // Domain reputation history: distinct days the DOMAIN delivered warmup mail
+    // (email_sending_domains.warmup_day, kept by recompute_warmup_day). The cap
+    // used to ramp off the best single mailbox's warmup_day, which on a 50-inbox
+    // domain only advanced every 2-3 days because the cap itself rationed sends:
+    // leadwave.work sat at a cap of ~20 after 17 delivering weekdays (2026-11-12).
+    const domainIds = [...new Set(eligible.map((s) => s.sending_domain_id).filter((id): id is string => !!id))];
+    const domainHistoryDay = new Map<string, number>();
+    for (let i = 0; i < domainIds.length; i += 200) {
+      const { data, error: domainErr } = await supabase
+        .from('email_sending_domains')
+        .select('id, warmup_day')
+        .in('id', domainIds.slice(i, i + 200));
+      if (domainErr) throw new Error(`Warmup domain history lookup failed: ${domainErr.message}`);
+      for (const d of data || []) domainHistoryDay.set(d.id, d.warmup_day ?? 0);
+    }
+
     const now = new Date();
     const domainWarmupDay = new Map<string, number>();
     const budgetCaps = new Map<string, number>();
@@ -209,7 +222,11 @@ Deno.serve(async (req) => {
       quotas.set(s.id, quota);
       const key = warmupBudgetKey(s);
       if (s.sending_domain_id) {
-        const day = Math.max(domainWarmupDay.get(s.sending_domain_id) ?? 0, s.warmup_day ?? 0);
+        const day = Math.max(
+          domainWarmupDay.get(s.sending_domain_id) ?? 0,
+          domainHistoryDay.get(s.sending_domain_id) ?? 0,
+          s.warmup_day ?? 0,
+        );
         domainWarmupDay.set(s.sending_domain_id, day);
         budgetCaps.set(key, domainMeshCapFor(day));
       } else budgetCaps.set(key, quota);

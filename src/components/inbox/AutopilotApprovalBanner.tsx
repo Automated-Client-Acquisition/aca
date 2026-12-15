@@ -3,20 +3,26 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Textarea } from "@/components/ui/textarea";
+import { IntentBadge } from "@/components/inbox/IntentBadge";
 import {
   useConversationAutopilotItems,
   useApproveAutopilotItem,
+  getCorrectedEscalationIntent,
   type AutopilotQueueItem,
 } from "@/hooks/crm/useAutopilotQueue";
 import { Bot, Check, Edit2, Loader2, ShieldAlert, X } from "lucide-react";
 
 interface AutopilotApprovalBannerProps {
   conversationId: string;
+  replyIntent: string | null;
+  replyIntentManuallySetAt: string | null;
   onOpenAgentPanel?: () => void;
 }
 
 export function AutopilotApprovalBanner({
   conversationId,
+  replyIntent,
+  replyIntentManuallySetAt,
   onOpenAgentPanel,
 }: AutopilotApprovalBannerProps) {
   const { data: items } = useConversationAutopilotItems(conversationId);
@@ -26,13 +32,25 @@ export function AutopilotApprovalBanner({
   return (
     <div className="space-y-2">
       {items.map((item) => (
-        <ApprovalItem key={item.id} item={item} onOpenAgentPanel={onOpenAgentPanel} />
+        <ApprovalItem
+          key={item.id}
+          item={item}
+          correctedIntent={getCorrectedEscalationIntent(item, {
+            lead_intent: replyIntent,
+            lead_intent_manually_set_at: replyIntentManuallySetAt,
+          })}
+          onOpenAgentPanel={onOpenAgentPanel}
+        />
       ))}
     </div>
   );
 }
 
-function ApprovalItem({ item, onOpenAgentPanel }: { item: AutopilotQueueItem; onOpenAgentPanel?: () => void }) {
+function ApprovalItem({ item, correctedIntent, onOpenAgentPanel }: {
+  item: AutopilotQueueItem;
+  correctedIntent: string | null;
+  onOpenAgentPanel?: () => void;
+}) {
   const [isEditing, setIsEditing] = useState(false);
   const [editedMessage, setEditedMessage] = useState(item.draft_message);
   const approveMutation = useApproveAutopilotItem();
@@ -49,6 +67,9 @@ function ApprovalItem({ item, onOpenAgentPanel }: { item: AutopilotQueueItem; on
 
   // Format escalation reason for display
   const formatReason = (reason: string) => {
+    if (correctedIntent && /^(low_confidence|hostile_sentiment|rule_match):/.test(reason)) {
+      return "Autopilot paused — reply manually";
+    }
     if (reason.startsWith("low_confidence:")) return "AI confidence too low to reply automatically";
     if (reason.startsWith("max_turns_reached:")) return "Maximum conversation turns reached";
     if (reason.startsWith("hostile_sentiment:")) return "Negative sentiment detected";
@@ -96,10 +117,14 @@ function ApprovalItem({ item, onOpenAgentPanel }: { item: AutopilotQueueItem; on
           <span className="text-sm font-medium text-red-800 dark:text-red-300">
             Needs your attention
           </span>
-          <Badge variant="outline" className="h-5 text-[10px] border-red-300 dark:border-red-700 text-red-700 dark:text-red-400">
-            {intentLabel}
-          </Badge>
-          {confidence != null && (
+          {correctedIntent ? (
+            <IntentBadge intent={correctedIntent} className="h-5 px-2" />
+          ) : (
+            <Badge variant="outline" className="h-5 text-[10px] border-red-300 dark:border-red-700 text-red-700 dark:text-red-400">
+              {intentLabel}
+            </Badge>
+          )}
+          {correctedIntent == null && confidence != null && (
             <Badge
               variant="outline"
               className={cn(

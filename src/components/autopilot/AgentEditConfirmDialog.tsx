@@ -29,7 +29,7 @@ export function AgentEditConfirmDialog({
 }: AgentEditConfirmDialogProps) {
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent className="!max-w-md overflow-hidden">
+      <AlertDialogContent className="!max-w-md overflow-y-auto [&>*]:min-w-0">
         <AlertDialogHeader>
           <AlertDialogTitle>Update Agent Configuration</AlertDialogTitle>
           <AlertDialogDescription>
@@ -40,7 +40,7 @@ export function AgentEditConfirmDialog({
         <div className="flex flex-col gap-2 py-2">
           <Button
             variant="cta"
-            className="justify-start gap-3 h-auto py-3 px-4"
+            className="h-auto justify-start gap-3 whitespace-normal px-4 py-3"
             onClick={onUpdateAgent}
             disabled={isPending}
           >
@@ -55,7 +55,7 @@ export function AgentEditConfirmDialog({
 
           <Button
             variant="outline"
-            className="justify-start gap-3 h-auto py-3 px-4"
+            className="h-auto justify-start gap-3 whitespace-normal px-4 py-3"
             onClick={onSaveAsNew}
             disabled={isPending}
           >

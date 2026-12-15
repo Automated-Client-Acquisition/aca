@@ -8,11 +8,17 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Flame, Inbox, ShieldAlert, Reply, AlertTriangle } from "lucide-react";
-import { formatDistanceToNow } from "date-fns";
+import { Flame, Inbox, ShieldAlert, Reply, AlertTriangle, Clock } from "lucide-react";
+import { differenceInCalendarDays, format, formatDistanceToNow } from "date-fns";
 import type { EmailMailbox } from "@/types/email";
 import { useMailboxWarmup, useToggleMailboxWarmup } from "@/hooks/useMailboxWarmup";
-import { isStillWarming, WARMUP_GRADUATION_DAY, WARMUP_GRADUATION_HEALTH_SCORE } from "@/lib/mailbox-status";
+import {
+  estimateWarmupGraduation,
+  isStillWarming,
+  warmupDomainDailyCap,
+  WARMUP_GRADUATION_DAY,
+  WARMUP_GRADUATION_HEALTH_SCORE,
+} from "@/lib/mailbox-status";
 
 interface MailboxWarmupTabProps {
   mailbox: EmailMailbox;
@@ -21,20 +27,54 @@ interface MailboxWarmupTabProps {
 /** A mailbox flagged for warmup with no send in this long is stalled. */
 const STALL_HOURS = 48;
 
+/**
+ * Scheduler verdicts that mean "the domain's shared daily warmup volume went to
+ * other inboxes first", not a broken mailbox. On a domain with many inboxes each
+ * one only gets a turn every few days early on, which trips the 48h stall check.
+ */
+const WAITING_FOR_TURN_REASONS = new Set([
+  "domain_capacity",
+  "waiting_for_domain_slot",
+  "scheduled",
+  "off_day",
+]);
+
 export function MailboxWarmupTab({ mailbox }: MailboxWarmupTabProps) {
-  const { data, isLoading } = useMailboxWarmup(mailbox.id);
+  const { data, isLoading } = useMailboxWarmup(mailbox.id, mailbox.sending_domain_id);
   const toggleWarmup = useToggleMailboxWarmup();
 
   const enabled = mailbox.warmup_enabled;
   const warmupDay = mailbox.warmup_day ?? 0;
-  const lastSendAt = (mailbox as unknown as { warmup_last_send_at?: string | null })
-    .warmup_last_send_at ?? null;
+  const lastSendAt = mailbox.warmup_last_send_at ?? null;
+  const startDate = mailbox.warmup_start_date ? new Date(mailbox.warmup_start_date) : null;
+  const calendarDays = startDate ? Math.max(0, differenceInCalendarDays(new Date(), startDate)) : null;
+  const domainName = mailbox.email_address.split("@")[1] ?? "this domain";
 
   const stats = data?.stats;
-  const stalled =
+  const domain = data?.domain ?? null;
+  const domainCap = domain ? warmupDomainDailyCap(domain.warmupDay) : null;
+  const sharedDomain = !!domain && domainCap !== null && domain.mailboxCount > domainCap;
+  // How often each inbox on the domain gets a warmup send today, in days.
+  const turnEveryDays =
+    domain && domainCap ? Math.max(1, Math.round((domain.mailboxCount / domainCap) * 10) / 10) : null;
+
+  const stillWarming = enabled && isStillWarming(mailbox);
+  const graduationEta =
+    stillWarming && domain
+      ? estimateWarmupGraduation({
+          mailboxDay: warmupDay,
+          domainDay: domain.warmupDay,
+          domainMailboxes: domain.mailboxCount,
+          weekdaysOnly: mailbox.warmup_weekdays_only ?? true,
+        })
+      : null;
+
+  const noRecentSend =
     enabled &&
     (!lastSendAt || Date.now() - new Date(lastSendAt).getTime() > STALL_HOURS * 3600_000);
-  const stillWarming = enabled && isStillWarming(mailbox);
+  const waitingForTurn =
+    noRecentSend && !!data?.scheduler && WAITING_FOR_TURN_REASONS.has(data.scheduler.last_reason);
+  const stalled = noRecentSend && !waitingForTurn;
   const graduationProgress = Math.min(100, Math.round((warmupDay / WARMUP_GRADUATION_DAY) * 100));
 
   return (
@@ -75,10 +115,14 @@ export function MailboxWarmupTab({ mailbox }: MailboxWarmupTabProps) {
               </CardDescription>
               {enabled && stillWarming && (
                 <p className="mt-1.5 text-xs text-muted-foreground">
-                  Excluded from auto-selected sending pools (mode: auto) until day{" "}
-                  {WARMUP_GRADUATION_DAY} of verified delivery with health ≥{" "}
-                  {Math.round(WARMUP_GRADUATION_HEALTH_SCORE * 100)}% — currently day {warmupDay},{" "}
-                  {Math.round(mailbox.health_score * 100)}% health. Manually-picked sequences can
+                  Excluded from auto-selected sending pools (mode: auto) until it has{" "}
+                  {WARMUP_GRADUATION_DAY} sending days (days with a delivered warmup email) and
+                  health ≥ {Math.round(WARMUP_GRADUATION_HEALTH_SCORE * 100)}%. Currently{" "}
+                  {warmupDay} sending days
+                  {calendarDays !== null && startDate
+                    ? ` since warmup started ${format(startDate, "MMM d")} (${calendarDays} calendar days ago)`
+                    : ""}
+                  , {Math.round(mailbox.health_score * 100)}% health. Manually-picked sequences can
                   still send from it.
                 </p>
               )}
@@ -93,6 +137,48 @@ export function MailboxWarmupTab({ mailbox }: MailboxWarmupTabProps) {
             />
           </div>
         </CardHeader>
+
+        {enabled && stillWarming && domain && domainCap !== null && (
+          <CardContent className="pt-0">
+            <div className="flex items-start gap-2.5 rounded-lg border bg-muted/40 p-3">
+              <Clock className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+              <div className="text-xs">
+                <p className="font-medium">
+                  {graduationEta
+                    ? `Estimated ready around ${format(graduationEta, "MMM d")}`
+                    : "Warming pace"}
+                </p>
+                <p className="text-muted-foreground">
+                  {domainName} sends up to {domainCap} warmup emails a day, shared across{" "}
+                  {domain.mailboxCount} inbox{domain.mailboxCount === 1 ? "" : "es"}
+                  {sharedDomain && turnEveryDays
+                    ? `, so each inbox gets a warmup send about every ${turnEveryDays} days for now`
+                    : ""}
+                  . The domain allowance grows each day the domain delivers warmup mail, up to 50
+                  a day.
+                </p>
+              </div>
+            </div>
+          </CardContent>
+        )}
+
+        {waitingForTurn && (
+          <CardContent className="pt-0">
+            <div className="flex items-start gap-2.5 rounded-lg border bg-muted/40 p-3">
+              <Clock className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+              <div className="text-xs">
+                <p className="font-medium">Waiting for its turn</p>
+                <p className="text-muted-foreground">
+                  {lastSendAt
+                    ? `Last warmup send was ${formatDistanceToNow(new Date(lastSendAt), { addSuffix: true })}.`
+                    : "No warmup send yet."}{" "}
+                  This is not a delivery problem: today's warmup allowance for {domainName} went to
+                  inboxes that had waited longer. It will get the next free slot.
+                </p>
+              </div>
+            </div>
+          </CardContent>
+        )}
 
         {stalled && (
           <CardContent className="pt-0">
@@ -185,12 +271,14 @@ export function MailboxWarmupTab({ mailbox }: MailboxWarmupTabProps) {
                 />
                 <Metric
                   icon={<Flame className="h-3.5 w-3.5" />}
-                  label="Warmup day"
+                  label="Sending days"
                   value={warmupDay}
                   hint={
                     stillWarming
-                      ? `${graduationProgress}% to auto-pool graduation (day ${WARMUP_GRADUATION_DAY})`
-                      : "days with verified delivery"
+                      ? `${graduationProgress}% of the ${WARMUP_GRADUATION_DAY} needed${
+                          calendarDays !== null ? ` · ${calendarDays} calendar days in` : ""
+                        }`
+                      : "days with a delivered warmup email"
                   }
                 />
               </div>

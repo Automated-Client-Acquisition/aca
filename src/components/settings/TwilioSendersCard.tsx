@@ -69,6 +69,27 @@ function StatusBadge({ sender }: { sender: MessagingSender }) {
   return <Badge variant="destructive" title={sender.status_detail ?? undefined}>Error</Badge>;
 }
 
+const REGISTRATION_NOTES: Record<string, string> = {
+  registered: "US registered",
+  in_review: "US registration in review",
+  needs_registration: "Not registered for US texts",
+  failed: "US registration rejected",
+};
+
+/** US carrier registration (A2P 10DLC / toll-free verification), shown under the status. */
+function RegistrationNote({ sender }: { sender: MessagingSender }) {
+  const state = sender.registration_status;
+  if (!state || state === "not_required") return null;
+  return (
+    <div
+      className={`mt-1 text-xs ${state === "registered" ? "text-muted-foreground" : state === "in_review" ? "text-amber-600" : "text-destructive"}`}
+      title={sender.registration_detail ?? undefined}
+    >
+      {REGISTRATION_NOTES[state]}
+    </div>
+  );
+}
+
 function CapInput({ sender }: { sender: MessagingSender }) {
   const update = useUpdateMessagingSender();
   const [value, setValue] = useState(String(sender.daily_new_contact_cap));
@@ -310,6 +331,7 @@ export function TwilioSendersCard() {
                 <TableCell>{s.two_way ? "Yes" : "No"}</TableCell>
                 <TableCell>
                   <StatusBadge sender={s} />
+                  <RegistrationNote sender={s} />
                 </TableCell>
                 <TableCell>
                   <CapInput sender={s} />

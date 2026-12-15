@@ -2,6 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { ArrowLeft, Check, Loader2, Play, LayoutTemplate, Wand2 } from "lucide-react";
 import { AppLayout } from "@/components/AppLayout";
+import { PageHeader } from "@/components/PageHeader";
+import { EmptyState } from "@/components/EmptyState";
+import { GlyphTile } from "@/components/glyphs/GlyphTile";
+import { CONCEPTS } from "@/components/glyphs/concepts";
 import { UserProfileMenu } from "@/components/UserProfileMenu";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -193,10 +197,11 @@ export default function BlueprintStudio() {
           <Link to="/blueprints" className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground">
             <ArrowLeft className="h-4 w-4" /> Blueprints
           </Link>
-          <div>
-            <h1 className="text-2xl font-bold">What should this blueprint make?</h1>
-            <p className="text-muted-foreground">You can change this later. Everything else has sensible defaults.</p>
-          </div>
+          <PageHeader
+            concept="blueprints"
+            title="What should this blueprint make?"
+            description="You can change this later. Everything else has sensible defaults."
+          />
           <div className={createBlueprint.isPending ? "pointer-events-none opacity-60" : ""}>
             <FormatTiles value={null} onPick={createFromFormat} />
           </div>
@@ -225,13 +230,16 @@ export default function BlueprintStudio() {
               <Skeleton className="h-96 w-full" />
             </div>
           ) : (
-            <div className="mx-auto max-w-md space-y-3 py-16 text-center">
-              <h1 className="text-xl font-semibold">Blueprint not found</h1>
-              <p className="text-muted-foreground">It may have been deleted, or it belongs to another workspace.</p>
-              <Button variant="outline" asChild>
-                <Link to="/blueprints">Back to Blueprints</Link>
-              </Button>
-            </div>
+            <EmptyState
+              concept="blueprints"
+              title="Blueprint not found"
+              description="It may have been deleted, or it belongs to another workspace."
+              actions={
+                <Button variant="outline" asChild>
+                  <Link to="/blueprints">Back to Blueprints</Link>
+                </Button>
+              }
+            />
           )}
         </div>
       </AppLayout>
@@ -251,11 +259,12 @@ export default function BlueprintStudio() {
           <Link to="/blueprints" className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground" aria-label="Back to Blueprints">
             <ArrowLeft className="h-4 w-4" />
           </Link>
+          <GlyphTile glyph={CONCEPTS.blueprints.glyph} tone={CONCEPTS.blueprints.tone} size="sm" variant="soft" />
           <input
             value={draft.name}
             onChange={(e) => update({ ...draft, name: e.target.value })}
             aria-label="Blueprint name"
-            className="min-w-0 flex-1 rounded-md bg-transparent px-1.5 py-1 text-base font-semibold outline-none hover:bg-muted/60 focus:bg-muted/60 sm:max-w-md"
+            className="min-w-0 flex-1 rounded-md bg-transparent px-1.5 py-1 text-base font-semibold outline-none focus-visible:ring-0 hover:bg-muted/60 focus:bg-muted/60 sm:max-w-md"
           />
           <span className="inline-flex items-center gap-1 text-xs text-muted-foreground" aria-live="polite">
             {saveState === "saving" ? (
@@ -349,7 +358,7 @@ export default function BlueprintStudio() {
 
           {/* Preview */}
           <aside className="lg:sticky lg:top-16 lg:max-h-[calc(100vh-5rem)] lg:self-start lg:overflow-y-auto">
-            <div className="rounded-xl bg-muted/40 p-4">
+            <div className="rounded-2xl bg-muted/40 p-4 ring-1 ring-inset ring-border/50">
               <StudioPreview draft={draft} />
             </div>
           </aside>

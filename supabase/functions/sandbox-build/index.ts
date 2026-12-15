@@ -1,23 +1,14 @@
 // ============================================================================
 // sandbox-build
 // ----------------------------------------------------------------------------
-// Public, anonymous. Takes a website URL (+ optional LinkedIn), scrapes the
-// homepage, and returns a real generated preview of what the workspace would
-// look like - ICP, product, audit, sequence step 1, blueprint themes.
-//
-// No DB writes for the visitor. No auth. No user creation. Just a 15-20s
-// pure-LLM preview the /sandbox page can animate.
-//
-// Cache hits are served from a sandbox_cache table keyed on a SHA-256 of
-// the normalized website URL, with a 24h TTL. Second visitor to the same
-// domain pays no LLM cost.
-//
+// Public website analysis. Returns the buyer segment and seller offer that
+// the acquisition preview uses. It creates no workspace or sending artifacts.
+// Cache hits avoid an additional model call for the same website and profile.
 // Rate limit: per IP via sandbox_rate_limit table, 5 builds / hour.
 // ============================================================================
 
 import { createClient } from "npm:@supabase/supabase-js@^2.39.0";
 import { fetchLinkedInProfile, profileForPrompt } from "../_shared/linkedin-profile-fetch.ts";
-import { PUBLIC_SITE_URL } from "../_shared/site-config.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -29,6 +20,7 @@ const MODEL_DEEP = "anthropic/claude-sonnet-4.5";
 const MODEL_FAST = "anthropic/claude-haiku-4.5";
 
 const CACHE_TTL_HOURS = 24;
+const CACHE_VERSION = "buyer-segment-v4";
 const RATE_LIMIT_PER_HOUR = 5;
 
 interface Payload {
@@ -41,6 +33,7 @@ interface SandboxOutput {
   scrapedTitle: string;
   scrapedDescription: string;
   founderName: string;
+  buyerSegment: string;
   icp: {
     name: string; summary: string; industry: string; roles: string;
     pains: string[]; desires: string[]; language: string;
@@ -88,7 +81,7 @@ async function callLLM(openrouterKey: string, prompt: string, model: string, max
     headers: {
       Authorization: `Bearer ${openrouterKey}`,
       "Content-Type": "application/json",
-      "HTTP-Referer": PUBLIC_SITE_URL,
+      "HTTP-Referer": "https://automatedclientacquisition.com",
       "X-Title": "ACA Sandbox Build",
     },
     body: JSON.stringify({
@@ -154,23 +147,8 @@ Deno.serve(async (req) => {
       Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
     );
 
-    // ── Rate limit by client IP ─────────────────────────────────────────────
-    const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
-    {
-      const since = new Date(Date.now() - 60 * 60 * 1000).toISOString();
-      const { count } = await supabase
-        .from("sandbox_rate_limit")
-        .select("id", { count: "exact", head: true })
-        .eq("ip", ip)
-        .gte("created_at", since);
-      if ((count ?? 0) >= RATE_LIMIT_PER_HOUR) {
-        return json({ error: `Rate limit reached (${RATE_LIMIT_PER_HOUR}/hour). Try /get-started for the real thing.` }, 429);
-      }
-      await supabase.from("sandbox_rate_limit").insert({ ip, website: normalizedUrl });
-    }
-
     // ── Cache lookup ───────────────────────────────────────────────────────
-    const cacheKey = await sha256(normalizedUrl + (body.linkedinUrl ? "|" + body.linkedinUrl : ""));
+    const cacheKey = await sha256(`${CACHE_VERSION}|${normalizedUrl}` + (body.linkedinUrl ? "|" + body.linkedinUrl : ""));
     const ttlCutoff = new Date(Date.now() - CACHE_TTL_HOURS * 3600 * 1000).toISOString();
     const { data: hit } = await supabase
       .from("sandbox_cache")
@@ -180,7 +158,28 @@ Deno.serve(async (req) => {
       .maybeSingle();
     if (hit?.payload) {
       const cached = hit.payload as SandboxOutput;
-      return json({ ...cached, cached: true });
+      return json({
+        ...cached,
+        sequence: { name: "Outreach plan", steps: [] },
+        blueprint: { name: "Content plan", themes: [] },
+        strategyOpener: "Review your audience and approve your workflows before sending.",
+        cached: true,
+      });
+    }
+
+    // ── Rate limit new builds by client IP ─────────────────────────────────────────────
+    const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+    {
+      const since = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+      const { count } = await supabase
+        .from("sandbox_rate_limit")
+        .select("id", { count: "exact", head: true })
+        .eq("ip", ip)
+        .gte("created_at", since);
+      if ((count ?? 0) >= RATE_LIMIT_PER_HOUR) {
+        return json({ error: "You’ve reached the limit for new previews. Try again in an hour." }, 429);
+      }
+      await supabase.from("sandbox_rate_limit").insert({ ip, website: normalizedUrl });
     }
 
     const openrouterKey = Deno.env.get("OPENROUTER_API_KEY");
@@ -188,76 +187,45 @@ Deno.serve(async (req) => {
 
     // ── Scrape ─────────────────────────────────────────────────────────────
     const scraped = await fetchSite(normalizedUrl);
-    const founderName = "the founder"; // we don't try to infer - would be wrong too often
+    const founderName = "the founder"; // we don't try to infer — would be wrong too often
     const siteBlock = `## Scraped from ${normalizedUrl}\nTitle: ${scraped.title}\nDescription: ${scraped.description}\nBody: ${scraped.body.slice(0, 4500)}`;
 
     // ── Parallel generation ────────────────────────────────────────────────
     // First we need ICP (so other prompts can target it). Then everything
     // else in parallel using the ICP context.
 
-    const icpPrompt = `You are profiling the ideal buyer for the seller below. Give me a real human, not a persona template.
+    const icpPrompt = `Identify the most search-ready B2B buyer segment for this seller. Treat it as a targeting hypothesis. Describe job roles, company type and business needs. Avoid naming or comparing competing tools or products. Never invent individual names, biographies, quotations, revenue, budgets or prior purchases.
 
 ${siteBlock}
 
-## Output - strict JSON only, no fences
+## Output — strict JSON only, no fences
 {
-  "name": "<vivid name + role, e.g. 'Élise the scaling SaaS CFO' or 'Marcus the over-it agency founder'>",
-  "summary": "<2-3 sentences profiling this person: who they are, situation, real specifics>",
+  "name": "<buyer segment described by role and company type, such as B2B SaaS founders. Use no fictional person or nickname.>",
+  "summary": "<2 evidence-based sentences on who to target and why the offer is relevant>",
   "industry": "<one short phrase>",
   "roles": "<comma-separated job titles to target on LinkedIn>",
-  "pains": ["<5 pains in their own words, quoted>"],
+  "pains": ["<up to 5 relevant needs stated plainly without fabricated quotations>"],
   "desires": ["<4 desires, outcome-language>"],
   "language": "<2-3 sentence note: how this person actually talks, what phrases they hate>"
 }`;
 
     const icpRaw = await callLLM(openrouterKey, icpPrompt, MODEL_DEEP, 1500, 0.6);
     const icp = parseJSON<SandboxOutput["icp"]>(icpRaw);
-    if (!icp?.name) return json({ error: "Could not profile your buyer - site scrape too thin. Try a more content-rich page." }, 500);
+    if (!icp?.name) return json({ error: "Could not profile your buyer — site scrape too thin. Try a more content-rich page." }, 500);
 
     const icpString = `Buyer: ${icp.name}\nSummary: ${icp.summary}\nKey pains: ${(icp.pains || []).slice(0, 4).join(" | ")}`;
 
     // Rest in parallel.
-    const productPrompt = `Extract the seller's product in their own words.
+    const productPrompt = `Summarize what the seller actually offers based on the website. Do not write promotional copy, name competing tools, invent proof, or claim a result you cannot verify.
 
 ${siteBlock}
 
-## Output - strict JSON
+## Output — strict JSON
 {
   "name": "<exact product name>",
-  "description": "<3-4 sentence pitch in their voice>",
+  "description": "<one or two factual sentences explaining what the customer gets>",
   "category": "<one-word category>",
   "features": ["<5 specific features>"]
-}`;
-
-    const sequencePrompt = `Write the FIRST email of a 5-touch outbound sequence for this seller targeting their buyer.
-
-## Buyer
-${icpString}
-
-## Seller
-${siteBlock.slice(0, 1500)}
-
-## Output - strict JSON
-{
-  "subject": "<sharp, lowercase, 4-6 words, conversational, NEVER 'Quick question' or 'Following up'>",
-  "body": "<60-110 words, personal voice, ONE clear ask, opens with a SPECIFIC signal that references something concrete about the buyer (use {{specific_signal}} placeholder for the one variable the user fills in per prospect)>"
-}`;
-
-    const blueprintPrompt = `Design 3 weekly LinkedIn content themes for this seller. Each with a hook pattern + a real example post.
-
-## Buyer
-${icpString}
-
-## Seller
-${siteBlock.slice(0, 1500)}
-
-## Output - strict JSON
-{
-  "themes": [
-    { "theme": "<3-5 word label>", "frequency": "<e.g. 'Mon, Thu'>", "hook_pattern": "<the opening formula>", "example_post": "<150-220 word example post in seller's voice - specific numbers, no AI-slop, no emojis unless natural>" },
-    { "theme": "<...>", "frequency": "<...>", "hook_pattern": "<...>", "example_post": "<...>" },
-    { "theme": "<...>", "frequency": "<...>", "hook_pattern": "<...>", "example_post": "<...>" }
-  ]
 }`;
 
     // LinkedIn audit only if URL provided.
@@ -273,7 +241,7 @@ ${icpString}
 ## Profile
 ${profileForPrompt(profile)}
 
-## Output - strict JSON
+## Output — strict JSON
 {
   "overall": <0-10>, "headline_score": <0-10>, "about_score": <0-10>, "banner_score": <0-10>, "activity_score": <0-10>,
   "headline_rewrite": "<220-char headline signaling buyer outcome>",
@@ -285,47 +253,33 @@ ${profileForPrompt(profile)}
       return parseJSON<SandboxOutput["audit"]>(out);
     })();
 
-    const [productRaw, sequenceRaw, blueprintRaw, audit] = await Promise.all([
+    const [productRaw, audit] = await Promise.all([
       callLLM(openrouterKey, productPrompt, MODEL_FAST, 1200, 0.5),
-      callLLM(openrouterKey, sequencePrompt, MODEL_DEEP, 900, 0.7),
-      callLLM(openrouterKey, blueprintPrompt, MODEL_FAST, 2200, 0.7),
       auditTask,
     ]);
-
     const product = parseJSON<SandboxOutput["product"]>(productRaw);
-    const seqStep1 = parseJSON<{ subject?: string; body?: string }>(sequenceRaw);
-    const blueprintJson = parseJSON<{ themes?: SandboxOutput["blueprint"]["themes"] }>(blueprintRaw);
 
     const output: SandboxOutput = {
       website: normalizedUrl,
       scrapedTitle: scraped.title,
       scrapedDescription: scraped.description,
       founderName,
+      buyerSegment: icp.name,
       icp,
       product: product || {
         name: scraped.title || normalizedUrl,
-        description: scraped.description || "Auto-extracted - edit me when you sign up.",
+        description: scraped.description || "The website didn’t provide a clear offer. Review the audience before continuing.",
         category: "Service",
         features: [],
       },
       audit,
-      sequence: {
-        name: `${icp.name.split(" ")[0]} · sequence`,
-        steps: seqStep1?.body ? [{
-          step: 1, channel: "email", delay_days: 0,
-          subject: seqStep1.subject || "quick context",
-          body: seqStep1.body,
-        }] : [],
-      },
-      blueprint: {
-        name: `${normalizedUrl} · daily LinkedIn`,
-        themes: blueprintJson?.themes || [],
-      },
+      sequence: { name: "Outreach plan", steps: [] },
+      blueprint: { name: "Content plan", themes: [] },
       agentPreview: {
         name: `Your reply agent`,
         toneTraits: ["Specific", "Numbers-driven", "Anti-fluff", "Opinionated"],
       },
-      strategyOpener: `# 60-day plan\n\n## The bet\nYour ideal buyer (${icp.name}) is searchable on LinkedIn but ignoring generic outreach. Success at day 60 = 10+ qualified calls with people who match the profile above. We get there by speaking their pain in their language and showing up in the same feeds they read every morning.`,
+      strategyOpener: "Review your audience and approve your workflows before sending.",
       cached: false,
     };
 

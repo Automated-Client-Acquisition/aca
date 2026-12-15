@@ -3,6 +3,10 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import { ArrowLeft, Check, ChevronDown, ExternalLink, Loader2, Play, Plus, RotateCcw, Search, X, AlertTriangle } from "lucide-react";
 import { toast } from "sonner";
 import { AppLayout } from "@/components/AppLayout";
+import { EmptyState } from "@/components/EmptyState";
+import { SectionHeader, SurfaceCard } from "@/components/surfaces";
+import { GlyphTile } from "@/components/glyphs/GlyphTile";
+import { CONCEPTS } from "@/components/glyphs/concepts";
 import { UserProfileMenu } from "@/components/UserProfileMenu";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -100,7 +104,7 @@ function ResultCard({ output, jobId, onRedo }: { output: RunOutput; jobId: strin
   };
 
   return (
-    <div className={cn("rounded-xl border bg-card p-3.5", effective === "ready" && "border-emerald-500/40", effective === "failed" && "border-red-500/40")}>
+    <SurfaceCard className={cn("p-3.5", effective === "ready" && "border-emerald-500/40", effective === "failed" && "border-red-500/40")}>
       <div className="flex items-start justify-between gap-3">
         <h3 className="text-sm font-semibold leading-snug">{title}</h3>
         {effective === "working" && (
@@ -121,8 +125,8 @@ function ResultCard({ output, jobId, onRedo }: { output: RunOutput; jobId: strin
 
       {(effective === "ready" || effective === "approved" || effective === "waiting") && (text || image) && (
         <div className="mt-2.5 flex gap-3">
-          {image && <img src={image} alt="" className="h-20 w-20 shrink-0 rounded-md border object-cover" loading="lazy" />}
-          {text && <p className="line-clamp-4 whitespace-pre-line text-xs leading-relaxed text-muted-foreground">{text}</p>}
+          {image && <img src={image} alt="" className="h-20 w-20 shrink-0 rounded-lg border object-cover" loading="lazy" />}
+          {text && <p className="line-clamp-4 whitespace-pre-line text-xs leading-relaxed text-foreground/80">{text}</p>}
         </div>
       )}
 
@@ -148,7 +152,7 @@ function ResultCard({ output, jobId, onRedo }: { output: RunOutput; jobId: strin
           </Button>
         )}
       </div>
-    </div>
+    </SurfaceCard>
   );
 }
 
@@ -341,10 +345,12 @@ export default function BlueprintRun() {
       <AppLayout header={<div className="ml-auto"><UserProfileMenu /></div>}>
         <div className="flex-1 p-8">
           {isLoading ? <Skeleton className="mx-auto h-96 max-w-5xl" /> : (
-            <div className="mx-auto max-w-md space-y-3 py-16 text-center">
-              <h1 className="text-xl font-semibold">Blueprint not found</h1>
-              <Button variant="outline" asChild><Link to="/blueprints">Back to Blueprints</Link></Button>
-            </div>
+            <EmptyState
+              concept="blueprints"
+              title="Blueprint not found"
+              description="It may have been deleted, or it belongs to another workspace."
+              actions={<Button variant="outline" asChild><Link to="/blueprints">Back to Blueprints</Link></Button>}
+            />
           )}
         </div>
       </AppLayout>
@@ -361,6 +367,7 @@ export default function BlueprintRun() {
           <Link to={`/blueprints/${blueprint.id}`} className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground" aria-label="Back to the blueprint">
             <ArrowLeft className="h-4 w-4" />
           </Link>
+          <GlyphTile glyph={CONCEPTS.blueprints.glyph} tone={CONCEPTS.blueprints.tone} size="sm" variant="soft" />
           <span className="text-sm text-muted-foreground">Run</span>
           <span className="text-sm font-semibold">{blueprint.name}</span>
           <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">{formatLabelForBlueprint(blueprint.pipeline)}</span>
@@ -368,9 +375,9 @@ export default function BlueprintRun() {
 
         <div className="mx-auto grid max-w-[1300px] gap-6 p-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)] lg:p-6">
           {/* Composer */}
-          <div className="space-y-5 rounded-xl border bg-card p-5">
+          <SurfaceCard className="space-y-5 p-5">
             <div>
-              <h1 className="text-lg font-bold">What should these be about?</h1>
+              <h1 className="text-lg font-semibold tracking-tight">What should these be about?</h1>
               <p className="text-sm text-muted-foreground">One piece per line. The blueprint handles the rest.</p>
             </div>
 
@@ -427,7 +434,7 @@ export default function BlueprintRun() {
                     return (
                       <Link
                         key={kind}
-                        to={`/assets?tab=${KIND_ASSETS_TAB[kind]}`}
+                        to={`/strategy/brand-kit?tab=${KIND_ASSETS_TAB[kind]}`}
                         className={cn("inline-flex items-center gap-1 rounded-full border px-3 py-1 text-xs", mode === "always" ? "border-red-500/50 text-red-700 dark:text-red-400" : "text-muted-foreground")}
                       >
                         {mode === "always" && <AlertTriangle className="h-3 w-3" />}
@@ -605,7 +612,7 @@ export default function BlueprintRun() {
                   {missingContext.map((kind) => (
                     <li key={kind}>
                       This blueprint always uses a {KIND_LABEL[kind].toLowerCase()}.{" "}
-                      <Link to={`/assets?tab=${KIND_ASSETS_TAB[kind]}`} className="font-semibold underline underline-offset-2">Add one</Link>
+                      <Link to={`/strategy/brand-kit?tab=${KIND_ASSETS_TAB[kind]}`} className="font-semibold underline underline-offset-2">Add one</Link>
                     </li>
                   ))}
                 </ul>
@@ -625,15 +632,19 @@ export default function BlueprintRun() {
                 {pieceCount > 0 ? `Generate ${pieceCount} piece${pieceCount === 1 ? "" : "s"}` : "Generate"}
               </Button>
             </div>
-          </div>
+          </SurfaceCard>
 
           {/* Results */}
           <div className="space-y-4">
-            <h2 className="text-sm font-semibold">Results</h2>
+            <SectionHeader title="Results" />
             {jobIds.length === 0 ? (
-              <div className="rounded-xl border border-dashed p-8 text-center text-sm text-muted-foreground">
-                Finished pieces appear here as they're written. Nothing publishes until you approve and schedule it.
-              </div>
+              <EmptyState
+                concept="blueprints"
+                size="compact"
+                className="rounded-2xl border border-dashed py-12"
+                title="Your pieces land here"
+                description="Finished pieces appear here as they're written. Nothing publishes until you approve and schedule it."
+              />
             ) : (
               jobIds.map((jid) => <JobResults key={jid} jobId={jid} expected={expected[jid]} onRedo={(title) => run([{ title }])} />)
             )}

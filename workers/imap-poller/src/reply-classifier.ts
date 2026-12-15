@@ -90,16 +90,18 @@ Given the reply email and optionally the original outbound subject, classify the
 Categories:
 - interested: Asks questions, requests info/demo/call, positive engagement, wants to learn more
 - meeting_booked: Confirms meeting/call time, accepts calendar invite, agrees to schedule
-- not_interested: Declines, says not relevant, asks to stop but politely, timing is wrong
+- not_interested: Clearly declines the offer, says it is irrelevant, or says they do not want to proceed at this time
 - out_of_office: Away/vacation/leave notices (temporary)
 - auto_reply: Automated responses, ticketing systems, delivery receipts
 - do_not_contact: Hostile, threatens legal action, demands removal, aggressive tone
 - unsubscribe: The lead themselves is explicitly asking to be removed from YOUR outreach or mailing list
-- neutral: Unclear intent, simple acknowledgments, forwarding notices, asks who you are
+- neutral: Unclear intent, simple acknowledgments, forwarding notices, asks who you are, or expresses conditional willingness while an approval or compatibility requirement is unresolved
 
 CRITICAL: The word "unsubscribe" often appears in email footers, forwarded newsletters, or quoted HTML (e.g. "unsubscribe from this mailing list"). This does NOT mean the lead wants to unsubscribe from your outreach. Only classify as "unsubscribe" when the lead's own message clearly requests removal. Ignore footer/boilerplate text.
 
 If conversation thread context is provided, use it to understand the reply's intent relative to the ongoing discussion. For example, a short reply like "sounds good" after discussing a meeting time is "meeting_booked", not just "interested".
+
+A condition is not a rejection. "I would give it a try, but both my firm and broker-dealer need to approve the advertising first" is "neutral". Treat regulatory, technical, budget, or internal approval requirements the same way when the lead is open to proceeding but hasn't committed. An explicit decline such as "We can't use this service, so we'll pass" is "not_interested". A concrete next step such as "Please send the details so I can submit them for approval" is "interested".
 
 IMPORTANT: Return ONLY valid JSON. No markdown, no code blocks.
 Return JSON: { "intent": "...", "confidence": 0.0-1.0, "reasoning": "1 sentence" }`;
@@ -128,16 +130,20 @@ export async function classifyReply(
     return { intent: 'auto_reply', confidence: 1.0, reasoning: 'Matched auto-reply pattern', needs_human_review: false };
   }
 
-  // Meeting booked / scheduling confirmation
-  for (const pattern of MEETING_BOOKED_PATTERNS) {
-    if (pattern.test(fullText)) {
-      return { intent: 'meeting_booked', confidence: 0.90, reasoning: 'Matched scheduling confirmation pattern', needs_human_review: false };
+  // Use the full context when a response mentions an approval requirement.
+  const mentionsApproval = /\b(?:approv(?:al|als|e[ds]?)|sign[ -]?off|compliance review|security review)\b/i.test(fullText);
+  if (!mentionsApproval) {
+    // Meeting booked / scheduling confirmation
+    for (const pattern of MEETING_BOOKED_PATTERNS) {
+      if (pattern.test(fullText)) {
+        return { intent: 'meeting_booked', confidence: 0.90, reasoning: 'Matched scheduling confirmation pattern', needs_human_review: false };
+      }
     }
-  }
 
-  for (const pattern of INTERESTED_PATTERNS) {
-    if (pattern.test(fullText)) {
-      return { intent: 'interested', confidence: 0.85, reasoning: 'Matched interest/booking keyword pattern', needs_human_review: false };
+    for (const pattern of INTERESTED_PATTERNS) {
+      if (pattern.test(fullText)) {
+        return { intent: 'interested', confidence: 0.85, reasoning: 'Matched interest/booking keyword pattern', needs_human_review: false };
+      }
     }
   }
 

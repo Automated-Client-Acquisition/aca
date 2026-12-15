@@ -6,7 +6,7 @@ import { DataTable, DataTableColumn } from "./DataTable";
 import { ProductDetailsDialog } from "./ProductDetailsDialog";
 import { TablePagination } from "./TablePagination";
 import { BulkActionsToolbar } from "./BulkActionsToolbar";
-import { AssetEmptyState } from "./assets/AssetEmptyState";
+import { AssetAddButton, AssetEmptyState, AssetLoadError } from "./assets/AssetEmptyState";
 import type { SortConfig } from "@/lib/tableUtils";
 import { sortData, loadColumnConfig, saveColumnConfig, formatDate } from "@/lib/tableUtils";
 import { useTablePagination } from "@/hooks/useTablePagination";
@@ -66,7 +66,7 @@ interface ProductsTableProps {
 }
 
 export function ProductsTable({ onAdd }: ProductsTableProps) {
-  const { products, isLoading, updateProduct, deleteProduct, deleteBulkProducts, isUpdating, isDeletingBulk } = useProducts();
+  const { products, isLoading, error, updateProduct, deleteProduct, deleteBulkProducts, isUpdating, isDeletingBulk } = useProducts();
   const [searchQuery, setSearchQuery] = useState("");
   const [sortConfig, setSortConfig] = useState<SortConfig>({ column: null, direction: null });
   const [visibleColumns, setVisibleColumns] = useState<string[]>(["name", "category", "brand", "price", "created_at"]);
@@ -204,9 +204,14 @@ export function ProductsTable({ onAdd }: ProductsTableProps) {
 
   if (isLoading) return <div className="space-y-4"><Skeleton className="h-12 w-full" /><Skeleton className="h-[600px] w-full" /></div>;
 
+  if (error && !products.length) return <AssetLoadError />;
+  if (products.length === 0 && onAdd) return <AssetEmptyState type="products" onAdd={onAdd} />;
+
   return (
     <div className="space-y-4">
       <ContentToolbar
+        responsive
+        actions={onAdd && <AssetAddButton type="products" onAdd={onAdd} />}
         searchValue={searchQuery}
         onSearchChange={setSearchQuery}
         columns={columnConfigs}
@@ -226,7 +231,6 @@ export function ProductsTable({ onAdd }: ProductsTableProps) {
           setDetailsDialogOpen(true);
         }}
         emptyMessage="No products found. Create your first product to get started."
-        emptyState={onAdd ? <AssetEmptyState type="products" onAdd={onAdd} /> : undefined}
         selectable={true}
         selectedIds={selectedIds}
         onSelectionChange={setSelectedIds}

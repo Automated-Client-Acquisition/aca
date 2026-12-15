@@ -2007,7 +2007,7 @@ export function MultiStageDetailPanel({
     }
 
     switch (stage.type) {
-      case 'composite':
+      case 'composite': {
         // ── Transcription viewer (video_remix) ──
         if (stage.id === 'transcribe') {
           if (isProcessing) {
@@ -2144,9 +2144,10 @@ export function MultiStageDetailPanel({
             <p className="text-xs text-muted-foreground">{screenshots.length} screenshot{screenshots.length !== 1 ? 's' : ''} captured</p>
           </div>
         );
+      }
 
       case 'text':
-      case 'script':
+      case 'script': {
         if (isProcessing) {
           return <LoadingState message="Generating content..." submessage="AI is writing your content" />;
         }
@@ -2913,8 +2914,9 @@ export function MultiStageDetailPanel({
             message={`${stage.label} will appear here once generated`}
           />
         );
+      }
 
-      case 'text_gallery':
+      case 'text_gallery': {
         if (isProcessing) {
           const isCarousel = output.pipeline === 'instagram_carousel';
           const isSlidePrompts = stage.id === 'carousel_slide_prompts';
@@ -2961,8 +2963,9 @@ export function MultiStageDetailPanel({
             message="Scene prompts will appear here after generation"
           />
         );
+      }
 
-      case 'scene_gallery':
+      case 'scene_gallery': {
         if (isProcessing) {
           // Show progress for batched generation
           const completedBatches = currentStageData?.completed_batches || 0;
@@ -2999,8 +3002,9 @@ export function MultiStageDetailPanel({
             message="Scenes with narration and prompts will appear here after generation"
           />
         );
+      }
 
-      case 'image':
+      case 'image': {
         if (isProcessing) {
           return <LoadingState message="Generating image..." submessage="AI is creating your visual" />;
         }
@@ -3023,8 +3027,9 @@ export function MultiStageDetailPanel({
             isGenerating={generateImage.isPending || stageStatuses[stage.id] === 'generating'}
           />
         );
+      }
       
-      case 'image_gallery':
+      case 'image_gallery': {
         if (isProcessing) {
           return <LoadingState message="Generating storyboard images..." submessage="AI is creating visuals for each scene" />;
         }
@@ -3079,8 +3084,9 @@ export function MultiStageDetailPanel({
             )}
           </div>
         );
+      }
       
-      case 'video_gallery':
+      case 'video_gallery': {
         if (isProcessing) {
           return <LoadingState message="Generating video clips..." submessage="AI is creating video from images" />;
         }
@@ -3114,8 +3120,9 @@ export function MultiStageDetailPanel({
             />
           </div>
         );
+      }
       
-      case 'audio':
+      case 'audio': {
         if (isProcessing) {
           return <LoadingState message="Generating voiceover..." submessage="AI is creating audio narration" />;
         }
@@ -3162,8 +3169,9 @@ export function MultiStageDetailPanel({
             message="Audio narration will appear here once generated"
           />
         );
+      }
 
-      case 'audio_gallery':
+      case 'audio_gallery': {
         if (isProcessing) {
           return <LoadingState message="Generating voice segments..." submessage="AI is creating audio for each scene" />;
         }
@@ -3209,8 +3217,9 @@ export function MultiStageDetailPanel({
             />
           </div>
         );
+      }
 
-      case 'video':
+      case 'video': {
         if (isProcessing) {
           // If editor_state exists, show instant Player preview while rendering
           const processingEditorState = currentStageData.editor_state as EditorState | undefined;
@@ -3428,8 +3437,9 @@ export function MultiStageDetailPanel({
             message="The final video will appear here once assembled"
           />
         );
+      }
 
-      case 'carousel_style':
+      case 'carousel_style': {
         if (isProcessing) {
           return <LoadingState message="Loading style configuration..." submessage="Setting up carousel theme" />;
         }
@@ -3456,8 +3466,9 @@ export function MultiStageDetailPanel({
             isReadOnly={false}
           />
         );
+      }
 
-      case 'carousel_gallery':
+      case 'carousel_gallery': {
         if (isProcessing) {
           return <LoadingState message="Generating carousel slides..." submessage="AI is creating images for each slide" />;
         }
@@ -3504,6 +3515,7 @@ export function MultiStageDetailPanel({
             />
           </div>
         );
+      }
 
       default:
         return <p className="text-sm text-muted-foreground italic">Unknown content type</p>;
@@ -3905,8 +3917,7 @@ export function MultiStageDetailPanel({
       {/* Fullscreen Video Editor Dialog */}
       <dialog
         ref={videoEditorDialogRef}
-        className="fixed inset-0 w-full h-full max-w-none max-h-none m-0 p-0 bg-background border-none outline-none backdrop:bg-black/50"
-        style={{ width: '100vw', height: '100vh' }}
+        className="fixed inset-0 w-full h-dvh max-w-none max-h-none m-0 p-0 bg-background border-none outline-none backdrop:bg-black/50"
       >
         {showVideoEditor && (
           <div className="h-full w-full overflow-hidden">

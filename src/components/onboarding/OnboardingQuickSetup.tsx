@@ -56,7 +56,7 @@ export function OnboardingQuickSetup({
     Record<string, string>
   >({});
   const [storageValid, setStorageValid] = useState(false);
-  const [showStorageGuide, setShowStorageGuide] = useState(true);
+  const [showStorageGuide, setShowStorageGuide] = useState(false);
 
   // Hooks
   const testApiKey = useTestApiKey();
@@ -214,29 +214,24 @@ export function OnboardingQuickSetup({
   ].filter(Boolean).length;
 
   return (
-    <div className="flex flex-col items-center justify-center min-h-[calc(100vh-200px)] px-8 py-8">
-      <div className="w-full max-w-2xl space-y-6">
+    <div className="w-full space-y-6">
         {/* Header */}
-        <div className="text-center space-y-4">
+        <div className="text-center space-y-3">
           <div className="flex justify-center">
-            <div className="p-3 rounded-xl bg-primary/10">
-              <Sparkles className="h-10 w-10 text-primary" />
+            <div className="gs-echo">
+              <span className="gs-echo__pill">
+                <span className="gs-echo__dot" aria-hidden="true" />
+                Step 2 · {completedCount}/3 connected
+              </span>
             </div>
           </div>
-          <div className="space-y-2">
-            <h2 className="text-3xl font-bold">Bring Your Own Keys</h2>
-            <p className="text-muted-foreground">
-              Your keys, your rates. This is why you never pay per credit and
-              nothing here is metered. You can also skip and explore first.
+          <div className="space-y-1.5">
+            <h2 className="gs-h1" style={{ fontSize: "clamp(26px, 3vw, 34px)" }}>
+              Bring your <em>own keys.</em>
+            </h2>
+            <p className="text-sm text-muted-foreground max-w-lg mx-auto">
+              Pay providers directly at cost with zero platform markup. You can also skip and connect keys later in Settings.
             </p>
-          </div>
-          <div className="flex items-center justify-center gap-2">
-            <Badge
-              variant={completedCount === 3 ? "default" : "secondary"}
-              className="text-sm"
-            >
-              {completedCount}/3 connected
-            </Badge>
           </div>
         </div>
 
@@ -266,11 +261,11 @@ export function OnboardingQuickSetup({
                       <div className="flex items-center gap-2">
                         <span className="font-semibold">OpenRouter</span>
                         <Badge variant="outline" className="text-xs">
-                          Required
+                          Recommended
                         </Badge>
                       </div>
                       <p className="text-sm text-muted-foreground">
-                        Text generation & idea analysis
+                        Powers AI research, ICP scoring, sequences &amp; content drafts
                       </p>
                     </div>
                   </div>
@@ -636,21 +631,35 @@ export function OnboardingQuickSetup({
           </Card>
         </div>
 
+        <p className="text-xs text-center text-muted-foreground">
+          Enrichment and outreach connections (Apollo, Prospeo, LinkedIn, Microsoft 365) can be added anytime in{" "}
+          <span className="font-medium text-foreground">Settings › Integrations</span>.
+        </p>
+
         {/* Navigation */}
-        <div className="flex justify-between pt-4">
-          <Button variant="ghost" onClick={onBack}>
+        <div className="flex justify-between pt-2">
+          <button type="button" className="gs-btn gs-btn--outline gs-btn--sm" onClick={onBack}>
             Back
-          </Button>
+          </button>
           <div className="flex gap-2">
-            <Button variant="outline" onClick={onSkip}>
-              Skip for now
-            </Button>
-            <Button onClick={onNext} disabled={!allValid}>
-              {allValid ? "Continue" : `Complete setup (${completedCount}/3)`}
-            </Button>
+            {completedCount === 0 ? (
+              <button type="button" className="gs-btn gs-btn--primary gs-btn--sm" onClick={onSkip}>
+                Skip &amp; continue
+              </button>
+            ) : (
+              <>
+                {!allValid && (
+                  <button type="button" className="gs-btn gs-btn--outline gs-btn--sm" onClick={onSkip}>
+                    Finish remaining later
+                  </button>
+                )}
+                <button type="button" className="gs-btn gs-btn--primary gs-btn--sm" onClick={onNext}>
+                  Continue ({completedCount}/3 connected)
+                </button>
+              </>
+            )}
           </div>
         </div>
-      </div>
     </div>
   );
 }

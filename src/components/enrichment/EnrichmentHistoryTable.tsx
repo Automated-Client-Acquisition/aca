@@ -54,6 +54,10 @@ const PROVIDER_COLORS: Record<string, string> = {
   prospeo: "bg-primary/10 text-primary dark:bg-primary/20 dark:text-primary",
   clearbit: "bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-200",
   rocketreach: "bg-pink-100 text-pink-800 dark:bg-pink-900/30 dark:text-pink-200",
+  quickenrich: "bg-violet-100 text-violet-800 dark:bg-violet-900/30 dark:text-violet-200",
+  moltsets: "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-200",
+  getleads: "bg-teal-100 text-teal-800 dark:bg-teal-900/30 dark:text-teal-200",
+  blitzapi: "bg-fuchsia-100 text-fuchsia-800 dark:bg-fuchsia-900/30 dark:text-fuchsia-200",
 };
 
 function DataFoundBadges({ data }: { data: Record<string, unknown> }) {

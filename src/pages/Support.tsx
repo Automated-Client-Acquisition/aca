@@ -2,6 +2,7 @@ import { useState } from "react";
 import { MarketingNav, MarketingFooter } from "@/components/marketing";
 import { SUPPORT_EMAIL } from "@/config/site";
 import "@/styles/aca-home.css";
+import "@/styles/marketing-system.css";
 
 const faqs = [
   {
@@ -32,8 +33,8 @@ export default function Support() {
   return (
     <>
       <MarketingNav />
-      <main className="aca-marketing">
-        <section className="section section--tight" style={{ paddingTop: 80 }}>
+      <main className="aca-marketing mkt-page">
+        <section className="section section--tight" style={{ paddingTop: 56 }}>
           <div className="wrap">
             <header className="sect-head" style={{ margin: "0 auto 48px", alignItems: "center", textAlign: "center" }}>
               <span className="kicker">Support</span>

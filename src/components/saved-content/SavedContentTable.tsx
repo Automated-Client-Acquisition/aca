@@ -1,4 +1,7 @@
 import { useState, useMemo, useEffect } from "react";
+import { Link } from "react-router-dom";
+import { EmptyState } from "@/components/EmptyState";
+import { SurfaceCard } from "@/components/surfaces";
 import { useSavedContent } from "@/hooks/useSavedContent";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Badge } from "@/components/ui/badge";
@@ -13,11 +16,12 @@ import { sortData, loadColumnConfig, saveColumnConfig, formatDate } from "@/lib/
 import { useTablePagination } from "@/hooks/useTablePagination";
 import type { ColumnConfig } from "@/components/ColumnSelector";
 import type { ExportColumn } from "@/lib/exportUtils";
-import { FileText, Image, Video, Music, Star, ExternalLink } from "lucide-react";
+import { FileText, Image, Video, Music, Star, ExternalLink, Upload } from "lucide-react";
 import type { SavedContent, SavedContentType, SavedContentData, ImageContentData, VideoContentData, AudioContentData, TextContentData } from "@/types/savedContent";
 
 interface SavedContentTableProps {
   contentType?: SavedContentType;
+  onUpload: () => void;
 }
 
 const contentTypeIcons: Record<SavedContentType, React.ReactNode> = {
@@ -79,10 +83,12 @@ function ContentThumbnail({ content, contentType }: { content: SavedContentData;
   );
 }
 
-export function SavedContentTable({ contentType }: SavedContentTableProps) {
+export function SavedContentTable({ contentType, onUpload }: SavedContentTableProps) {
   const {
     savedContent,
     isLoading,
+    error,
+    refetch,
     updateSavedContent,
     deleteSavedContent,
     deleteBulkSavedContent,
@@ -247,9 +253,43 @@ export function SavedContentTable({ contentType }: SavedContentTableProps) {
     );
   }
 
+  const uploadAction = (
+    <Button variant="outline" className="shrink-0" onClick={onUpload}>
+      <Upload className="h-4 w-4" />
+      Upload content
+    </Button>
+  );
+
+  if (error || savedContent.length === 0) {
+    return (
+      <SurfaceCard>
+        {error ? (
+          <EmptyState
+            concept="saved"
+            title="Couldn't load saved content"
+            description="Try again to see what’s in your library."
+            actions={<Button variant="outline" onClick={() => void refetch()}>Try again</Button>}
+          />
+        ) : (
+          <EmptyState
+            concept="saved"
+            title={contentType ? `Save your first ${{ text: "text item", image: "image", video: "video", audio: "audio clip" }[contentType]}` : "Save your first piece of content"}
+            description="Upload content from your device, or open a run and save a piece you want to reuse."
+            actions={<>
+              {uploadAction}
+              <Button variant="ghost" asChild><Link to="/calendar/runs">Browse runs</Link></Button>
+            </>}
+          />
+        )}
+      </SurfaceCard>
+    );
+  }
+
   return (
     <div className="space-y-4">
       <ContentToolbar
+        responsive
+        actions={uploadAction}
         searchValue={searchQuery}
         onSearchChange={setSearchQuery}
         activeFilters={[]}
@@ -281,7 +321,14 @@ export function SavedContentTable({ contentType }: SavedContentTableProps) {
           setSelectedItem(row as SavedContent);
           setDetailsDialogOpen(true);
         }}
-        emptyMessage="No saved content found. Save content from your jobs to build your library."
+        emptyState={
+          <EmptyState
+            concept="saved"
+            size="compact"
+            title="No saved content matches your search"
+            actions={<Button variant="outline" size="sm" onClick={() => setSearchQuery("")}>Clear search</Button>}
+          />
+        }
         selectable={true}
         selectedIds={selectedIds}
         onSelectionChange={setSelectedIds}

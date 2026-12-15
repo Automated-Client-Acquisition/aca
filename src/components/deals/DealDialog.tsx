@@ -45,6 +45,8 @@ interface DealDialogProps {
   pipelines: DealPipeline[];
   /** Edit this deal; omit to create. */
   deal?: CrmDeal | null;
+  onCloseAutoFocus?: (event: Event) => void;
+  defaultName?: string;
   defaultPipelineId?: string;
   defaultStageId?: string;
   defaultContact?: PickedContact | null;
@@ -59,6 +61,8 @@ export function DealDialog({
   onOpenChange,
   pipelines,
   deal,
+  onCloseAutoFocus,
+  defaultName,
   defaultPipelineId,
   defaultStageId,
   defaultContact,
@@ -91,11 +95,14 @@ export function DealDialog({
   useEffect(() => {
     if (!open) return;
     const pipeline = pipelines.find((p) => p.id === (deal?.pipeline_id ?? defaultPipelineId)) ?? pipelines[0];
-    setName(deal?.name ?? "");
+    setName(deal?.name ?? defaultName ?? "");
     setValue(deal ? String(deal.value) : "");
     setCurrency(deal?.currency ?? "USD");
     setPipelineId(pipeline?.id ?? "");
-    setStageId(deal?.stage_id ?? defaultStageId ?? pipeline?.stages.find(isOpenStage)?.id ?? "");
+    const requestedStage = pipeline?.stages.find((s) => s.id === (deal?.stage_id ?? defaultStageId));
+    setStageId(requestedStage && (isEdit || isOpenStage(requestedStage))
+      ? requestedStage.id
+      : pipeline?.stages.find(isOpenStage)?.id ?? "");
     setConfidence(deal?.confidence != null ? String(deal.confidence) : "");
     setCloseDate(deal?.expected_close_date ?? "");
     setOwnerId(deal ? deal.owner_user_id ?? UNASSIGNED : user?.id ?? UNASSIGNED);
@@ -133,7 +140,7 @@ export function DealDialog({
   };
 
   const parsedConfidence = confidence.trim() === "" ? null : Math.min(100, Math.max(0, Number(confidence)));
-  const canSave = !!(name.trim() && pipelineId && stageId && !Number.isNaN(Number(value || 0)));
+  const canSave = !!(name.trim() && pipeline && stage && !Number.isNaN(Number(value || 0)));
   const saving = createDeal.isPending || updateDeal.isPending;
 
   const save = async (overrides: Partial<DealInput> = {}) => {
@@ -165,11 +172,32 @@ export function DealDialog({
   return (
     <>
       <Sheet open={open} onOpenChange={onOpenChange}>
-        <SheetContent side="right" className="flex w-full flex-col gap-0 p-0 sm:max-w-[520px]">
+        <SheetContent side="right" onCloseAutoFocus={onCloseAutoFocus} className="flex w-full flex-col gap-0 p-0 sm:max-w-[520px]">
           {/* Header: name, value, stage path, close actions */}
           <div className="space-y-4 border-b px-6 pb-5 pt-6">
             <div className="flex items-center gap-2 pr-8 text-xs text-muted-foreground">
-              <span>{pipeline?.name ?? "Deal"}</span>
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                <Label id="deal-pipeline-label" className="text-xs">Pipeline</Label>
+                {pipelines.length > 1 ? (
+                  <Select value={pipelineId} onValueChange={handlePipelineChange} disabled={saving}>
+                    <SelectTrigger aria-labelledby="deal-pipeline-label" className="h-8 w-auto min-w-0 max-w-full gap-2">
+                      <SelectValue placeholder="Choose pipeline" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {pipelines.map((p) => {
+                        const noOpenStages = p.id !== pipelineId && !p.stages.some(isOpenStage);
+                        return (
+                          <SelectItem key={p.id} value={p.id} disabled={noOpenStages}>
+                            {p.name}{noOpenStages ? " (no open stages)" : ""}
+                          </SelectItem>
+                        );
+                      })}
+                    </SelectContent>
+                  </Select>
+                ) : (
+                  <span className="truncate font-medium text-foreground">{pipeline?.name ?? "No pipeline available"}</span>
+                )}
+              </div>
               {closedAs && (
                 <span
                   className={cn(
@@ -317,22 +345,6 @@ export function DealDialog({
 
             <Section title="Details">
               <div className="grid grid-cols-1 gap-x-3 gap-y-4 sm:grid-cols-2">
-                {pipelines.length > 1 && (
-                  <Field label="Pipeline" className="sm:col-span-2">
-                    <Select value={pipelineId} onValueChange={handlePipelineChange}>
-                      <SelectTrigger>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {pipelines.map((p) => (
-                          <SelectItem key={p.id} value={p.id}>
-                            {p.name}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </Field>
-                )}
                 <Field label="Expected close" htmlFor="deal-close">
                   <Input id="deal-close" type="date" value={closeDate} onChange={(e) => setCloseDate(e.target.value)} />
                 </Field>
@@ -379,7 +391,7 @@ export function DealDialog({
               action={
                 isEdit && deal?.contact_id ? (
                   <Link
-                    to={`/contacts/${deal.contact_id}`}
+                    to={`/audiences/p/${deal.contact_id}`}
                     className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
                   >
                     Open contact <ExternalLink className="h-3 w-3" />

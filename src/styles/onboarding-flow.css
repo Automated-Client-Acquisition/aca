@@ -1,0 +1,82 @@
+html:has(.aca-flow) { scroll-behavior: auto; }
+.aca-flow {
+  --ink: var(--acq-ink);
+  --bone: var(--acq-paper);
+  --flow-ink: var(--acq-ink);
+  --flow-paper: white;
+  --flow-muted: var(--acq-muted);
+  --flow-text-muted: var(--acq-muted);
+  --flow-edge: var(--acq-line);
+  --flow-input: var(--acq-input-edge);
+  --flow-gold: var(--acq-gold);
+  --flow-gold-edge: var(--acq-gold-edge);
+  --flow-gold-hover: var(--acq-gold-hover);
+  display: flex;
+  flex-direction: column;
+  min-height: 100svh;
+  background:
+    radial-gradient(75% 420px at 50% 0%, rgba(217, 70, 47, 0.05), transparent 72%),
+    linear-gradient(to right, rgba(21, 22, 25, 0.03) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(21, 22, 25, 0.03) 1px, transparent 1px),
+    var(--acq-paper);
+  background-size: 100% 100%, 64px 64px, 64px 64px, 100% 100%;
+  color: var(--acq-ink);
+  font: 400 16px/1.6 var(--acq-font);
+  -webkit-font-smoothing: antialiased;
+}
+.aca-flow *, .aca-flow *::before, .aca-flow *::after { box-sizing: border-box; }
+.aca-flow :where(h1,h2,h3,h4,p) { margin: 0; }
+.aca-flow :is(h1,h2,h3,h4) { font-family: inherit; font-style: normal; color: inherit; text-wrap: balance; }
+.aca-flow :is(input,textarea,button,summary) { font-family: inherit; }
+.aca-flow :is(a,button,summary,input,textarea):focus-visible { outline: 3px solid #d48c26; outline-offset: 3px; }
+.aca-flow .acq-website input:is(:focus,:focus-visible) { outline: 0; box-shadow: none; }
+.aca-flow input::placeholder { color: var(--acq-subtle); opacity: 1; }
+.aca-flow h1[tabindex="-1"]:focus-visible { outline: none !important; box-shadow: none !important; }
+.aca-flow__main { flex: 1 0 auto; min-width: 0; overflow-anchor: none; }
+.aca-flow__stages {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0;
+  padding: 2px 0 2px 24px;
+  border-left: 1px solid var(--acq-line);
+  list-style: none;
+  color: var(--acq-subtle);
+  font-size: 13px;
+}
+.aca-flow__stages li { display: flex; align-items: center; gap: 12px; }
+.aca-flow__stages svg { color: #a6a397; }
+.aca-flow__stages [aria-current] { color: var(--acq-ink); font-weight: 650; }
+.aca-flow__back { display: inline-flex; gap: 8px; align-items: center; margin-left: auto; min-height: 44px; color: var(--acq-ink); text-decoration: none; font-size: 13px; font-weight: 550; }
+.aca-flow__back:hover, .aca-flow__footer a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.aca-flow__footer { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; min-height: 56px; padding-block: 14px; border-top: 1px solid var(--acq-line); color: var(--acq-muted); font-size: 12px; }
+.aca-flow__footer a { color: inherit; text-underline-offset: 3px; }
+.aca-flow__paper {
+  min-width: 0;
+  border: 1px solid var(--acq-line);
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 2px 5px #44341d05, 0 10px 32px #44341d09;
+}
+.aca-flow__narrow { max-width: 490px; margin-inline: auto; padding-block: clamp(42px, 9vh, 85px) 40px; }
+.aca-flow .aca-flow__title {
+  font-family: "Bricolage Grotesque", "Inter", system-ui, sans-serif;
+  color: var(--acq-ink);
+  font-size: var(--acq-title-size);
+  font-weight: 740;
+  line-height: var(--acq-title-leading);
+  letter-spacing: var(--acq-title-tracking);
+}
+.aca-flow .aca-flow__title em { color: var(--world-coral); font-family: inherit; font-weight: inherit; font-style: normal; }
+.aca-flow__intro > p { max-width: 55ch; margin-top: 15px; color: var(--acq-muted); font-size: 16px; line-height: 1.65; text-wrap: pretty; }
+.aca-flow__narrow > .aca-flow__paper { margin-top: 24px; }
+.aca-flow .aca-flow__workbench { min-height: auto; margin: clamp(20px, 4vw, 48px) 0; background: transparent; color: var(--acq-ink); }
+.aca-flow .aca-flow__workbench .ob-main { padding: clamp(12px, 2vw, 25px) 0; }
+@media (max-width: 650px) {
+  .aca-flow__stages { padding-left: 12px; }
+  .aca-flow__stages li:not([aria-current]), .aca-flow__stages svg { display: none; }
+  .aca-flow__narrow { padding-block: 33px; }
+}
+@media (max-width: 360px) {
+  .aca-flow__stages { display: none; }
+}

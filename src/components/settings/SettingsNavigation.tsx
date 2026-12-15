@@ -6,7 +6,6 @@ import {
   Plug,
   Calendar,
   Webhook,
-  Bot,
   Sparkles,
   HardDrive,
   Tags,
@@ -24,7 +23,11 @@ import {
   MousePointerClick,
   MessageSquareText,
   Network,
+  Brain,
+  KeyRound,
+  Receipt,
 } from "lucide-react";
+import { useApiKeys } from "@/hooks/useApiKeys";
 import { cn } from "@/lib/utils";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useFeatureAccess } from "@/hooks/useFeatureAccess";
@@ -41,7 +44,7 @@ interface SettingsNavItem {
    *  matching how these items behaved in the main sidebar. */
   feature?: FeatureName;
   /** Warning dot when this sending-health count is above zero. */
-  healthKey?: keyof SendingHealth;
+  healthKey?: keyof SendingHealth | "brokenApiKeys";
   /** Only exists on ACA Cloud; hidden on a self-hosted install. */
   hostedOnly?: boolean;
 }
@@ -60,7 +63,7 @@ const allSettingsGroups: SettingsNavGroup[] = [
       { value: "organization", label: "Organization", icon: Building2 },
       { value: "branding", label: "Branding", icon: Palette },
       { value: "plans-usage", label: "Plans & Usage", icon: CreditCard, hostedOnly: true },
-      { value: "billing", label: "Billing", icon: CreditCard, hostedOnly: true },
+      { value: "billing", label: "Billing", icon: Receipt, hostedOnly: true },
       { value: "notifications", label: "Notifications & alerts", icon: BellRing },
     ],
   },
@@ -77,33 +80,36 @@ const allSettingsGroups: SettingsNavGroup[] = [
       { value: "limits", label: "Channel limits", icon: Gauge },
     ],
   },
+  // Keys go one way or the other: your keys to providers (api-keys), or
+  // ACA's keys you hand to other tools (developer). Connected apps are
+  // OAuth/account connections, not keys.
   {
-    label: "INTEGRATIONS",
+    label: "KEYS & CONNECTIONS",
     items: [
-      { value: "integrations", label: "Integrations", icon: Plug },
+      { value: "api-keys", label: "Provider API keys", icon: KeyRound, healthKey: "brokenApiKeys" },
+      { value: "integrations", label: "Connected apps", icon: Plug },
       { value: "calendar", label: "Calendar", icon: Calendar },
       { value: "webhooks", label: "Webhooks", icon: Webhook },
-      { value: "mcp-keys", label: "MCP / Claude", icon: Bot },
-      { value: "cli-tokens", label: "CLI Tokens", icon: Terminal },
+      { value: "developer", label: "ACA API & MCP", icon: Terminal },
       { value: "network", label: "ACA Network", icon: Network, hostedOnly: true },
     ],
   },
   {
     label: "AI & CONTENT",
     items: [
-      { value: "ai-agents", label: "AI Agents", icon: Bot },
-      { value: "models", label: "AI Models", icon: Sparkles },
+      { value: "ai-memory", label: "AI memory", icon: Brain },
+      { value: "models", label: "AI models", icon: Sparkles },
       { value: "storage", label: "Storage", icon: HardDrive },
-      { value: "idea-tags", label: "Idea Tags", icon: Tags },
-      { value: "custom-fields", label: "Custom Fields", icon: ListPlus },
+      { value: "idea-tags", label: "Idea tags", icon: Tags },
     ],
   },
   {
     label: "LEADS & INBOX",
     items: [
-      { value: "lead-delivery", label: "Lead Delivery", icon: Send },
-      { value: "inbox-team", label: "Inbox & Team", icon: Inbox },
+      { value: "lead-delivery", label: "Lead delivery", icon: Send },
+      { value: "inbox-team", label: "Inbox & team", icon: Inbox },
       { value: "enrichment", label: "Enrichment", icon: Search },
+      { value: "custom-fields", label: "Custom fields", icon: ListPlus },
     ],
   },
 ];
@@ -130,7 +136,17 @@ export function SettingsNavigation({
   onTabChange,
 }: SettingsNavigationProps) {
   const { hasFeature, showUpgradePrompts } = useFeatureAccess();
-  const { data: health } = useSendingHealth();
+  const { data: sendingHealth } = useSendingHealth();
+  const { data: apiKeys } = useApiKeys();
+  const brokenApiKeys = (apiKeys ?? []).filter((k) => {
+    const meta = k.metadata as Record<string, unknown> | null;
+    const expired = !!k.expires_at && new Date(k.expires_at).getTime() <= Date.now();
+    return !k.is_valid || expired || meta?.health_status === "blocked";
+  }).length;
+  const health: Partial<Record<NonNullable<SettingsNavItem["healthKey"]>, number>> = {
+    ...(sendingHealth ?? {}),
+    brokenApiKeys,
+  };
 
   const isVisible = (item: SettingsNavItem) =>
     !item.feature || hasFeature(item.feature) || showUpgradePrompts;

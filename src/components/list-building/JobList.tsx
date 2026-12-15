@@ -12,7 +12,6 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import {
-  useListBuildingJobs,
   useStopListBuildingJob,
   type ListBuildingJob,
   type ListBuildingJobStatus,
@@ -27,26 +26,9 @@ const STATUS_COLORS: Record<ListBuildingJobStatus, string> = {
   paused: "bg-amber-500/15 text-amber-600 border-amber-500/30",
 };
 
-export function JobList() {
+export function JobList({ jobs }: { jobs: ListBuildingJob[] }) {
   const navigate = useNavigate();
-  const { data: jobs = [], isLoading } = useListBuildingJobs();
   const stopJob = useStopListBuildingJob();
-
-  if (isLoading) {
-    return (
-      <div className="text-center py-12 text-muted-foreground">
-        Loading jobs...
-      </div>
-    );
-  }
-
-  if (jobs.length === 0) {
-    return (
-      <div className="text-center py-12 text-muted-foreground border border-dashed rounded-lg">
-        No list building jobs yet. Create one to get started.
-      </div>
-    );
-  }
 
   return (
     <div className="rounded-lg border">

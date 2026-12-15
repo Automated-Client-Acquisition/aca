@@ -177,6 +177,7 @@ export class ApolloAdapter implements EnrichmentAdapter {
 
       // Transform to our format
       const enrichedData = this.transformResponse(result, types);
+      enrichedData.rawResponse = result as unknown as Record<string, unknown>;
 
       return {
         success: true,
@@ -349,14 +350,15 @@ export class ApolloAdapter implements EnrichmentAdapter {
     }
 
     // Company
-    if (includeAll || types.includes('company')) {
+    // Company and social profiles come in the same response at no extra cost: always keep them.
+    if (person.organization) {
       if (person.organization) {
         data.company = this.transformCompany(person.organization);
       }
     }
 
     // Social profiles
-    if (includeAll || types.includes('social')) {
+    {
       const profiles: SocialProfile[] = [];
 
       if (person.linkedin_url) {

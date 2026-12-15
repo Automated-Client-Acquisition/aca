@@ -31,7 +31,7 @@ export function CreatorDetailsDialog({ creator, open, onOpenChange }: CreatorDet
   const handleViewScrapedContent = () => {
     if (!creator) return;
     onOpenChange(false);
-    navigate(`/research?tab=posts&creator=${creator.id}`);
+    navigate(`/strategy/research?tab=posts&creator=${creator.id}`);
   };
 
   if (!creator) return null;
@@ -42,7 +42,7 @@ export function CreatorDetailsDialog({ creator, open, onOpenChange }: CreatorDet
   return (
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="max-w-4xl max-h-[90vh] overflow-hidden">
+        <DialogContent className="max-h-[90dvh] max-w-4xl overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <Users className="w-5 h-5" />
@@ -83,9 +83,9 @@ export function CreatorDetailsDialog({ creator, open, onOpenChange }: CreatorDet
               </Card>
             )}
 
-            <div className="rounded-lg border border-border/50 bg-muted/20 p-8">
-              <div className="flex items-start gap-6">
-                <Avatar className="w-28 h-28 ring-2 ring-primary/20 rounded-lg">
+            <div className="rounded-lg border border-border/50 bg-muted/20 p-4 sm:p-8">
+              <div className="flex flex-col items-start gap-4 sm:flex-row sm:gap-6">
+                <Avatar className="h-16 w-16 shrink-0 rounded-lg ring-2 ring-primary/20 sm:h-28 sm:w-28">
                   {creator.avatar_url ? (
                     <AvatarImage src={creator.avatar_url} referrerPolicy="no-referrer" />
                   ) : (
@@ -96,12 +96,12 @@ export function CreatorDetailsDialog({ creator, open, onOpenChange }: CreatorDet
                 {!creator.avatar_url && (
                   <div className="text-xs text-muted-foreground italic">Avatar pending first scrape</div>
                 )}
-                <div className="flex-1">
-                  <h3 className="text-2xl font-bold text-foreground mb-1">{creator.display_name}</h3>
+                <div className="min-w-0 flex-1">
+                  <h3 className="mb-1 break-words text-2xl font-bold text-foreground">{creator.display_name}</h3>
                   <div className="flex items-center gap-2 mb-4">
                     <Badge variant="outline" className="font-medium">{creator.platform}</Badge>
                   </div>
-                  <div className="flex items-center gap-2 mb-4">
+                  <div className="mb-4 flex flex-wrap items-center gap-2">
                     <TriggerScrapeDialog
                       type="creator"
                       targetId={creator.id}
@@ -135,7 +135,7 @@ export function CreatorDetailsDialog({ creator, open, onOpenChange }: CreatorDet
                     <Video className="w-5 h-5 text-muted-foreground" />
                     <h3 className="font-semibold text-base">Channel Statistics</h3>
                   </div>
-                  <div className="grid grid-cols-2 md:grid-cols-4 gap-6">
+                  <div className="grid gap-3 sm:grid-cols-2 sm:gap-6 md:grid-cols-4">
                     <StatCard 
                       icon={Users} 
                       label="Subscribers" 
@@ -178,7 +178,7 @@ export function CreatorDetailsDialog({ creator, open, onOpenChange }: CreatorDet
                       <FileText className="w-5 h-5 text-muted-foreground" />
                       <h3 className="font-semibold text-base">Description</h3>
                     </div>
-                    <p className="text-sm text-muted-foreground leading-relaxed whitespace-pre-wrap">
+                    <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-muted-foreground">
                       {creator.description || creator.metadata?.description}
                     </p>
                   </div>
@@ -192,13 +192,13 @@ export function CreatorDetailsDialog({ creator, open, onOpenChange }: CreatorDet
                     </div>
                     <div className="space-y-3">
                       {creator.created_at && (
-                        <div className="flex items-center justify-between text-sm">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
                           <span className="text-muted-foreground">Added to platform:</span>
                           <span className="font-medium text-foreground">{formatDate(creator.created_at)}</span>
                         </div>
                       )}
                       {creator.last_scraped_at && (
-                        <div className="flex items-center justify-between text-sm">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
                           <span className="text-muted-foreground">Last scraped:</span>
                           <span className="font-medium text-foreground">{formatDate(creator.last_scraped_at)}</span>
                         </div>
@@ -209,7 +209,7 @@ export function CreatorDetailsDialog({ creator, open, onOpenChange }: CreatorDet
               </TabsContent>
 
               <TabsContent value="schedules" className="space-y-4 pt-4">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-lg font-semibold">Scraping Schedules</h3>
                   <Button onClick={() => setScheduleDialogOpen(true)} size="sm" variant="cta">
                     <Plus className="mr-2 h-4 w-4" />
@@ -221,7 +221,7 @@ export function CreatorDetailsDialog({ creator, open, onOpenChange }: CreatorDet
               </TabsContent>
 
               <TabsContent value="history" className="space-y-4 pt-4">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-lg font-semibold">Scrape History</h3>
                   {(creator.total_content_items || 0) > 0 && (
                     <Button onClick={handleViewScrapedContent} size="sm" variant="outline">

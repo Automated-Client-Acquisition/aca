@@ -1,11 +1,11 @@
 import { useId, useMemo, useState } from "react";
 import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   CheckCircle2,
+  ChevronDown,
   AlertTriangle,
   Zap,
   Hand,
@@ -26,6 +26,7 @@ import type { MailboxSelectionConfig, EmailMailbox } from "@/types/email";
 
 interface AutoMailboxPoolProps {
   config: MailboxSelectionConfig;
+  dailyLimit: number | null;
   onChange: (config: MailboxSelectionConfig) => void;
   /** Left out of the competing sequences; omit for a sequence not yet created. */
   sequenceId?: string;
@@ -47,6 +48,7 @@ const fmt = (n: number) => n.toLocaleString();
  */
 export function AutoMailboxPool({
   config,
+  dailyLimit,
   onChange,
   sequenceId,
 }: AutoMailboxPoolProps) {
@@ -84,7 +86,8 @@ export function AutoMailboxPool({
         (m) =>
           m.status === "ready" &&
           m.imap_connected &&
-          (m.health_score ?? 0) >= MIN_POOL_HEALTH_SCORE,
+          (m.health_score ?? 0) >= MIN_POOL_HEALTH_SCORE &&
+          m.daily_limit > 0,
       ),
     [mailboxes],
   );
@@ -138,7 +141,6 @@ export function AutoMailboxPool({
 
   const capacityOf = (list: EmailMailbox[]) =>
     list.reduce((sum, m) => sum + (m.daily_limit || 0), 0);
-  const eligibleCapacity = capacityOf(eligible);
   const target =
     config.daily_target && config.daily_target > 0 ? config.daily_target : null;
 
@@ -146,7 +148,11 @@ export function AutoMailboxPool({
   const allocated = useMemo(() => {
     if (target === null) return eligible;
     const sorted = [...eligible].sort(
-      (a, b) => (b.health_score || 0) - (a.health_score || 0),
+      (a, b) =>
+        (b.health_score ?? 0) - (a.health_score ?? 0) ||
+        ((b.daily_limit ?? 0) - (b.daily_sent ?? 0)) -
+          ((a.daily_limit ?? 0) - (a.daily_sent ?? 0)) ||
+        (a.last_send_at ?? "").localeCompare(b.last_send_at ?? ""),
     );
     const taken: EmailMailbox[] = [];
     let running = 0;
@@ -163,10 +169,10 @@ export function AutoMailboxPool({
     target !== null && allocatedCapacity < target
       ? target - allocatedCapacity
       : 0;
-  const spare = eligibleCapacity - allocatedCapacity;
+  const dailyCapacity = Math.min(allocatedCapacity, dailyLimit ?? Infinity);
   const empty = eligible.length === 0;
   const fleetSummary = fleetDemand
-    ? summarizePool(fleetDemand, target)
+    ? summarizePool(fleetDemand, dailyLimit)
     : null;
 
   const visibleTags = useMemo(() => {
@@ -213,239 +219,262 @@ export function AutoMailboxPool({
             </Button>
           </div>
         ) : (
-          <div className="space-y-6 rounded-xl border bg-background/40 p-4 sm:p-5">
-            <section className="space-y-3">
-              <div>
-                <Label htmlFor={targetId} className="text-sm font-medium">
-                  Automatic pool daily target
-                </Label>
-                <p
-                  id={`${targetId}-help`}
-                  className="mt-1 text-sm leading-relaxed text-muted-foreground"
-                >
-                  We select enough eligible mailboxes to cover this volume,
-                  starting with the healthiest. Actual sends also respect the
-                  sequence’s daily sending limit and each mailbox’s remaining
-                  capacity.
-                </p>
-              </div>
-              <div className="relative max-w-sm">
-                <Input
-                  id={targetId}
-                  aria-describedby={`${targetId}-help`}
-                  type="number"
-                  min={0}
-                  inputMode="numeric"
-                  placeholder="Use all eligible mailboxes"
-                  value={config.daily_target ?? ""}
-                  onChange={(e) =>
-                    set({
-                      daily_target:
-                        e.target.value === ""
-                          ? null
-                          : Math.max(0, Number(e.target.value)),
-                    })
-                  }
-                  className="h-10 pr-24 tabular-nums"
-                />
-                <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">
-                  emails / day
-                </span>
-              </div>
-              <div
-                className="flex flex-wrap gap-2"
-                role="group"
-                aria-label="Automatic pool target presets"
-              >
-                {TARGET_PRESETS.map((preset) => (
-                  <Button
-                    key={preset}
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    aria-pressed={config.daily_target === preset}
-                    className={cn(
-                      "h-8 px-3 text-xs tabular-nums",
-                      config.daily_target === preset &&
-                        "border-amber-500/50 bg-amber-500/10",
-                    )}
-                    onClick={() => set({ daily_target: preset })}
-                  >
-                    {fmt(preset)}
-                  </Button>
-                ))}
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  aria-pressed={!config.daily_target}
-                  className={cn(
-                    "h-8 px-3 text-xs",
-                    !config.daily_target &&
-                      "border-amber-500/50 bg-amber-500/10",
-                  )}
-                  onClick={() => set({ daily_target: null })}
-                >
-                  Use all
-                </Button>
-              </div>
-            </section>
-
-            <section className="space-y-3 border-t pt-5">
-              <div className="flex items-start justify-between gap-3">
+          <div className="grid min-w-0 items-start gap-4 grid-cols-[repeat(auto-fit,minmax(min(100%,17rem),1fr))]">
+            <div className="min-w-0 space-y-4">
+              <section className="space-y-3 rounded-xl border border-border/70 p-4 sm:p-5" aria-labelledby={`${targetId}-label`}>
                 <div>
-                  <h5 className="text-sm font-medium">Mailbox tags</h5>
-                  <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
-                    Keep offers on separate senders. Leave tags empty to include
-                    every eligible mailbox.
+                  <Label id={`${targetId}-label`} htmlFor={targetId} className="text-sm font-medium">
+                    Daily sending target
+                  </Label>
+                  <p
+                    id={`${targetId}-help`}
+                    className="mt-1 text-sm leading-relaxed text-muted-foreground"
+                  >
+                    ACA selects the healthiest eligible mailboxes to meet your target.
                   </p>
                 </div>
-                {selectedTags.length > 0 && (
+                <div className="relative max-w-sm">
+                  <Input
+                    id={targetId}
+                    aria-describedby={`${targetId}-help`}
+                    type="number"
+                    min={0}
+                    inputMode="numeric"
+                    placeholder="Use all"
+                    value={config.daily_target ?? ""}
+                    onChange={(e) =>
+                      set({
+                        daily_target:
+                          e.target.value === ""
+                            ? null
+                            : Math.max(0, Number(e.target.value)),
+                      })
+                    }
+                    className="h-10 w-full min-w-0 pr-24 tabular-nums"
+                  />
+                  <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">
+                    emails / day
+                  </span>
+                </div>
+                <div
+                  className="flex flex-wrap gap-2"
+                  role="group"
+                  aria-label="Automatic pool target presets"
+                >
+                  {TARGET_PRESETS.map((preset) => (
+                    <Button
+                      key={preset}
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      aria-pressed={config.daily_target === preset}
+                      className={cn(
+                        "h-8 px-3 text-xs tabular-nums",
+                        config.daily_target === preset &&
+                          "border-amber-500/50 bg-amber-500/10",
+                      )}
+                      onClick={() => set({ daily_target: preset })}
+                    >
+                      {fmt(preset)}
+                    </Button>
+                  ))}
                   <Button
                     type="button"
                     variant="outline"
                     size="sm"
-                    className="shrink-0"
-                    onClick={() => set({ tags: [] })}
+                    aria-pressed={!config.daily_target}
+                    className={cn(
+                      "h-8 px-3 text-xs",
+                      !config.daily_target &&
+                        "border-amber-500/50 bg-amber-500/10",
+                    )}
+                    onClick={() => set({ daily_target: null })}
                   >
-                    Clear tags
+                    Use all
                   </Button>
-                )}
-              </div>
-              {tagCounts.length === 0 ? (
-                <p className="rounded-lg border border-dashed p-3 text-sm leading-relaxed text-muted-foreground">
-                  No eligible mailboxes have tags. Manage tags in Settings →
-                  Mailboxes.
-                </p>
-              ) : (
-                <>
-                  {tagCounts.length > TAG_SEARCH_THRESHOLD && (
-                    <div className="relative">
-                      <Search
-                        className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
-                        aria-hidden="true"
-                      />
-                      <Input
-                        id={tagSearchId}
-                        aria-label="Filter automatic pool mailbox tags"
-                        value={tagQuery}
-                        onChange={(e) => setTagQuery(e.target.value)}
-                        placeholder={`Filter ${tagCounts.length} tags`}
-                        className="h-9 pl-9"
-                      />
-                    </div>
+                </div>
+              </section>
+  
+              <details className="group rounded-xl border border-border/70 px-4 py-3">
+                <summary className="flex cursor-pointer list-none items-start gap-2 rounded-sm text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+                  <span className="min-w-0 flex-1 font-medium">Filter by mailbox tag</span>
+                  <span className="text-right text-muted-foreground">
+                    {selectedTags.length > 0 ? `${fmt(selectedTags.length)} selected` : "All eligible mailboxes"}
+                  </span>
+                  <ChevronDown className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground group-open:rotate-180" aria-hidden="true" />
+                </summary>
+                <div className="mt-3 space-y-3">
+                  {selectedTags.length > 0 && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="shrink-0"
+                      onClick={() => set({ tags: [] })}
+                    >
+                      Clear tags
+                    </Button>
                   )}
-                  <div
-                    className="flex flex-wrap gap-2"
-                    role="group"
-                    aria-label="Mailbox tag restrictions"
-                  >
-                    {visibleTags.map(([tag, count]) => {
-                      const on = selectedTags.includes(tag);
-                      return (
-                        <button
-                          key={tag}
-                          type="button"
-                          aria-pressed={on}
-                          aria-label={`${tag}, ${count} eligible mailboxes`}
-                          onClick={() => toggleTag(tag)}
-                          className={cn(
-                            "inline-flex max-w-full items-center gap-2 rounded-lg border px-3 py-2 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                            on
-                              ? "border-amber-500/50 bg-amber-500/10"
-                              : "hover:bg-muted/60",
-                          )}
+                  {tagCounts.length === 0 ? (
+                    <p className="rounded-lg border border-dashed p-3 text-sm leading-relaxed text-muted-foreground">
+                      No eligible mailboxes have tags. Manage tags in Settings →
+                      Mailboxes.
+                    </p>
+                  ) : (
+                    <>
+                      {tagCounts.length > TAG_SEARCH_THRESHOLD && (
+                        <div className="relative">
+                          <Search
+                            className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
+                            aria-hidden="true"
+                          />
+                          <Input
+                            id={tagSearchId}
+                            aria-label="Filter automatic pool mailbox tags"
+                            value={tagQuery}
+                            onChange={(e) => setTagQuery(e.target.value)}
+                            placeholder={`Filter ${tagCounts.length} tags`}
+                            className="h-9 pl-9"
+                          />
+                        </div>
+                      )}
+                      <div
+                        className="flex flex-wrap gap-2"
+                        role="group"
+                        aria-label="Mailbox tag restrictions"
+                      >
+                        {visibleTags.map(([tag, count]) => {
+                          const on = selectedTags.includes(tag);
+                          return (
+                            <button
+                              key={tag}
+                              type="button"
+                              aria-pressed={on}
+                              aria-label={`${tag}, ${fmt(count)} eligible ${count === 1 ? "mailbox" : "mailboxes"}`}
+                              onClick={() => toggleTag(tag)}
+                              className={cn(
+                                "inline-flex max-w-full items-center gap-2 rounded-lg border px-3 py-2 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                                on
+                                  ? "border-amber-500/50 bg-amber-500/10"
+                                  : "hover:bg-muted/60",
+                              )}
+                            >
+                              {on && (
+                                <CheckCircle2
+                                  className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400"
+                                  aria-hidden="true"
+                                />
+                              )}
+                              <span className="break-all text-left">{tag}</span>
+                              <span className="tabular-nums text-muted-foreground">
+                                {count}
+                              </span>
+                            </button>
+                          );
+                        })}
+                        {visibleTags.length === 0 && (
+                          <p className="text-sm text-muted-foreground">
+                            No tags match “{tagQuery}”.
+                          </p>
+                        )}
+                      </div>
+                      {selectedTags.length > 1 && (
+                        <div
+                          className="flex flex-wrap items-center gap-2"
+                          role="group"
+                          aria-label="Mailbox tag matching"
                         >
-                          {on && (
-                            <CheckCircle2
-                              className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400"
-                              aria-hidden="true"
-                            />
-                          )}
-                          <span className="break-all text-left">{tag}</span>
-                          <span className="tabular-nums text-muted-foreground">
-                            {count}
+                          <span className="text-xs text-muted-foreground">
+                            Include mailboxes matching
                           </span>
-                        </button>
-                      );
-                    })}
-                    {visibleTags.length === 0 && (
+                          {(["any", "all"] as const).map((mode) => (
+                            <Button
+                              key={mode}
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              aria-pressed={(config.tag_match ?? "any") === mode}
+                              className={cn(
+                                "h-8 px-3 text-xs",
+                                (config.tag_match ?? "any") === mode &&
+                                  "border-amber-500/50 bg-amber-500/10",
+                              )}
+                              onClick={() => set({ tag_match: mode })}
+                            >
+                              {mode === "any"
+                                ? "Any selected tag"
+                                : "All selected tags"}
+                            </Button>
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              </details>
+            </div>
+            <section className="min-w-0 space-y-4 rounded-xl border border-border/70 bg-muted/25 p-4 sm:p-5" aria-label="Sending capacity">
+              <div aria-live="polite">
+                {empty ? (
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+                    <div className="space-y-1">
+                      <h5 className="text-sm font-semibold">No eligible mailboxes</h5>
                       <p className="text-sm text-muted-foreground">
-                        No tags match “{tagQuery}”.
+                        {selectedTags.length > 0
+                          ? "Change your mailbox tags to include eligible senders."
+                          : "Check mailbox connections, warmup, and sending domain status."}
+                      </p>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    <h5 className="text-sm font-medium">Sending capacity</h5>
+                    <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+                      <p className="text-3xl font-semibold tabular-nums tracking-tight">
+                        <span className="text-sm font-normal text-muted-foreground">Up to </span>
+                        {fmt(dailyCapacity)}{" "}
+                        <span className="text-sm font-normal text-muted-foreground">emails/day</span>
+                      </p>
+                      <p className="text-sm text-muted-foreground">
+                        {allocated.length === eligible.length
+                          ? `${fmt(allocated.length)} ${allocated.length === 1 ? "mailbox" : "mailboxes"} selected`
+                          : `${fmt(allocated.length)} of ${fmt(eligible.length)} eligible mailboxes selected`}
+                      </p>
+                    </div>
+                    {shortfall > 0 && (
+                      <p className="text-sm text-amber-700 dark:text-amber-400">
+                        {fmt(shortfall)} emails/day below your target. Lower the target or include more eligible mailboxes.
                       </p>
                     )}
-                  </div>
-                  {selectedTags.length > 1 && (
-                    <div
-                      className="flex flex-wrap items-center gap-2"
-                      role="group"
-                      aria-label="Mailbox tag matching"
-                    >
-                      <span className="text-xs text-muted-foreground">
-                        Include mailboxes matching
-                      </span>
-                      {(["any", "all"] as const).map((mode) => (
-                        <Button
-                          key={mode}
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          aria-pressed={config.tag_match === mode}
-                          className={cn(
-                            "h-8 px-3 text-xs",
-                            config.tag_match === mode &&
-                              "border-amber-500/50 bg-amber-500/10",
-                          )}
-                          onClick={() => set({ tag_match: mode })}
-                        >
-                          {mode === "any"
-                            ? "Any selected tag"
-                            : "All selected tags"}
-                        </Button>
-                      ))}
-                    </div>
-                  )}
-                </>
-              )}
-            </section>
-
-            <section
-              className="space-y-3 border-t pt-5"
-              aria-label="Automatic pool preview"
-            >
-              <h5 className="text-sm font-medium">Current sender pool</h5>
-              {empty ? (
-                <div className="flex gap-3 rounded-lg border border-amber-500/30 bg-amber-500/5 p-4">
-                  <AlertTriangle
-                    className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400"
-                    aria-hidden="true"
-                  />
-                  <div>
-                    <p className="text-sm font-medium">No eligible mailboxes</p>
-                    <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
-                      Widen your tag selection or review mailbox connections and
-                      warmup. Sending needs at least one eligible mailbox.
+                    {dailyLimit !== null && dailyLimit < allocatedCapacity && dailyLimit !== target && (
+                      <p className="text-sm text-muted-foreground">
+                        The sequence’s current daily limit is {fmt(dailyLimit)} emails.
+                      </p>
+                    )}
+                    <p className="text-xs leading-relaxed text-muted-foreground">
+                      Actual volume depends on your schedule and remaining mailbox capacity.
                     </p>
                   </div>
-                </div>
-              ) : (
-                <CapacityMeter
-                  allocatedCount={allocated.length}
-                  eligibleCount={eligible.length}
-                  allocatedCapacity={allocatedCapacity}
-                  eligibleCapacity={eligibleCapacity}
-                  target={target}
-                  shortfall={shortfall}
-                  spare={spare}
-                  fleetOversubscribed={fleetSummary?.oversubscribed ?? false}
-                />
-              )}
-              {!empty && fleetSummary && (
-                <FleetDemandView
-                  summary={fleetSummary}
-                  scope={selectedTags.length > 0 ? "tagged" : "fleet"}
-                  variant="inline"
-                />
+                )}
+              </div>
+
+              {!empty && fleetSummary?.oversubscribed && (
+                <details className="group border-t pt-3">
+                  <summary className="flex cursor-pointer list-none items-start gap-2 rounded-sm text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+                    <span className="min-w-0 flex-1 font-medium">
+                      Shared mailbox demand exceeds capacity
+                    </span>
+                    <ChevronDown className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground group-open:rotate-180" aria-hidden="true" />
+                  </summary>
+                  <FleetDemandView
+                    summary={fleetSummary}
+                    scope={selectedTags.length > 0 ? "tagged" : "fleet"}
+                    variant="inline"
+                    className="mt-3"
+                  />
+                </details>
               )}
               {warmingCount > 0 && (
                 <div className="flex items-start gap-2 text-xs leading-relaxed text-muted-foreground">
@@ -484,123 +513,6 @@ export function AutoMailboxPool({
 
 /* ------------------------------------------------------------------------- */
 
-function CapacityMeter({
-  allocatedCount,
-  eligibleCount,
-  allocatedCapacity,
-  eligibleCapacity,
-  target,
-  shortfall,
-  spare,
-  fleetOversubscribed,
-}: {
-  allocatedCount: number;
-  eligibleCount: number;
-  allocatedCapacity: number;
-  eligibleCapacity: number;
-  target: number | null;
-  shortfall: number;
-  spare: number;
-  /** Active sequences together ask for more than these inboxes can send. */
-  fleetOversubscribed: boolean;
-}) {
-  const short = shortfall > 0;
-  const shared = fleetOversubscribed;
-  // With a target the bar reads as progress toward it; without one the pool is
-  // everything eligible, so it is full by definition.
-  const denominator = target ?? eligibleCapacity;
-  const pct =
-    denominator > 0
-      ? Math.min(100, (allocatedCapacity / denominator) * 100)
-      : 0;
-
-  return (
-    <div
-      className={cn(
-        "rounded-lg border p-4 space-y-3",
-        short || shared
-          ? "border-amber-500/30 bg-amber-500/5"
-          : "border-emerald-500/25 bg-emerald-500/5",
-      )}
-    >
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 space-y-1">
-          <span className="block text-2xl font-semibold leading-none tabular-nums">
-            {fmt(allocatedCapacity)}
-          </span>
-          <span className="text-xs text-muted-foreground">
-            Pool capacity / day{target !== null && ` · target ${fmt(target)}`}
-          </span>
-        </div>
-        {short ? (
-          <Badge
-            variant="outline"
-            className="border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400 text-xs"
-          >
-            Short {fmt(shortfall)}/day
-          </Badge>
-        ) : shared ? (
-          <Badge
-            variant="outline"
-            className="border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400 text-xs"
-          >
-            Shared with other sequences
-          </Badge>
-        ) : (
-          <Badge
-            variant="outline"
-            className="border-green-500/30 bg-green-500/10 text-emerald-700 dark:text-emerald-400 gap-1 text-xs"
-          >
-            <CheckCircle2 className="h-3 w-3" />
-            {target === null ? "Pool available" : "Target covered"}
-          </Badge>
-        )}
-      </div>
-
-      <div
-        className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
-        role="progressbar"
-        aria-label="Automatic pool capacity coverage"
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={Math.round(pct)}
-      >
-        <div
-          className={cn(
-            "h-full rounded-full transition-all duration-300",
-            short ? "bg-amber-400" : "bg-green-500",
-          )}
-          style={{ width: `${pct}%` }}
-        />
-      </div>
-
-      <p className="text-xs text-muted-foreground leading-relaxed">
-        <span className="font-medium text-foreground">
-          {fmt(allocatedCount)} of {fmt(eligibleCount)} inbox
-          {eligibleCount === 1 ? "" : "es"}
-        </span>{" "}
-        allocated
-        {short ? (
-          <>
-            {" "}
-            — every eligible inbox is already in. Tag more inboxes, or raise
-            their daily limits.
-          </>
-        ) : shared ? (
-          <> · other active sequences send from these same inboxes.</>
-        ) : spare > 0 ? (
-          <> · {fmt(spare)}/day spare capacity held in reserve.</>
-        ) : (
-          <> · using the full eligible pool.</>
-        )}
-        <br />
-        Capacity is an estimate, not a send count. The pool is refreshed every
-        send cycle.
-      </p>
-    </div>
-  );
-}
-
 function ModeSwitch({
   mode,
   onSelect,
@@ -612,16 +524,16 @@ function ModeSwitch({
     {
       value: "auto" as const,
       icon: Zap,
-      title: "Automatic selection",
+      title: "Automatic",
       description:
-        "Choose healthy senders for your target. The pool adapts as mailboxes recover.",
+        "Let ACA choose eligible mailboxes for your target.",
     },
     {
       value: "manual" as const,
       icon: Hand,
-      title: "Manual selection",
+      title: "Manual",
       description:
-        "Choose specific mailboxes and saved pools. You control which senders are included.",
+        "Choose the mailboxes or saved pools to send from.",
     },
   ];
 

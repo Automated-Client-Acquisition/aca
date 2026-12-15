@@ -38,7 +38,10 @@ function resourceUrl(issuer: string) {
   return `${issuer.replace(/\/oauth$/, "")}/mcp`;
 }
 
+// RFC 8707 resource indicator: optional (some clients omit it on refresh),
+// but when present it must name this MCP endpoint.
 function assertResource(value: unknown, issuer: string) {
+  if (value === undefined || value === null || value === "") return;
   if (typeof value !== "string" || value !== resourceUrl(issuer)) {
     throw new OAuthError(
       "invalid_target",

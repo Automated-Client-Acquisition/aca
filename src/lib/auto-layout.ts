@@ -5,6 +5,20 @@ const NODE_WIDTH = 320;
 export const SEQUENCE_LAYOUT_SPACING = { horizontal: 160, vertical: 56 };
 const HORIZONTAL_GAP = SEQUENCE_LAYOUT_SPACING.horizontal;
 const VERTICAL_GAP = SEQUENCE_LAYOUT_SPACING.vertical;
+/**
+ * Below a branching step, each outcome shows its label (and, while unwired, a
+ * "+" button) just under its handle. Edges from such a step run their
+ * horizontal segment at BRANCH_BUS_OFFSET below the handle, under those
+ * labels, so the row below needs a taller gap than plain steps.
+ */
+export const BRANCH_BUS_OFFSET = 76;
+const BRANCH_ROW_GAP = 112;
+// Outcome columns get their own slot (labelled, with "+"), up to this many.
+const MAX_SLOTTED_OUTCOMES = 3;
+
+function isBranching(node: SequenceNode | undefined): boolean {
+  return !!node && getNodeSourceHandles(node).length > 1;
+}
 
 function nodeHeight(node: SequenceNode): number {
   const measuredHeight = node.measured?.height || node.height;
@@ -34,6 +48,10 @@ export function hasCrowdedSequenceLayout(nodes: SequenceNode[]): boolean {
 interface TreeNode {
   id: string;
   children: { handle: string; node: TreeNode }[];
+  // For branching steps with few outcomes: one column per outcome, in handle
+  // order. Unwired outcomes keep an empty NODE_WIDTH slot so their label and
+  // "+" never sit above another branch's steps.
+  groups?: { handle: string; nodes: TreeNode[]; width: number }[];
   // Width of the entire subtree rooted here (in pixels)
   subtreeWidth: number;
 }
@@ -102,10 +120,15 @@ export function computeAutoLayout(
   for (const [id, row] of depth) {
     rowHeights.set(row, Math.max(rowHeights.get(row) || 0, nodeHeight(nodeById.get(id)!)));
   }
+  const branchingRows = new Set<number>();
+  for (const [id, row] of depth) {
+    if (isBranching(nodeById.get(id))) branchingRows.add(row);
+  }
   const rowTops = new Map<number, number>([[0, 0]]);
   const lastRow = Math.max(...depth.values());
   for (let row = 0; row < lastRow; row++) {
-    rowTops.set(row + 1, rowTops.get(row)! + rowHeights.get(row)! + VERTICAL_GAP);
+    const gap = branchingRows.has(row) ? BRANCH_ROW_GAP : VERTICAL_GAP;
+    rowTops.set(row + 1, rowTops.get(row)! + rowHeights.get(row)! + gap);
   }
 
   // ── Step 2: Build layout tree via DFS ──
@@ -137,6 +160,20 @@ export function computeAutoLayout(
     // Subtree width
     const isConditionNode = handleOrder.length > 1;
 
+    if (isConditionNode && handleOrder.length <= MAX_SLOTTED_OUTCOMES && children.length > 0) {
+      const handles = [...handleOrder, ...children.map(c => c.handle).filter(h => !handleOrder.includes(h))];
+      const groups = [...new Set(handles)].map(handle => {
+        const nodes = children.filter(c => c.handle === handle).map(c => c.node);
+        const width = nodes.length
+          ? nodes.reduce((sum, n) => sum + n.subtreeWidth, 0) + HORIZONTAL_GAP * (nodes.length - 1)
+          : NODE_WIDTH;
+        return { handle, nodes, width };
+      });
+      const subtreeWidth = Math.max(NODE_WIDTH,
+        groups.reduce((sum, g) => sum + g.width, 0) + HORIZONTAL_GAP * (groups.length - 1));
+      return { id: nodeId, children, groups, subtreeWidth };
+    }
+
     let subtreeWidth: number;
     if (children.length === 0) {
       subtreeWidth = NODE_WIDTH;
@@ -166,6 +203,21 @@ export function computeAutoLayout(
     positions.set(treeNode.id, { x: centerX - NODE_WIDTH / 2, y });
 
     if (treeNode.children.length === 0) return;
+
+    if (treeNode.groups) {
+      const totalWidth = treeNode.groups.reduce((sum, g) => sum + g.width, 0)
+        + HORIZONTAL_GAP * (treeNode.groups.length - 1);
+      let offsetX = centerX - totalWidth / 2;
+      for (const group of treeNode.groups) {
+        let childLeft = offsetX;
+        for (const child of group.nodes) {
+          assignPositions(child, childLeft + child.subtreeWidth / 2);
+          childLeft += child.subtreeWidth + HORIZONTAL_GAP;
+        }
+        offsetX += group.width + HORIZONTAL_GAP;
+      }
+      return;
+    }
 
     if (treeNode.children.length === 1) {
       const child = treeNode.children[0];

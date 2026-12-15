@@ -395,3 +395,26 @@ export async function resetDailyCounters(supabase: SupabaseClient): Promise<numb
 
   return data?.length || 0;
 }
+
+export type SendFailurePlan =
+  | { action: 'stop' }
+  | { action: 'retry_next_cycle' }
+  | { action: 'backoff'; minutes: number };
+
+/**
+ * What to do with an enrollment after a failed send. Leaving next_send_at alone
+ * makes it due again on the next poll: two suppressed addresses retried every 12
+ * seconds for days and wrote 34,558 failed rows (2026-11).
+ * - A dead or suppressed recipient will never accept this mail, so stop.
+ * - A disconnected mailbox has left the pool, so the next poll rotates away from it.
+ * - Anything else may recover, so retry with the no-mailbox backoff: 30m up to 6h.
+ */
+export function planAfterSendFailure(
+  category: string | null | undefined,
+  priorFailures: number,
+  mailboxDisconnected: boolean,
+): SendFailurePlan {
+  if (category === 'hard_bounce' || category === 'suppressed') return { action: 'stop' };
+  if (mailboxDisconnected) return { action: 'retry_next_cycle' };
+  return { action: 'backoff', minutes: Math.min(30 * Math.pow(2, Math.min(priorFailures, 4)), 360) };
+}

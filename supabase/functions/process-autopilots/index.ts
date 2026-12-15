@@ -1,6 +1,10 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.81.1";
-import { calculateNextRun, slotForRun } from "./schedule.ts";
+import { calculateNextRun, slotForRun, upcomingSlots, weeklySlots } from "./schedule.ts";
+import { skipReason } from "../_shared/platform-fit.ts";
+import { formatKindFor, mediaKindForFormat } from "../_shared/formats.ts";
+import { releaseSlotIdea } from "../_shared/scheduler-api.ts";
+import { closeSubjectTasks, openTask } from "../_shared/agent-task-store.ts";
 import { IDEA_REPEAT_COOLDOWN, MIX_HISTORY_WINDOW, rankMixEntries } from "../_shared/content-mix.ts";
 import { mergeAutopilotReferenceVariant } from "../_shared/autopilot-reference-merge.ts";
 import { varyHook, type HookSource } from "../_shared/hook-variety.ts";
@@ -112,6 +116,8 @@ interface Autopilot {
   pool_reload_threshold?: number;
   // Only ideas whose guidelines a person approved (content_ideas.guidelines_approved_at)
   only_approved_ideas?: boolean;
+  // 'slots': lay out open slots for Claude to fill instead of generating (see layOutSlots)
+  engine?: 'pipeline' | 'slots';
   // Tracking
   last_run_at?: string;
   next_run_at?: string;
@@ -176,16 +182,20 @@ serve(async (req) => {
       .from('autopilots')
       .select('*')
       .eq('status', 'active')
+      .neq('engine', 'slots')
       .lte('next_run_at', now);
 
     if (fetchError) {
       throw new Error(`Failed to fetch autopilots: ${fetchError.message}`);
     }
 
+    // Slot autopilots: keep their next days laid out, and skip what nobody filled.
+    const slotRun = await runSlotAutopilots(supabase);
+
     if (!dueAutopilots || dueAutopilots.length === 0) {
       console.log('✅ [Autopilot Scheduler] No autopilots due to run');
       return new Response(
-        JSON.stringify({ success: true, message: 'No autopilots due', processed: 0 }),
+        JSON.stringify({ success: true, message: 'No autopilots due', processed: 0, slots: slotRun }),
         { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
     }
@@ -216,7 +226,8 @@ serve(async (req) => {
       JSON.stringify({
         success: true,
         processed: processedCount,
-        errors: errorCount
+        errors: errorCount,
+        slots: slotRun
       }),
       { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     );
@@ -229,6 +240,271 @@ serve(async (req) => {
     );
   }
 });
+
+// ============================================================================
+// Slot autopilots (engine = 'slots'): order posts, don't generate them
+//
+// Instead of a generation job an hour before each weekly slot, the autopilot
+// keeps SLOT_HORIZON_DAYS of open slots in publish_queue (status 'open'): the
+// accounts, the time, the format (blueprint) and the idea, chosen with the same
+// rotation, pins, idea pool and platform rules as a generated run. Claude fills
+// them on a subscription (fill_slot); a slot still open SLOT_GRACE_MS after its
+// time becomes 'skipped' and its idea goes back to the pool.
+// ============================================================================
+
+const SLOT_HORIZON_DAYS = 3;
+const SLOT_GRACE_MS = 30 * 60 * 1000;
+// Don't repeat the same "no ideas" / "no accounts" log for an autopilot more often than this.
+const SLOT_LOG_EVERY_MS = 6 * 60 * 60 * 1000;
+
+async function runSlotAutopilots(supabase: any): Promise<{ opened: number; skipped: number; errors: number }> {
+  const result = { opened: 0, skipped: 0, errors: 0 };
+  try {
+    result.skipped = await skipUnfilledSlots(supabase);
+  } catch (error) {
+    console.error('❌ [Slots] Skipping unfilled slots failed:', error);
+    result.errors++;
+  }
+  const { data: autopilots, error } = await supabase
+    .from('autopilots').select('*').eq('status', 'active').eq('engine', 'slots');
+  if (error) {
+    console.error('❌ [Slots] Could not load slot autopilots:', error.message);
+    result.errors++;
+    return result;
+  }
+  for (const autopilot of (autopilots || []) as Autopilot[]) {
+    try {
+      result.opened += await layOutSlots(supabase, autopilot);
+    } catch (err) {
+      console.error(`❌ [Slots ${autopilot.id}]`, err);
+      result.errors++;
+      await logAutomation(supabase, autopilot.id, null, null, 'processing_error', null, {
+        engine: 'slots',
+        error: err instanceof Error ? err.message : 'Unknown error',
+      });
+    }
+  }
+  return result;
+}
+
+/** Open slots past their time (plus grace) → skipped; their ideas go back to the pool. */
+async function skipUnfilledSlots(supabase: any): Promise<number> {
+  const cutoff = new Date(Date.now() - SLOT_GRACE_MS).toISOString();
+  const { data, error } = await supabase
+    .from('publish_queue')
+    .update({ status: 'skipped', last_error: 'Nobody filled this slot before its time' })
+    .eq('status', 'open')
+    .lt('scheduled_for', cutoff)
+    .select('autopilot_id, post_group_id, scheduled_for, publish_content');
+  if (error) throw new Error(error.message);
+  const groups = new Map<string, any>();
+  for (const row of data || []) if (row.post_group_id && !groups.has(row.post_group_id)) groups.set(row.post_group_id, row);
+  // Their fill_slot tasks are cancelled: the time has passed, nothing is left to do.
+  await closeSubjectTasks(supabase, null, 'fill_slot', 'post_group', [...groups.keys()], 'cancelled', {
+    reason: 'Nobody filled this slot before its time',
+  });
+  for (const [groupId, row] of groups) {
+    await releaseSlotIdea(supabase, groupId);
+    if (row.autopilot_id) {
+      await logAutomation(supabase, row.autopilot_id, null, null, 'slot_skipped', null, {
+        slot_id: groupId,
+        scheduled_for: row.scheduled_for,
+        format_name: row.publish_content?.slot?.format_name ?? null,
+        idea_title: row.publish_content?.slot?.idea_title ?? null,
+      });
+    }
+  }
+  if (groups.size) console.log(`⏭️ [Slots] Skipped ${groups.size} unfilled slot(s)`);
+  return groups.size;
+}
+
+/** Log an event unless the same one was logged for this autopilot recently (runs every few minutes). */
+async function logAutomationThrottled(supabase: any, autopilotId: string, eventType: string, details: any): Promise<void> {
+  const since = new Date(Date.now() - SLOT_LOG_EVERY_MS).toISOString();
+  const { data } = await supabase.from('automation_logs').select('id')
+    .eq('autopilot_id', autopilotId).eq('event_type', eventType).gte('created_at', since).limit(1);
+  if (data?.length) return;
+  await logAutomation(supabase, autopilotId, null, null, eventType, null, details);
+}
+
+/** Open the missing slots in the next SLOT_HORIZON_DAYS. Returns how many it opened. */
+async function layOutSlots(supabase: any, autopilot: Autopilot): Promise<number> {
+  if (autopilot.scheduling_mode !== 'scheduled' || weeklySlots(autopilot).length === 0) {
+    await logAutomationThrottled(supabase, autopilot.id, 'slots_need_schedule', {
+      reason: 'Slot autopilots post on days and times: set a weekly schedule',
+    });
+    return 0;
+  }
+  const now = new Date();
+  const horizon = now.getTime() + SLOT_HORIZON_DAYS * 24 * 60 * 60 * 1000;
+  const upcoming = upcomingSlots(autopilot, 60, now).filter((s) => s.at.getTime() <= horizon);
+
+  // This autopilot's slots (any status), newest first: which times are taken, and the rotation history.
+  const { data: slotRows, error } = await supabase
+    .from('publish_queue')
+    .select('scheduled_for, post_group_id, publish_content')
+    .eq('autopilot_id', autopilot.id)
+    .not('publish_content->slot', 'is', null)
+    .order('scheduled_for', { ascending: false })
+    .limit(MIX_HISTORY_WINDOW * 20);
+  if (error) throw new Error(`Could not read slots: ${error.message}`);
+  const taken = new Set((slotRows || []).map((r: any) => new Date(r.scheduled_for).getTime()));
+  const missing = upcoming.filter((s) => !taken.has(s.at.getTime()));
+
+  // Keep next_run_at on the next slot so the app's "next post" stays right.
+  const nextAt = upcoming[0]?.at ?? null;
+  if (nextAt && autopilot.next_run_at !== nextAt.toISOString()) {
+    await supabase.from('autopilots').update({ next_run_at: nextAt.toISOString() }).eq('id', autopilot.id);
+  }
+  if (missing.length === 0) return 0;
+
+  // Rotation history: earlier slots (one per post, pinned ones don't count), then generated runs.
+  const seenGroups = new Set<string>();
+  const history: string[] = [];
+  for (const r of slotRows || []) {
+    const slot = r.publish_content?.slot;
+    if (!slot?.format_id || slot.pinned || seenGroups.has(r.post_group_id)) continue;
+    seenGroups.add(r.post_group_id);
+    history.push(slot.format_id);
+  }
+  if (history.length < MIX_HISTORY_WINDOW) {
+    const { data: jobs } = await supabase
+      .from('content_generation_jobs')
+      .select('blueprint_id, pinned:configuration->>slot_pinned')
+      .eq('autopilot_id', autopilot.id)
+      .order('created_at', { ascending: false })
+      .limit(MIX_HISTORY_WINDOW * 2);
+    for (const j of jobs || []) if (j.pinned !== 'true' && j.blueprint_id) history.push(j.blueprint_id);
+  }
+
+  let opened = 0;
+  for (const slot of missing) {
+    const pick = await chooseSlotContent(supabase, autopilot, slot.blueprint_id, history.slice(0, MIX_HISTORY_WINDOW));
+    if (!pick) break; // No ideas or no accounts: later slots would hit the same wall.
+    const groupId = crypto.randomUUID();
+    const slotInfo = {
+      format_id: pick.blueprint.id,
+      format_name: pick.blueprint.name,
+      format_kind: pick.kind,
+      // No idea left in the pool: the agent picks the topic itself (see chooseSlotContent).
+      idea_id: pick.idea?.id ?? null,
+      idea_title: pick.idea?.title ?? null,
+      pinned: pick.pinned,
+    };
+    // Tie the idea to its slot first, so the pool reaper never frees it in between.
+    if (pick.poolEntryId) {
+      await supabase.from('autopilot_idea_pools').update({ slot_group_id: groupId, updated_at: new Date().toISOString() }).eq('id', pick.poolEntryId);
+    }
+    const { error: insertError } = await supabase.from('publish_queue').insert(pick.accounts.map((d) => ({
+      organization_id: autopilot.organization_id,
+      autopilot_id: autopilot.id,
+      account_id: d.account_id,
+      platform: d.platform || 'ghl',
+      scheduled_for: slot.at.toISOString(),
+      status: 'open',
+      source: 'autopilot',
+      post_group_id: groupId,
+      publish_content: { slot: slotInfo },
+    })));
+    if (insertError) {
+      if (pick.poolEntryId) {
+        await supabase.from('autopilot_idea_pools').update({ status: 'available', slot_group_id: null, updated_at: new Date().toISOString() }).eq('id', pick.poolEntryId);
+      }
+      throw new Error(`Could not open slot: ${insertError.message}`);
+    }
+    // Queue the work for the org's agent (next_tasks / aca work); due at the slot's time.
+    await openTask(supabase, {
+      organization_id: autopilot.organization_id,
+      kind: 'fill_slot',
+      subject_type: 'post_group',
+      subject_id: groupId,
+      title: `${pick.blueprint.name} · ${pick.idea ? pick.idea.title ?? 'Untitled idea' : 'your pick of topic'}`,
+      due_at: slot.at.toISOString(),
+      payload: {
+        slot_id: groupId,
+        autopilot_id: autopilot.id,
+        format_id: pick.blueprint.id,
+        format_kind: pick.kind,
+        idea_id: pick.idea?.id ?? null,
+        platforms: [...new Set(pick.accounts.map((d) => d.platform || 'ghl'))],
+      },
+      source: 'autopilot',
+    });
+    if (!pick.pinned) history.unshift(pick.blueprint.id);
+    opened++;
+    await logAutomation(supabase, autopilot.id, null, null, 'slot_opened', null, {
+      slot_id: groupId,
+      scheduled_for: slot.at.toISOString(),
+      ...slotInfo,
+      accounts: pick.accounts.map((d) => d.account_id),
+      from_pool: !!pick.poolEntryId,
+    });
+  }
+  if (opened) {
+    await supabase.from('autopilots').update({ last_run_at: new Date().toISOString(), updated_at: new Date().toISOString() }).eq('id', autopilot.id);
+    console.log(`🗓️ [Slots ${autopilot.id}] Opened ${opened} slot(s)`);
+  }
+  return opened;
+}
+
+/** The format, idea and accounts for one slot: the same choice a generated run makes. */
+async function chooseSlotContent(
+  supabase: any,
+  autopilot: Autopilot,
+  pinnedId: string | null,
+  history: string[],
+): Promise<{ blueprint: Blueprint; kind: string; idea: ContentIdea | null; poolEntryId: string | null; accounts: Autopilot['destinations']; pinned: boolean } | null> {
+  let ranked = rankMixEntries(autopilot.content_mix, history);
+  const pinnedEntries = pinnedId ? (autopilot.content_mix || []).filter((m) => m?.enabled && m.blueprint_id === pinnedId) : [];
+  if (pinnedEntries.length) ranked = [...pinnedEntries, ...ranked.filter((m) => m.blueprint_id !== pinnedId)];
+  if (ranked.length === 0) {
+    await logAutomationThrottled(supabase, autopilot.id, 'no_blueprints', { engine: 'slots' });
+    return null;
+  }
+  const enabled = (autopilot.destinations || []).filter((d) => d.enabled);
+  const candidates = autopilot.ideas_source === 'shared' ? ranked.slice(0, 1) : ranked;
+  const starved: string[] = [];
+  const noAccounts: string[] = [];
+  // The first format with accounts, in case no format has an idea left.
+  let fallback: { blueprint: Blueprint; kind: string; accounts: Autopilot['destinations']; pinned: boolean } | null = null;
+  for (const mix of candidates) {
+    const { data: bp } = await supabase.from('blueprints').select('*').eq('id', mix.blueprint_id).maybeSingle();
+    if (!bp) continue;
+    // Which of the autopilot's accounts take this format (same rules approve-stage applies to a finished piece).
+    const kind = formatKindFor(bp);
+    const only = mix.destination_account_ids?.length ? new Set(mix.destination_account_ids) : null;
+    const accounts = enabled.filter((d) => (!only || only.has(d.account_id)) && !skipReason(d.platform, mediaKindForFormat(kind)));
+    if (!accounts.length) {
+      noAccounts.push(bp.name);
+      continue;
+    }
+    const attempt = await pickUnusedIdea(supabase, autopilot, mix, bp);
+    if (attempt.idea) {
+      return { blueprint: bp, kind, idea: attempt.idea, poolEntryId: attempt.poolEntryId, accounts, pinned: !!pinnedId && mix.blueprint_id === pinnedId };
+    }
+    starved.push(bp.name);
+    fallback ??= { blueprint: bp, kind, accounts, pinned: !!pinnedId && mix.blueprint_id === pinnedId };
+  }
+  // A slot is an order for an agent, and an agent can choose its own topic from the
+  // strategy and research. An empty idea pool (e.g. only approved ideas, none left)
+  // opens the slot without one instead of leaving the plan silent.
+  if (fallback) {
+    await logAutomationThrottled(supabase, autopilot.id, 'slot_without_idea', {
+      engine: 'slots',
+      format: fallback.blueprint.name,
+      blueprints_tried: starved,
+      only_approved_ideas: !!autopilot.only_approved_ideas,
+    });
+    return { ...fallback, idea: null, poolEntryId: null };
+  }
+  await logAutomationThrottled(supabase, autopilot.id, starved.length ? 'no_ideas_available' : 'no_destinations', {
+    engine: 'slots',
+    blueprints_tried: starved,
+    blueprints_without_accounts: noAccounts,
+    only_approved_ideas: !!autopilot.only_approved_ideas,
+  });
+  return null;
+}
 
 // ============================================================================
 // Process Single Autopilot

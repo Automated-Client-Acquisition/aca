@@ -2,12 +2,15 @@ import { Buffer } from 'node:buffer';
 import type { UnipileClient } from './unipile-client.ts';
 import { stageText } from './stage-text.ts';
 import { splitFollowUpComment } from './follow-up-comment.ts';
+import { carouselPdf, documentFilename, postsAsDocument } from './linkedin-document.ts';
 
 export interface LinkedInPublishContent {
   caption: string;
   images?: string[];
   videoUrl?: string;
   followUpComment?: string;
+  /** Title of the document a multi-picture post becomes (set by publish-to-linkedin, never by callers). */
+  documentTitle?: string;
 }
 
 export class LinkedInPublishValidationError extends Error {
@@ -182,6 +185,11 @@ export async function publishLinkedInPost(
     attachments.push(attachment);
   }
   if (content.videoUrl) attachments.push(await download(content.videoUrl, 'video'));
+  // Several pictures go out as one swipeable document, as they did through GHL.
+  if (postsAsDocument(content)) {
+    const pdf = await carouselPdf(attachments.map(([, bytes]) => bytes), content.documentTitle);
+    if (pdf) attachments.splice(0, attachments.length, [documentFilename(content.documentTitle), Buffer.from(pdf)]);
+  }
   const options = organizationId ? { extra_params: { as_organization: organizationId } } : undefined;
   // SDK 1.x only forwards as_organization through extra_params, not the input object.
   const created = await client.users.createPost({ account_id: accountId, text: content.caption, ...(attachments.length ? { attachments } : {}) }, options) as unknown as Record<string, unknown>;

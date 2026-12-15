@@ -1,5 +1,4 @@
 import { Label } from "@/components/ui/label";
-import { Checkbox } from "@/components/ui/checkbox";
 import {
   Select,
   SelectContent,
@@ -17,7 +16,6 @@ import { Input } from "@/components/ui/input";
 import { CampaignSetupSection } from "@/components/campaign-builder/CampaignSetupSection";
 import { useIsFetching, useQueryClient } from "@tanstack/react-query";
 import {
-  X,
   Plus,
   AlertCircle,
   Sparkles,
@@ -36,6 +34,7 @@ import { CreateSmartListDialog } from "@/components/lead-lists/CreateSmartListDi
 import { CreateListDialog } from "@/components/lead-lists/CreateListDialog";
 import { EnrollmentModeSelector } from "@/components/lead-lists/EnrollmentModeSelector";
 import { EnrollmentFilterStep } from "@/components/lead-lists/EnrollmentFilterStep";
+import { AiFitCriteriaBox } from "@/components/lead-lists/AiFitCriteriaBox";
 import { EnrollmentSources } from "@/components/lead-lists/EnrollmentSources";
 import {
   activeInflowListIds,
@@ -61,9 +60,11 @@ import { cn } from "@/lib/utils";
 interface Step2LeadsProps {
   builder: CampaignBuilderReturn;
   campaignId?: string;
+  /** Rendered inside the Entry step, which owns the heading and exclusions. */
+  embedded?: boolean;
 }
 
-export function Step2Leads({ builder, campaignId }: Step2LeadsProps) {
+export function Step2Leads({ builder, campaignId, embedded = false }: Step2LeadsProps) {
   const { state, updateField, updateFields, validation } = builder;
   const { leadLists, isLoading, error: listsError } = useLeadLists();
   const queryClient = useQueryClient();
@@ -152,7 +153,6 @@ export function Step2Leads({ builder, campaignId }: Step2LeadsProps) {
   });
 
   const errors = validation.steps.leads.errors;
-  const warnings = validation.steps.leads.warnings;
 
   // Selected lead lists + derived aggregates
   const selectedLists = leadLists.filter((l) =>
@@ -180,34 +180,16 @@ export function Step2Leads({ builder, campaignId }: Step2LeadsProps) {
       list.name.toLowerCase().includes(listSearch.trim().toLowerCase()),
   );
 
-  // Filter available exclusion lists (exclude the selected main lists)
-  const availableExclusionLists = leadLists.filter(
-    (l) => !state.leadListIds.includes(l.id),
-  );
-
-  // Add exclusion list
-  const addExclusionList = (listId: string) => {
-    if (!state.exclusionListIds.includes(listId)) {
-      updateField("exclusionListIds", [...state.exclusionListIds, listId]);
-    }
-  };
-
-  // Remove exclusion list
-  const removeExclusionList = (listId: string) => {
-    updateField(
-      "exclusionListIds",
-      state.exclusionListIds.filter((id) => id !== listId),
-    );
-  };
-
   return (
     <div className="mx-auto w-full max-w-4xl space-y-5">
-      <div>
-        <h2 className="text-lg font-semibold">Audience</h2>
-        <p className="mt-1 text-sm text-muted-foreground">
-          Choose your sources, then define which leads can enter this campaign.
-        </p>
-      </div>
+      {!embedded && (
+        <div>
+          <h2 className="text-lg font-semibold">Audience</h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Choose your sources, then define which leads can enter this campaign.
+          </p>
+        </div>
+      )}
       {campaignId && (
         <p
           className="rounded-lg border bg-muted/20 px-4 py-3 text-sm leading-relaxed text-muted-foreground"
@@ -446,6 +428,20 @@ export function Step2Leads({ builder, campaignId }: Step2LeadsProps) {
 
         {/* Filter step — narrows who actually gets contacted, applied to the
             initial fill AND the ongoing cron by the same server-side gate. */}
+        {/* Plain-language fit criteria — AI checks each lead before it is
+            enrolled (enroll_filter_criteria.ai_fit, same server-side gate). */}
+        {hasLists && (
+          <AiFitCriteriaBox
+            context="campaign"
+            value={state.enrollFilterCriteria?.ai_fit}
+            listIds={state.leadListIds}
+            onChange={(aiFit) => {
+              const { ai_fit: _old, ...rest } = state.enrollFilterCriteria ?? {};
+              updateField("enrollFilterCriteria", aiFit ? { ...rest, ai_fit: aiFit } : rest);
+            }}
+          />
+        )}
+
         {hasLists && (
           <EnrollmentFilterStep
             context="campaign"
@@ -586,10 +582,10 @@ export function Step2Leads({ builder, campaignId }: Step2LeadsProps) {
       )}
 
       {/* ICP Score Targeting */}
+      {/* Legacy product-fit targeting: replaced by "Who should this reach?".
+          Shown only for campaigns that already use it, so it can be cleared. */}
       {hasLists &&
-        ((products?.length ?? 0) > 0 ||
-          state.icpProductId ||
-          !!productsError) && (
+        !!state.icpProductId && (
           <Card className="rounded-xl shadow-none">
             <CardContent className="p-4 sm:p-5">
               <div className="flex items-center gap-2 mb-3">
@@ -811,122 +807,6 @@ export function Step2Leads({ builder, campaignId }: Step2LeadsProps) {
           </Card>
         )}
 
-      {/* Exclusion Lists */}
-      <CampaignSetupSection
-        title="Exclusions & duplicate protection"
-        description="Keep opted-out contacts and existing outreach out of this campaign."
-      >
-        <Label>
-          Exclusion lists{" "}
-          <span className="font-normal text-muted-foreground">(optional)</span>
-        </Label>
-        <p className="text-xs text-muted-foreground">
-          Members of these lists will be excluded from the audience.
-        </p>
-
-        {/* Selected exclusion lists */}
-        {state.exclusionListIds.length > 0 && (
-          <div className="flex flex-wrap gap-2 mb-2">
-            {state.exclusionListIds.map((listId) => {
-              const list = leadLists.find((l) => l.id === listId);
-              return (
-                <Badge
-                  key={listId}
-                  variant="secondary"
-                  className="flex items-center gap-1"
-                >
-                  {list?.name || "Unavailable list"}
-                  <button
-                    type="button"
-                    onClick={() => removeExclusionList(listId)}
-                    aria-label={`Remove ${list?.name || "unavailable list"} from exclusions`}
-                    className="ml-1 hover:text-destructive"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </Badge>
-              );
-            })}
-          </div>
-        )}
-
-        {/* Add exclusion list dropdown */}
-        {availableExclusionLists.length > 0 && (
-          <Select value="" onValueChange={addExclusionList}>
-            <SelectTrigger className="w-full" aria-label="Add exclusion list">
-              <SelectValue placeholder="Add exclusion list..." />
-            </SelectTrigger>
-            <SelectContent>
-              {availableExclusionLists
-                .filter((l) => !state.exclusionListIds.includes(l.id))
-                .map((list) => (
-                  <SelectItem key={list.id} value={list.id}>
-                    <div className="flex items-center gap-2">
-                      <Plus className="h-4 w-4" />
-                      <span>{list.name}</span>
-                      <Badge variant="secondary" className="ml-auto">
-                        {list.lead_count}
-                      </Badge>
-                    </div>
-                  </SelectItem>
-                ))}
-            </SelectContent>
-          </Select>
-        )}
-        <div className="space-y-4 border-t pt-4">
-          <div className="flex items-start space-x-3">
-            <Checkbox
-              id="exclude-other-campaigns"
-              checked={state.excludeOtherCampaigns}
-              onCheckedChange={(checked) =>
-                updateField("excludeOtherCampaigns", checked === true)
-              }
-            />
-            <div className="grid gap-1.5 leading-none">
-              <label
-                htmlFor="exclude-other-campaigns"
-                className="text-sm font-medium cursor-pointer"
-              >
-                Exclude leads from other campaigns
-              </label>
-              <p className="text-xs text-muted-foreground">
-                Don't contact leads that are already in another active campaign
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-start space-x-3">
-            <Checkbox
-              id="exclude-same-sender"
-              checked={state.excludeSameSender}
-              onCheckedChange={(checked) =>
-                updateField("excludeSameSender", checked === true)
-              }
-            />
-            <div className="grid gap-1.5 leading-none">
-              <label
-                htmlFor="exclude-same-sender"
-                className="text-sm font-medium cursor-pointer"
-              >
-                Exclude leads contacted by the same sender
-              </label>
-              <p className="text-xs text-muted-foreground">
-                Don't use a sender account that has already contacted a lead
-              </p>
-            </div>
-          </div>
-
-          {warnings.map((warning, i) => (
-            <p
-              key={i}
-              className="text-sm text-amber-700 dark:text-amber-400 flex items-center gap-1"
-            >
-              <AlertCircle className="h-4 w-4" />
-              {warning}
-            </p>
-          ))}
-        </div>
-      </CampaignSetupSection>
     </div>
   );
 }

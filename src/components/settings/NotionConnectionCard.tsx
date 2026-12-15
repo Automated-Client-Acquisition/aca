@@ -7,6 +7,7 @@ import {
 } from "@/hooks/useToolConnections";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/EmptyState";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -41,7 +42,7 @@ import { useToast } from "@/hooks/use-toast";
 import { NotionLogo } from "@/components/icons/EmailToolLogos";
 
 export function NotionConnectionCard() {
-  const { data: connections, isLoading } = useToolConnections("notion");
+  const { data: connections, isLoading, isError, refetch } = useToolConnections("notion");
   const createConnection = useCreateToolConnection();
   const deleteConnection = useDeleteToolConnection();
   const { toast } = useToast();
@@ -129,34 +130,24 @@ export function NotionConnectionCard() {
                 Generate personalized preview pages for high-ICP prospects during email campaigns
               </CardDescription>
             </div>
-            <Button
-              variant="cta"
-              onClick={() => setShowAddDialog(true)}
-              className="font-medium shadow-lg"
-            >
-              <Plus className="h-4 w-4 mr-2" />
-              Add Connection
-            </Button>
+            {!!connections?.length && (
+              <Button variant="outline" onClick={() => setShowAddDialog(true)}>
+                <Plus className="h-4 w-4 mr-2" />
+                Add connection
+              </Button>
+            )}
           </div>
         </CardHeader>
         <CardContent>
-          {!connections || connections.length === 0 ? (
-            <div className="text-center py-8">
-              <NotionLogo size="lg" className="mx-auto mb-4 opacity-40" />
-              <h3 className="text-lg font-semibold mb-2">No Notion Connections</h3>
-              <p className="text-muted-foreground mb-4 max-w-md mx-auto">
-                Connect your Notion workspace to auto-generate personalized deliverable pages
-                for high-ICP contacts during email sequence generation.
-              </p>
-              <Button
-                variant="cta"
-                onClick={() => setShowAddDialog(true)}
-                className="font-medium shadow-lg"
-              >
-                <Plus className="h-4 w-4 mr-2" />
-                Add Connection
-              </Button>
-            </div>
+          {isError && !connections ? (
+            <EmptyState size="compact" concept="settings" title="Couldn't load Notion connections"
+              actions={<Button variant="outline" onClick={() => refetch()}>Try again</Button>}
+            />
+          ) : !connections || connections.length === 0 ? (
+            <EmptyState size="compact" concept="settings" title="Connect your Notion workspace"
+              description="Choose where to create personalized pages for prospects in your email sequences."
+              actions={<Button variant="outline" onClick={() => setShowAddDialog(true)}>Add connection</Button>}
+            />
           ) : (
             <div className="space-y-4">
               {connections.map((connection) => (

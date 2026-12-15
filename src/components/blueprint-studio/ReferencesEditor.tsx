@@ -314,7 +314,7 @@ export function ReferencesEditor({ draft, onChange }: ReferencesEditorProps) {
                         {ref.source === "run" && kind && photos.length === 0 && (
                           <div className="text-[11px] text-amber-700 dark:text-amber-400">
                             {runEl ? `${runEl.name} has no photos yet.` : `No ${kind} in the Brand Kit yet.`}{" "}
-                            <Link to={`/assets?tab=${KIND_ASSETS_TAB[kind]}`} className="underline underline-offset-2">
+                            <Link to={`/strategy/brand-kit?tab=${KIND_ASSETS_TAB[kind]}`} className="underline underline-offset-2">
                               Add some
                             </Link>
                           </div>
@@ -386,9 +386,9 @@ export function ReferencesEditor({ draft, onChange }: ReferencesEditorProps) {
         groups={pickerGroups}
         emptyHint={
           picker?.source === "library_images" ? (
-            <>No Library Images yet. <Link to="/assets?tab=images" className="underline">Add some</Link> or upload directly.</>
+            <>No Library Images yet. <Link to="/strategy/brand-kit?tab=images" className="underline">Add some</Link> or upload directly.</>
           ) : (
-            <>Nothing with photos in the Brand Kit yet. <Link to={`/assets?tab=${picker ? KIND_ASSETS_TAB[ROLE_META[picker.role].kind as LibraryKind] : "brands"}`} className="underline">Add photos</Link> or upload directly.</>
+            <>Nothing with photos in the Brand Kit yet. <Link to={`/strategy/brand-kit?tab=${picker ? KIND_ASSETS_TAB[ROLE_META[picker.role].kind as LibraryKind] : "brands"}`} className="underline">Add photos</Link> or upload directly.</>
           )
         }
         onConfirm={(group, photos) => {

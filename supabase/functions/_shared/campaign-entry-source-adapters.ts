@@ -68,6 +68,7 @@ export function buildExternalCampaignEntryEvent(
     channel,
     text: optionalString(data, 'text'),
     postId: optionalString(data, 'post_id', 512),
+    profileUrl: optionalString(data, 'profile_url', 512),
     signalType: optionalString(data, 'signal_type', 120),
     eventName: optionalString(data, 'event_name', 240),
     context: {

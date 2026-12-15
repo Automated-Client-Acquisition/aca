@@ -16,6 +16,7 @@
 import type { Browser, BrowserContext } from 'playwright';
 import type { DMCandidate, ProxyConfig } from './types.js';
 import { buildProxyOption } from './proxy.js';
+import { closeContext } from './close-context.js';
 
 const NAV_TIMEOUT_MS = 30_000;
 const SUBPATHS = ['', '/about', '/about-us', '/team', '/our-team', '/leadership', '/contact', '/staff', '/people'];
@@ -152,7 +153,7 @@ export async function scrapeDmPages(
       if (collected.length >= 40) break;
     }
   } finally {
-    await context.close().catch(() => {});
+    await closeContext(context);
   }
 
   // Dedupe by normalized full name, prefer highest confidence record.

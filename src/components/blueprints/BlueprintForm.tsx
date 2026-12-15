@@ -1587,7 +1587,7 @@ Example:
 
                       return (
                         <Dialog open={!!previewTemplate} onOpenChange={(open) => !open && setPreviewTemplate(null)}>
-                          <DialogContent className="max-w-4xl p-0 overflow-hidden">
+                          <DialogContent className="max-w-4xl overflow-y-auto p-0">
                             <DialogHeader className="px-6 pt-6 pb-0">
                               <div className="flex items-center gap-3">
                                 <Eye className="h-5 w-5 text-muted-foreground" />
@@ -1606,7 +1606,7 @@ Example:
                             </DialogHeader>
 
                             {/* 3 slide previews */}
-                            <div className="grid grid-cols-3 gap-4 px-6 py-5">
+                            <div className="grid grid-cols-1 gap-4 px-6 py-5 sm:grid-cols-3">
                               {/* Cover slide */}
                               <div className="space-y-2">
                                 <div

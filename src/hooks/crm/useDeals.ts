@@ -300,7 +300,7 @@ export function useDeals(filters: DealFilters) {
 }
 
 /** Deals linked to a contact or company (for the detail pages). */
-export function useLinkedDeals(link: { contactId?: string | null; companyId?: string | null }) {
+export function useLinkedDeals(link: { contactId?: string | null; companyId?: string | null }, enabled = true, refetchInterval?: number) {
   const { currentOrganization } = useAuth();
   const { contactId, companyId } = link;
 
@@ -319,7 +319,8 @@ export function useLinkedDeals(link: { contactId?: string | null; companyId?: st
       if (error) throw error;
       return (data || []) as CrmDeal[];
     },
-    enabled: !!currentOrganization && !!(contactId || companyId),
+    enabled: enabled && !!currentOrganization && !!(contactId || companyId),
+    refetchInterval,
   });
 }
 

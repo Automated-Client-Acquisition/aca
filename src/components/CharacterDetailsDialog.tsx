@@ -604,7 +604,7 @@ export function CharacterDetailsDialog({ character, open, onOpenChange, onSave, 
                           <AlertDescription className="text-sm">
                             <span className="font-medium">ElevenLabs not connected.</span>{" "}
                             Add your ElevenLabs API key in{" "}
-                            <Link to="/settings?tab=integrations" className="font-medium underline underline-offset-2 hover:text-primary">
+                            <Link to="/settings?tab=api-keys" className="font-medium underline underline-offset-2 hover:text-primary">
                               Settings
                             </Link>{" "}
                             to enable voice selection.
@@ -698,7 +698,7 @@ export function CharacterDetailsDialog({ character, open, onOpenChange, onSave, 
                         <AlertCircle className="h-4 w-4 text-amber-500" />
                         <AlertDescription className="text-sm">
                           HeyGen API key not configured.{" "}
-                          <Link to="/settings?tab=integrations" className="font-medium underline underline-offset-2 hover:text-primary">
+                          <Link to="/settings?tab=api-keys" className="font-medium underline underline-offset-2 hover:text-primary">
                             Add it in Settings
                           </Link>
                         </AlertDescription>

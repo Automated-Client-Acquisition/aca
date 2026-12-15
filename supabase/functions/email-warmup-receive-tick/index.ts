@@ -36,6 +36,7 @@ import {
   isWarmupSeed,
   seedReplyDelayMs,
   warmupCountsFor,
+  warmupMailboxCannotSend,
   WARMUP_HEADER,
   type WarmupMailbox,
 } from '../_shared/warmup-engine.ts';
@@ -319,14 +320,9 @@ Deno.serve(async (req) => {
       const target = replyMailboxes.get(cand.from_mailbox_id);
       if (!replier || !target) continue;
       if (isWarmupSeed(replier) && Date.now() - new Date(cand.sent_at).getTime() < seedReplyDelayMs(cand.id)) continue;
-      // A replier whose tenant cannot send would only produce "Access is denied".
-      const replierReason = (replier.metadata as Record<string, unknown> | null)?.paused_reason;
-      const replierProbe = (replier.metadata as Record<string, unknown> | null)?.capability_probe as Record<string, unknown> | undefined;
-      if (
-        replierReason === 'tenant_outbound_blocked' ||
-        replierReason === 'tenant_mail_send_missing' ||
-        replierProbe?.mail_send === false
-      ) continue;
+      // A replier that cannot send would only produce "Access is denied" or
+      // "no mailbox associated" failures.
+      if (warmupMailboxCannotSend(replier.metadata as Record<string, unknown> | null)) continue;
 
       const quota = replyQuotaForDay(
         replier,

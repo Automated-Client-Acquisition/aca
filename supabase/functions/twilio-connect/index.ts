@@ -15,17 +15,8 @@ import { assertOrgAccess } from '../_shared/org-access.ts';
 import { AuthError, unauthorized } from '../_shared/cli-auth.ts';
 import { encryptApiKey } from '../_shared/unipile-client.ts';
 import { toCountryCode } from '../_shared/phone.ts';
-import { statusCallbackUrl } from '../_shared/messaging/sms.ts';
-import {
-  credentialsFromKeyRow,
-  discoverSenders,
-  fetchAccount,
-  fetchWhatsAppSenderWebhook,
-  setNumberSmsUrl,
-  setWhatsAppSenderWebhook,
-  TwilioError,
-  type TwilioCredentials,
-} from '../_shared/twilio-client.ts';
+import { credentialsFromKeyRow, fetchAccount, TwilioError, type TwilioCredentials } from '../_shared/twilio-client.ts';
+import { importSenders } from '../_shared/messaging/twilio-senders.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -37,104 +28,6 @@ function json(body: unknown, status = 200) {
     status,
     headers: { ...corsHeaders, 'Content-Type': 'application/json' },
   });
-}
-
-async function importSenders(
-  supabase: SupabaseClient,
-  organizationId: string,
-  keyId: string,
-  creds: TwilioCredentials,
-) {
-  const { senders, warnings } = await discoverSenders(creds);
-
-  // Replies only reach ACA when the number's incoming-SMS webhook points here.
-  // Set it when empty (or already ours); a number wired to another app is left
-  // alone and flagged, since overwriting would break that app.
-  const webhookUrl = statusCallbackUrl();
-  for (const s of senders) {
-    if (s.channel !== 'sms' || (s.address_type !== 'long_code' && s.address_type !== 'toll_free')) continue;
-    const current = (s.metadata.sms_url as string | null) || '';
-    if (current === webhookUrl) continue;
-    if (!current || current.includes('demo.twilio.com')) {
-      try {
-        await setNumberSmsUrl(creds, s.provider_sender_id, webhookUrl);
-        s.metadata.sms_url = webhookUrl;
-      } catch (err) {
-        warnings.push(`${s.address}: ${(err as Error).message}`);
-      }
-    } else {
-      let host = current;
-      try { host = new URL(current).host; } catch { /* not a URL: show as is */ }
-      s.status_detail = `Replies go to another app (${host}), not ACA`;
-    }
-  }
-
-  // Same for WhatsApp senders: their webhook lives on the sender (Senders API)
-  for (const s of senders) {
-    if (s.channel !== 'whatsapp_business') continue;
-    try {
-      const { callback_url: current } = await fetchWhatsAppSenderWebhook(creds, s.provider_sender_id);
-      if (current === webhookUrl) continue;
-      if (!current) {
-        await setWhatsAppSenderWebhook(creds, s.provider_sender_id, webhookUrl);
-      } else {
-        let host = current;
-        try { host = new URL(current).host; } catch { /* not a URL: show as is */ }
-        s.status_detail = `Replies go to another app (${host}), not ACA`;
-      }
-    } catch (err) {
-      warnings.push(`${s.address} (WhatsApp): ${(err as Error).message}`);
-    }
-  }
-
-  const { data: existing } = await supabase
-    .from('messaging_senders')
-    .select('id, channel, address, status')
-    .eq('organization_id', organizationId)
-    .eq('api_key_id', keyId);
-  const existingByKey = new Map((existing ?? []).map((s) => [`${s.channel}|${s.address}`, s]));
-
-  const rows = senders.map((s) => {
-    const prior = existingByKey.get(`${s.channel}|${s.address}`);
-    return {
-      organization_id: organizationId,
-      api_key_id: keyId,
-      provider: 'twilio',
-      ...s,
-      // A sender the user switched off stays off across syncs
-      status: prior?.status === 'disabled' ? 'disabled' : s.status,
-    };
-  });
-
-  if (rows.length > 0) {
-    const { error } = await supabase
-      .from('messaging_senders')
-      .upsert(rows, { onConflict: 'organization_id,provider,channel,address' });
-    if (error) throw new Error(`Saving senders failed: ${error.message}`);
-  }
-
-  // Gone from Twilio: keep the row (campaigns may reference it) but stop using it
-  const found = new Set(senders.map((s) => `${s.channel}|${s.address}`));
-  const gone = (existing ?? []).filter((s) => !found.has(`${s.channel}|${s.address}`)).map((s) => s.id);
-  if (gone.length > 0) {
-    await supabase
-      .from('messaging_senders')
-      .update({ status: 'error', status_detail: 'No longer in the Twilio account' })
-      .in('id', gone);
-  }
-
-  await supabase
-    .from('api_keys')
-    .update({ is_valid: true, last_validated: new Date().toISOString() })
-    .eq('id', keyId);
-
-  return {
-    imported: rows.length,
-    sms: rows.filter((r) => r.channel === 'sms').length,
-    whatsapp: rows.filter((r) => r.channel === 'whatsapp_business').length,
-    removed: gone.length,
-    warnings,
-  };
 }
 
 async function loadKey(req: Request, supabase: SupabaseClient, keyId: string) {

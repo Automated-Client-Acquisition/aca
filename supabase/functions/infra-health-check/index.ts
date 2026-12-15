@@ -15,6 +15,7 @@ import { getAzureToken, getVMStatus, AzureAPIError, runCommandOnVM } from '../_s
 import { decryptValue } from '../_shared/encryption.ts';
 import { verifyDnsRecord } from '../_shared/dns-utils.ts';
 import { healthCheck as vmHealthCheck, testSMTPConnection, testIMAPConnection } from '../_shared/postal-client.ts';
+import { isServiceRoleRequest } from '../_shared/org-access.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -47,6 +48,13 @@ const BLACKLISTS = [
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response(null, { headers: corsHeaders });
+  }
+
+  // Internal only: cron, workers and other functions send the service key.
+  if (!isServiceRoleRequest(req)) {
+    return new Response(JSON.stringify({ error: 'Unauthorized' }), {
+      status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    });
   }
 
   const supabaseUrl = Deno.env.get('SUPABASE_URL')!;

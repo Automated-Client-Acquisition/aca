@@ -1,36 +1,8 @@
-import {
-  Layers,
-  CalendarClock,
-  CalendarDays,
-  Package,
-  Lightbulb,
-  Telescope,
-  Calendar,
-  Settings,
-  Sparkles,
-  ChevronsUpDown,
-  Check,
-  Bookmark,
-  Zap,
-  Users,
-  Building2,
-  Shield,
-  Lock,
-  AlertTriangle,
-  ExternalLink,
-  GitBranch,
-  BarChart3,
-  Handshake,
-  Inbox,
-  MessageSquare,
-  Magnet,
-  Megaphone,
-  Radar,
-  Database,
-  Network,
-  Activity,
-} from "lucide-react";
+import { AlertTriangle, Check, ChevronsUpDown, Lock } from "lucide-react";
+import type { CSSProperties } from "react";
 import { NavLink } from "@/components/NavLink";
+import { CONCEPTS, type Concept } from "@/components/glyphs/concepts";
+import { GlyphTile, TONE_HOVER } from "@/components/glyphs/GlyphTile";
 import { useLocation } from "react-router-dom";
 import {
   Sidebar,
@@ -53,7 +25,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/contexts/AuthContext";
 import { useUserOrganizations } from "@/hooks/useUserOrganizations";
@@ -68,14 +39,15 @@ import type { FeatureName, PlanTier } from "@/types/admin";
 import { PLAN_TIERS, formatLimit, isUnlimited } from "@/types/admin";
 
 interface NavItem {
-  icon: React.ElementType;
+  /** Its glyph and tone, shared with the page header (src/components/glyphs/concepts.ts). */
+  concept: Concept;
   label: string;
   href: string;
   feature?: FeatureName; // If set, this item requires the feature
   /** Extra path prefix that should also light this item up. NavLink highlights
    *  descendants of `href` only, so an item whose detail pages are SIBLINGS of
-   *  its list page (Signals: list at /signals/dashboard, detail at
-   *  /signals/:id) needs this to stay highlighted on the detail page. */
+   *  its list page (for example a list at /things and detail at
+   *  /thing/:id) needs this to stay highlighted on the detail page. */
   activeMatch?: string | string[];
 }
 
@@ -85,51 +57,76 @@ function matchesActive(item: NavItem, pathname: string): boolean {
   return prefixes.some((p) => pathname.startsWith(p));
 }
 
+/** A nav row: a quiet hover, and the current page raised as a white pill. */
+const NAV_ITEM = "group/nav transition-colors hover:bg-sidebar-accent/70 hover:text-sidebar-accent-foreground";
+const NAV_ACTIVE =
+  "bg-background font-medium text-foreground shadow-[0_1px_2px_rgb(0_0_0/0.06),0_0_0_1px_hsl(var(--border)/0.7)] hover:bg-background dark:bg-white/[0.07] dark:shadow-[0_0_0_1px_rgb(255_255_255/0.08)] dark:hover:bg-white/[0.07]";
+
+/**
+ * The collapsed sidebar is an icon rail, so it runs wider than shadcn's 3rem
+ * default and its buttons and glyphs are a size up from the expanded list.
+ * Pass this as the SidebarProvider style wherever AppSidebar is mounted.
+ */
+export const APP_SIDEBAR_STYLE = { "--sidebar-width-icon": "3.5rem" } as CSSProperties;
+const RAIL_BUTTON = "group-data-[collapsible=icon]:!size-10 group-data-[collapsible=icon]:!p-1.5";
+
+/** The item's glyph: muted until hovered (then its own color), and on its soft tile when it is the current page. */
+function NavGlyph({ concept, active }: { concept: Concept; active: boolean }) {
+  const c = CONCEPTS[concept];
+  const { state, isMobile } = useSidebar();
+  const rail = state === "collapsed" && !isMobile;
+  if (active) {
+    return rail
+      ? <GlyphTile glyph={c.glyph} tone={c.tone} size="sm" variant="soft" className="h-7 w-7 [&>svg]:h-[18px] [&>svg]:w-[18px]" />
+      : <GlyphTile glyph={c.glyph} tone={c.tone} size="xs" variant="soft" className="-my-0.5" />;
+  }
+  return (
+    <span className={cn("grid shrink-0 place-items-center text-muted-foreground transition-colors", rail ? "h-7 w-7" : "h-[22px] w-[22px]", TONE_HOVER[c.tone])}>
+      <c.glyph className={rail ? "h-5 w-5" : "h-4 w-4"} />
+    </span>
+  );
+}
+
 // ============================================================
 // CONTENT half — produce & publish content
 // ============================================================
 
-// Making content: the formats (blueprints), what they're about (ideas), where
-// ideas come from (research), who's speaking to whom (Brand Kit, /assets), and
-// what's been made. "Content" is runs and saved pieces behind one item (tabs
-// on those pages). Autopilots rotate blueprints across accounts on a schedule,
-// so they sit right after Blueprints, with the Scheduler (every post on one
-// calendar) next to them.
+// Content is two screens (tasks/content-nav-plan.md): Strategy (what we say:
+// angles, formats, briefs, ideas, research, voice, the brand kit) and Calendar
+// (what goes out: the schedule, runs, saved pieces, posting plans, the agent
+// queue). Blueprints have no screen: Claude runs them. Detail pages keep their
+// own URLs, so each item also claims those prefixes.
 const contentItems: NavItem[] = [
-  { icon: Layers, label: "Blueprints", href: "/blueprints" },
-  { icon: CalendarClock, label: "Autopilots", href: "/autopilots", feature: "autopilots" },
-  { icon: CalendarDays, label: "Scheduler", href: "/scheduler", feature: "publishing" },
-  { icon: Lightbulb, label: "Ideas", href: "/ideas" },
-  { icon: Telescope, label: "Research", href: "/research" },
-  { icon: Package, label: "Brand Kit", href: "/assets" },
-  { icon: Calendar, label: "Content", href: "/jobs", activeMatch: ["/jobs", "/saved"] },
+  { concept: "strategy", label: "Strategy", href: "/strategy", activeMatch: "/strategy" },
+  { concept: "calendar", label: "Calendar", href: "/calendar", activeMatch: ["/calendar", "/autopilots/", "/blueprints", "/jobs/"] },
 ];
 
 // ============================================================
 // ACQUISITION half — find, contact & manage leads
 // ============================================================
 
-// Outreach — every proactive multi-channel automation lives here, regardless
-// of channel. "Automations" (the @xyflow sequence builder) is channel-agnostic
-// by design (LinkedIn, email, WhatsApp, Instagram, …); channel is a property of
-// a step, not a top-level category. Email "Sequences" + inbound "Lead Magnets"
-// sit alongside it as sibling automation types.
-const outreachItems: NavItem[] = [
-  { icon: Megaphone, label: "Automations", href: "/campaigns", feature: "linkedin_campaigns" },
-  { icon: GitBranch, label: "Sequences", href: "/email/sequences", feature: "email_campaigns" },
-  { icon: Magnet, label: "Lead Magnets", href: "/lead-magnets", feature: "lead_magnets" },
-  { icon: BarChart3, label: "Email Analytics", href: "/email/analytics", feature: "email_campaigns" },
+// BUILD — the things that do the work: Tables (people and companies, with
+// enrichment and agent columns), Automations (every proactive multi-channel
+// automation, regardless of channel: campaigns, email sequences and workflows,
+// including lead magnet delivery; their list routes redirect to /automations
+// and their editors keep their own URLs, so the item claims those prefixes)
+// and Agents (research agents that fill a column or a workflow step, and
+// conversation agents that answer replies in the Inbox).
+const buildItems: NavItem[] = [
+  { concept: "tables", label: "Tables", href: "/tables", activeMatch: "/tables" },
+  {
+    concept: "automations", label: "Automations", href: "/automations",
+    activeMatch: ["/automations", "/campaigns", "/email/sequences", "/email/analytics", "/workflows", "/sequences"],
+  },
+  { concept: "aiAgents", label: "Agents", href: "/ai-agents", activeMatch: "/ai-agents" },
 ];
 
-// Inbox + the canonical "who you're talking to" entities, plus Signals (who
-// to talk to next).
+// CRM — who you're talking to: the Inbox, Audiences and Deals.
 const crmItems: NavItem[] = [
-  { icon: MessageSquare, label: "Inbox", href: "/inbox", feature: "messaging" },
-  { icon: Users, label: "People", href: "/people" },
-  { icon: Handshake, label: "Deals", href: "/deals", activeMatch: "/deals" },
-  // /signals is the PUBLIC marketing feed — the in-app list lives at
-  // /signals/dashboard. Linking to /signals here dropped users out of the app.
-  { icon: Activity, label: "Signals", href: "/signals/dashboard", activeMatch: "/signals/" },
+  { concept: "inbox", label: "Inbox", href: "/inbox", feature: "messaging" },
+  { concept: "audiences", label: "Audiences", href: "/audiences", activeMatch: "/audiences" },
+  { concept: "deals", label: "Deals", href: "/deals", activeMatch: "/deals" },
+  // No Signals item: a signal is a table source (New table > From a signal).
 ];
 
 // Senders (LinkedIn & social) and Mailboxes are setup, not daily work: they
@@ -262,7 +259,7 @@ function NavGroup({
 
   return (
     <SidebarGroup>
-      <SidebarGroupLabel>{label}</SidebarGroupLabel>
+      <SidebarGroupLabel className="text-[10.5px] font-semibold tracking-[0.08em] text-muted-foreground/70">{label}</SidebarGroupLabel>
       <SidebarGroupContent>
         <SidebarMenu>
           {visible.map((item) => {
@@ -271,7 +268,7 @@ function NavGroup({
               item.label === "Inbox" && !locked && !!unreadCount && unreadCount > 0;
             return (
               <SidebarMenuItem key={item.href}>
-                <SidebarMenuButton asChild tooltip={locked ? `${item.label} (Pro)` : item.label}>
+                <SidebarMenuButton asChild className={RAIL_BUTTON} tooltip={locked ? `${item.label} (Pro)` : item.label}>
                   {locked ? (
                     <a
                       href={UPGRADE_URL}
@@ -290,22 +287,22 @@ function NavGroup({
                   ) : (
                     <NavLink
                       to={item.href}
-                      className={cn(
-                        "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
-                        matchesActive(item, pathname) &&
-                          "bg-sidebar-accent text-sidebar-accent-foreground font-medium",
-                      )}
-                      activeClassName="bg-sidebar-accent text-sidebar-accent-foreground font-medium"
+                      className={cn(NAV_ITEM, matchesActive(item, pathname) && NAV_ACTIVE)}
+                      activeClassName={NAV_ACTIVE}
                     >
-                      <item.icon className="w-5 h-5" />
-                      <span>{item.label}</span>
-                      {showUnread && open && (
-                        <span className="ml-auto flex h-5 min-w-5 items-center justify-center rounded-full bg-muted px-1.5 text-[10px] font-medium text-muted-foreground">
-                          {unreadCount > 99 ? "99+" : unreadCount}
-                        </span>
-                      )}
-                      {showUnread && !open && (
-                        <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-muted-foreground/50" />
+                      {({ isActive }) => (
+                        <>
+                          <NavGlyph concept={item.concept} active={isActive || matchesActive(item, pathname)} />
+                          <span>{item.label}</span>
+                          {showUnread && open && (
+                            <span className="ml-auto flex h-5 min-w-5 items-center justify-center rounded-full bg-primary/10 px-1.5 text-[10px] font-semibold tabular-nums text-primary">
+                              {unreadCount > 99 ? "99+" : unreadCount}
+                            </span>
+                          )}
+                          {showUnread && !open && (
+                            <span className="absolute right-1 top-1 h-2 w-2 rounded-full border-2 border-sidebar bg-primary" />
+                          )}
+                        </>
                       )}
                     </NavLink>
                   )}
@@ -319,7 +316,8 @@ function NavGroup({
   );
 }
 
-export function AppSidebar() {
+// Collapsing keeps an icon rail on every page (offcanvas hid the whole sidebar).
+export function AppSidebar({ collapsible = "icon" }: { collapsible?: "offcanvas" | "icon" } = {}) {
   const { open } = useSidebar();
   const {
     currentOrganization,
@@ -387,7 +385,7 @@ export function AppSidebar() {
   };
 
   return (
-    <Sidebar collapsible="offcanvas">
+    <Sidebar collapsible={collapsible}>
       {/* Header - Tenant Switcher */}
       <SidebarHeader>
         <SidebarMenu>
@@ -396,7 +394,7 @@ export function AppSidebar() {
               <DropdownMenuTrigger asChild>
                 <SidebarMenuButton
                   size="lg"
-                  className="data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground"
+                  className="data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground group-data-[collapsible=icon]:!size-10 group-data-[collapsible=icon]:!p-1"
                 >
                   {/* Find current org from userOrganizations to get logo_url */}
                   {(() => {
@@ -407,13 +405,13 @@ export function AppSidebar() {
                         key={`logo-${logoUrl}`}
                         src={logoUrl}
                         alt={currentOrganization?.name || ""}
-                        className="w-8 h-8 rounded-lg object-cover shrink-0"
+                        className="h-8 w-8 shrink-0 rounded-[9px] object-cover ring-1 ring-black/5 dark:ring-white/10"
                       />
                     ) : (
                       <div
                         key={`initials-${currentOrganization?.id}`}
                         className={cn(
-                          "w-8 h-8 rounded-lg flex items-center justify-center text-white font-bold text-sm shrink-0",
+                          "flex h-8 w-8 shrink-0 items-center justify-center rounded-[9px] text-[13px] font-semibold tracking-tight text-white shadow-[inset_0_1px_0_rgb(255_255_255/0.35),inset_0_-1px_0_rgb(0_0_0/0.12),0_1px_2px_rgb(0_0_0/0.12)]",
                           currentOrganization ? getColor(currentOrganization.id) : "bg-gray-500"
                         )}
                       >
@@ -422,12 +420,12 @@ export function AppSidebar() {
                     );
                   })()}
                   <div className="flex flex-col gap-0.5 leading-none">
-                    <span className="font-semibold">{currentOrganization?.name || "Select Organization"}</span>
-                    <span className="text-xs text-muted-foreground">
+                    <span className="truncate text-[13px] font-semibold tracking-tight">{currentOrganization?.name || "Select Organization"}</span>
+                    <span className="text-[11px] text-muted-foreground">
                       {isAgency ? "Agency" : "Workspace"}
                     </span>
                   </div>
-                  <ChevronsUpDown className="ml-auto" />
+                  <ChevronsUpDown className="ml-auto !h-3.5 !w-3.5 text-muted-foreground" />
                 </SidebarMenuButton>
               </DropdownMenuTrigger>
               <DropdownMenuContent
@@ -444,12 +442,12 @@ export function AppSidebar() {
                       <img
                         src={org.logo_url}
                         alt={org.name}
-                        className="w-8 h-8 rounded-lg object-cover"
+                        className="h-7 w-7 rounded-[8px] object-cover ring-1 ring-black/5 dark:ring-white/10"
                       />
                     ) : (
                       <div
                         className={cn(
-                          "w-8 h-8 rounded-lg flex items-center justify-center text-white font-bold text-sm",
+                          "flex h-7 w-7 items-center justify-center rounded-[8px] text-xs font-semibold text-white shadow-[inset_0_1px_0_rgb(255_255_255/0.35),inset_0_-1px_0_rgb(0_0_0/0.12),0_1px_2px_rgb(0_0_0/0.12)]",
                           org.color
                         )}
                       >
@@ -473,21 +471,6 @@ export function AppSidebar() {
 
       {/* Content */}
       <SidebarContent>
-        {/* Generate Button */}
-        <div className="px-3 py-2">
-          <Button
-            variant="cta"
-            className="w-full font-medium shadow-lg"
-            asChild
-          >
-            <NavLink to="/create">
-              <Sparkles className="w-4 h-4" />
-              {open && <span className="ml-2">Create</span>}
-              {open && <span className="ml-auto text-xs opacity-70">⌘K</span>}
-            </NavLink>
-          </Button>
-        </div>
-
         {/* Usage & Upgrade CTA */}
         <SidebarQuotaDisplay expanded={open} />
 
@@ -497,25 +480,20 @@ export function AppSidebar() {
         {/* Divider between the two product halves */}
         <SidebarSeparator className="my-1" />
 
-        {/* ===== ACQUISITION half — find, contact & manage leads ===== */}
-        <NavGroup label="OUTREACH" items={outreachItems} isItemHidden={isItemHidden} isItemLocked={isItemLocked} open={open} />
-        <NavGroup label="INBOX & CRM" items={crmItems} isItemHidden={isItemHidden} isItemLocked={isItemLocked} open={open} unreadCount={unreadCount} />
+        {/* ===== ACQUISITION half — build the machine, then work the CRM ===== */}
+        <NavGroup label="BUILD" items={buildItems} isItemHidden={isItemHidden} isItemLocked={isItemLocked} open={open} />
+        <NavGroup label="CRM" items={crmItems} isItemHidden={isItemHidden} isItemLocked={isItemLocked} open={open} unreadCount={unreadCount} />
 
         {/* Agency Section - Only show for agencies or orgs with agency type */}
         {(isAgency || currentOrganization?.type === "agency") && (
           <SidebarGroup>
-            <SidebarGroupLabel>AGENCY</SidebarGroupLabel>
+            <SidebarGroupLabel className="text-[10.5px] font-semibold tracking-[0.08em] text-muted-foreground/70">AGENCY</SidebarGroupLabel>
             <SidebarGroupContent>
               <SidebarMenu>
                 <SidebarMenuItem>
-                  <SidebarMenuButton asChild tooltip="Clients">
-                    <NavLink
-                      to="/clients"
-                      className="hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
-                      activeClassName="bg-sidebar-accent text-sidebar-accent-foreground font-medium"
-                    >
-                      <Building2 className="w-5 h-5" />
-                      <span>Clients</span>
+                  <SidebarMenuButton asChild className={RAIL_BUTTON} tooltip="Clients">
+                    <NavLink to="/clients" className={NAV_ITEM} activeClassName={NAV_ACTIVE}>
+                      {({ isActive }) => <><NavGlyph concept="clients" active={isActive} /><span>Clients</span></>}
                     </NavLink>
                   </SidebarMenuButton>
                 </SidebarMenuItem>
@@ -527,18 +505,13 @@ export function AppSidebar() {
         {/* Admin Section - Only for super admins */}
         {isSuperAdmin && (
           <SidebarGroup>
-            <SidebarGroupLabel>ADMIN</SidebarGroupLabel>
+            <SidebarGroupLabel className="text-[10.5px] font-semibold tracking-[0.08em] text-muted-foreground/70">ADMIN</SidebarGroupLabel>
             <SidebarGroupContent>
               <SidebarMenu>
                 <SidebarMenuItem>
-                  <SidebarMenuButton asChild tooltip="Admin Dashboard">
-                    <NavLink
-                      to="/admin"
-                      className="hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
-                      activeClassName="bg-sidebar-accent text-sidebar-accent-foreground font-medium"
-                    >
-                      <Shield className="w-5 h-5 text-red-500" />
-                      <span>Admin Dashboard</span>
+                  <SidebarMenuButton asChild className={RAIL_BUTTON} tooltip="Admin Dashboard">
+                    <NavLink to="/admin" className={NAV_ITEM} activeClassName={NAV_ACTIVE}>
+                      {({ isActive }) => <><NavGlyph concept="admin" active={isActive} /><span>Admin Dashboard</span></>}
                     </NavLink>
                   </SidebarMenuButton>
                 </SidebarMenuItem>
@@ -554,23 +527,24 @@ export function AppSidebar() {
           <SidebarMenuItem>
             <SidebarMenuButton
               asChild
+              className={RAIL_BUTTON}
               tooltip={sendingNeedsAttention ? "Settings: a sender or mailbox needs reconnecting" : "Settings"}
             >
-              <NavLink
-                to="/settings"
-                className="hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
-                activeClassName="bg-sidebar-accent text-sidebar-accent-foreground font-medium"
-              >
-                <Settings className="w-5 h-5" />
-                <span>Settings</span>
-                {sendingNeedsAttention && (
-                  <span
-                    className={cn(
-                      "rounded-full bg-amber-500",
-                      open ? "ml-auto h-2 w-2" : "absolute right-1.5 top-1.5 h-2 w-2",
+              <NavLink to="/settings" className={NAV_ITEM} activeClassName={NAV_ACTIVE}>
+                {({ isActive }) => (
+                  <>
+                    <NavGlyph concept="settings" active={isActive} />
+                    <span>Settings</span>
+                    {sendingNeedsAttention && (
+                      <span
+                        className={cn(
+                          "rounded-full bg-amber-500",
+                          open ? "ml-auto h-2 w-2" : "absolute right-1.5 top-1.5 h-2 w-2",
+                        )}
+                        aria-label="A sender or mailbox needs reconnecting"
+                      />
                     )}
-                    aria-label="A sender or mailbox needs reconnecting"
-                  />
+                  </>
                 )}
               </NavLink>
             </SidebarMenuButton>

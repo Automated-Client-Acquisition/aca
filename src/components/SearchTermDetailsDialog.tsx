@@ -40,7 +40,7 @@ export function SearchTermDetailsDialog({ searchTerm, open, onOpenChange }: Sear
   const handleViewScrapedContent = () => {
     if (!searchTerm) return;
     onOpenChange(false);
-    navigate(`/research?tab=posts&search_term=${searchTerm.id}`);
+    navigate(`/strategy/research?tab=posts&search_term=${searchTerm.id}`);
   };
 
   if (!searchTerm) return null;

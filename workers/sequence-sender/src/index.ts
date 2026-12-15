@@ -34,8 +34,12 @@ import { randomUUID } from 'node:crypto';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
 import { extractSMTPCredentials } from './crypto.js';
-import { selectMailbox, recordSendResult, resetDailyCounters, countReadyMailboxes, isMailboxStillWarming } from './email-rotation.js';
-import { resolveMailboxPool, type MailboxSelectionConfig } from './mailbox-pool.js';
+import { selectMailbox, recordSendResult, resetDailyCounters, countReadyMailboxes, filterNonSendableDomains, isMailboxStillWarming, planAfterSendFailure } from './email-rotation.js';
+import { isEmptyAutoPool, poolAllowsMailbox, resolveMailboxPool, type MailboxSelectionConfig } from './mailbox-pool.js';
+import {
+  classifyPinnedSender, cleanThreadSubject, hasContinuationRequest,
+  originalSenderInRule, resolveOwnThread, senderPlan, ACCEPTED_THREAD_SENDS, type SenderMetadata, type SenderWaitReason,
+} from './sender-continuity.js';
 import { selectMailboxAdvanced, getProviderFromRecipient } from './esp-matching.js';
 import { applyAIFilters, type AIFilterSettings } from './ai-lead-filter.js';
 import { prepareEmailBody, buildUnsubscribeAnchor, buildTextOnlyUnsubscribeHtml, type TrackingSettings } from './email-tracking.js';
@@ -467,7 +471,7 @@ async function processOrgLane(
     .from('email_sequence_enrollments')
     .select(`
       id, sequence_id, lead_id, current_step, status,
-      next_send_at, mailbox_id, variant_assignments, condition_waiting_since, custom_data, metadata,
+      next_send_at, mailbox_id, variant_assignments, condition_waiting_since, custom_data, metadata, created_at,
       email_sequences:sequence_id!inner (
         id, organization_id, steps, settings, status, tracking_domain_id
       )
@@ -861,13 +865,19 @@ async function processOrgLane(
       // set outside the cascade (manual/bulk edit, CSV import) leaves an
       // active enrollment pointing at a suppressed contact. This guard is
       // independent of the opt-in AI filter and re-reads the CRM contact.
+      // Either status column counts (same rule as the campaign entry checks):
+      // some paths set outreach_status only, and a campaign's hand-off to a
+      // sequence restarts an old unsubscribed enrollment at step 0.
       if (lead.source === 'crm_contact' && lead.source_id) {
         const { data: contactStatus } = await supabase
           .from('crm_contacts')
-          .select('status')
+          .select('status, outreach_status')
           .eq('id', lead.source_id)
           .maybeSingle();
-        if (contactStatus && SUPPRESSED_CONTACT_STATUSES.has(contactStatus.status)) {
+        const suppressedAs = contactStatus
+          ? [contactStatus.status, contactStatus.outreach_status].find((s) => s && SUPPRESSED_CONTACT_STATUSES.has(s))
+          : undefined;
+        if (suppressedAs) {
           await supabase.from('email_send_log').insert({
             organization_id: organizationId,
             mailbox_id: enrollment.mailbox_id,
@@ -876,14 +886,14 @@ async function processOrgLane(
             lead_id: enrollment.lead_id,
             recipient_email: lead.email,
             status: 'filtered',
-            error_message: `contact_${contactStatus.status}`,
+            error_message: `contact_${suppressedAs}`,
             created_at: nowISO,
           });
           await supabase
             .from('email_sequence_enrollments')
             .update({ status: 'unsubscribed', updated_at: nowISO })
             .eq('id', enrollment.id);
-          console.log(`[Worker] SUPPRESS ${enrollment.id}: contact ${lead.source_id} status=${contactStatus.status}`);
+          console.log(`[Worker] SUPPRESS ${enrollment.id}: contact ${lead.source_id} status=${contactStatus?.status} outreach_status=${contactStatus?.outreach_status}`);
           filteredCount++;
           return;
         }
@@ -1049,114 +1059,94 @@ async function processOrgLane(
       // Mailbox selection
       // ========================================
 
-      let mailboxId = enrollment.mailbox_id;
       let mailbox: any = null;
-
-      // Continuation enrollments (interested-reply follow-ups, MCP/agent enrolls) must keep
-      // the SAME mailbox + thread the prospect already replied to. When an anchor resolves,
-      // the thread mailbox is authoritative — we wait for it rather than rotate to a stranger.
-      const continuation = await resolveContinuationAnchor(supabase, enrollment, organizationId);
-      if (continuation) {
-        mailboxId = continuation.mailboxId;
-      }
-
-      // Skip enrollments assigned to mailboxes that disconnected during this batch
-      if (mailboxId && disconnectedMailboxIds.has(mailboxId)) {
+      const senderMetadata: SenderMetadata & Record<string, unknown> = enrollment.metadata || {};
+      const priorThread = await resolveOwnThread(supabase, enrollment, organizationId);
+      const shouldReadSource = hasContinuationRequest(senderMetadata) &&
+        !(senderMetadata.sender_reassignment && senderMetadata.sender_reassignment.step < enrollment.current_step);
+      const sourceThread = shouldReadSource
+        ? await resolveContinuationAnchor(supabase, enrollment, organizationId)
+        : null;
+      const sender = senderPlan(enrollment.current_step, senderMetadata, priorThread, sourceThread);
+      let mailboxId: string | null = sender.kind === 'fresh' && enrollment.mailbox_id &&
+        poolAllowsMailbox(poolMailboxIds, enrollment.mailbox_id) ? enrollment.mailbox_id : null;
+      // A pinned sender is an actual conversation, not just a preassignment.
+      // An unavailable pin returns before any fallback or send-log creation.
+      const waitForSender = async (reason: SenderWaitReason, waitingMailboxId: string | null) => {
+        const retryMinutes = reason === 'daily_limit' ? 60 : 30;
+        const retryTime = adjustToSendWindow(new Date(now.getTime() + retryMinutes * 60_000), settings);
+        let update = supabase.from('email_sequence_enrollments').update({
+          ...(sender.kind === 'pinned' ? { mailbox_id: sender.mailboxId } : {}),
+          metadata: { ...senderMetadata, sender_wait: { reason, mailbox_id: waitingMailboxId } },
+          next_send_at: retryTime.toISOString(),
+          updated_at: nowISO,
+        }).eq('id', enrollment.id).eq('status', 'active').eq('current_step', enrollment.current_step);
+        const requestVersion = senderMetadata.sender_reassignment?.requested_at;
+        update = requestVersion
+          ? update.eq('metadata->sender_reassignment->>requested_at', requestVersion)
+          : update.is('metadata->sender_reassignment->>requested_at', null);
+        const { error } = await update;
+        if (error) console.error(`[Worker] Could not mark sender wait for ${enrollment.id}: ${error.message}`);
         skippedCount++;
+      };
+      if (sender.kind === 'missing') {
+        await waitForSender('missing_thread', enrollment.mailbox_id ?? null);
         return;
       }
 
-      // Pre-compute recipient provider for provider matching checks
-      const recipientProvider = settings.provider_matching ? getProviderFromRecipient(lead.email) : null;
-
-      // Continuation: bind to the thread's mailbox; never rotate to a different sender.
-      // On success sets `mailbox`, so the rotation tiers below short-circuit via their guards.
-      if (continuation) {
-        const { data: pinned } = await supabase
-          .from('email_mailboxes')
-          .select('id, email_address, provider, health_score, daily_sent, daily_limit, last_send_at, metadata, status, connection_type, display_name, first_name, last_name, bounce_rate')
-          .eq('id', mailboxId)
-          .eq('status', 'ready')
-          .eq('imap_connected', true)
+      if (sender.kind === 'pinned') {
+        const { data: pinned, error } = await supabase.from('email_mailboxes')
+          .select('id, email_address, provider, health_score, daily_sent, daily_limit, last_send_at, metadata, status, connection_type, display_name, first_name, last_name, bounce_rate, warmup_enabled, warmup_day, sending_domain_id, tags, imap_connected')
+          .eq('organization_id', organizationId)
+          .eq('id', sender.mailboxId)
           .maybeSingle();
-
-        const pinnedLimit = pinned
-          ? ((settings.hypersend_mode && pinned.health_score > 0.80 && (pinned.bounce_rate ?? 0) < 0.05)
-              ? pinned.daily_limit * 3
-              : pinned.daily_limit)
-          : 0;
-
-        if (pinned && pinned.daily_sent < pinnedLimit) {
-          mailbox = pinned;
-          if (enrollment.mailbox_id !== pinned.id) {
-            await supabase
-              .from('email_sequence_enrollments')
-              .update({ mailbox_id: pinned.id, updated_at: nowISO })
-              .eq('id', enrollment.id);
-          }
-        } else if (pinned) {
-          // Healthy but at its daily cap — wait for tomorrow's window rather than switching inbox.
-          const tomorrow = adjustToSendWindow(new Date(now.getTime() + 24 * 3_600_000), settings);
-          await updateNextSend(supabase, enrollment.id, tomorrow.toISOString());
-          console.log(`[Worker] WAIT ${enrollment.id}: continuation mailbox at daily cap, rescheduled to ${tomorrow.toISOString()}`);
-          skippedCount++;
-          return;
-        } else {
-          // Paused/disconnected/missing — back off; after 5 strikes mark terminal so it
-          // surfaces in the UI instead of silently switching senders mid-thread.
-          const priorSkips = ((enrollment.custom_data as any)?.no_mailbox_skips as number) ?? 0;
-          const skips = priorSkips + 1;
-          if (skips >= 5) {
-            await supabase
-              .from('email_sequence_enrollments')
-              .update({ status: 'sender_disconnected', updated_at: nowISO })
-              .eq('id', enrollment.id);
-            await supabase.from('email_send_log').insert({
-              organization_id: organizationId,
-              mailbox_id: mailboxId,
-              sequence_id: sequence.id,
-              sequence_step: enrollment.current_step,
-              lead_id: enrollment.lead_id,
-              recipient_email: lead.email,
-              status: 'skipped',
-              error_message: 'continuation_sender_unavailable',
-              created_at: nowISO,
-            });
-            console.log(`[Worker] ${enrollment.id}: continuation mailbox ${mailboxId} unavailable x${skips} → sender_disconnected`);
-            skippedCount++;
-            return;
-          }
-          const backoffMin = Math.min(30 * Math.pow(2, Math.min(priorSkips, 4)), 360);
-          const retryTime = adjustToSendWindow(new Date(now.getTime() + backoffMin * 60_000), settings);
-          await supabase
-            .from('email_sequence_enrollments')
-            .update({
-              next_send_at: retryTime.toISOString(),
-              custom_data: { ...((enrollment.custom_data as Record<string, any>) || {}), no_mailbox_skips: skips },
-              updated_at: nowISO,
-            })
-            .eq('id', enrollment.id);
-          console.log(`[Worker] WAIT ${enrollment.id}: continuation mailbox ${mailboxId} unavailable (skip #${skips}), backed off ${backoffMin}min`);
-          skippedCount++;
+        if (error) throw error;
+        const blocked = pinned && pinned.status === 'ready'
+          ? (await filterNonSendableDomains(supabase, [pinned])).length === 0 : false;
+        const waitReason = classifyPinnedSender(pinned, {
+          inRule: sender.external || originalSenderInRule(sender.mailboxId, pinned?.tags ?? [], settings),
+          warming: pinned ? isMailboxStillWarming(pinned) : false,
+          domainOnHold: blocked,
+          inFlight: inFlight[`mbx:${sender.mailboxId}`] || 0,
+        });
+        if (waitReason || disconnectedMailboxIds.has(sender.mailboxId)) {
+          await waitForSender(waitReason ?? 'disconnected', sender.mailboxId);
           return;
         }
+        if (!pinned) throw new Error('Pinned sender could not be loaded');
+        mailbox = pinned;
+        mailboxId = pinned.id;
+        if (enrollment.mailbox_id !== pinned.id) {
+          await supabase.from('email_sequence_enrollments')
+            .update({ mailbox_id: pinned.id, updated_at: nowISO })
+            .eq('id', enrollment.id).eq('status', 'active').eq('current_step', enrollment.current_step);
+        }
+      } else if (mailboxId && disconnectedMailboxIds.has(mailboxId)) {
+        // Fresh, unsent leads can use another inbox in the pool immediately.
+        mailboxId = null;
       }
 
+      const recipientProvider = settings.provider_matching ? getProviderFromRecipient(lead.email) : null;
+
       // 1. Global lead-to-mailbox assignment
-      if (!mailboxId && lead.assigned_mailbox_id) {
+      if (sender.kind === 'fresh' && !mailboxId && lead.assigned_mailbox_id && poolAllowsMailbox(poolMailboxIds, lead.assigned_mailbox_id)) {
         const { data: globalMailbox } = await supabase
           .from('email_mailboxes')
-          .select('id, email_address, provider, health_score, daily_sent, daily_limit, last_send_at, metadata, status, connection_type, display_name, first_name, last_name, bounce_rate, warmup_enabled, warmup_day')
+          .select('id, email_address, provider, health_score, daily_sent, daily_limit, last_send_at, metadata, status, connection_type, display_name, first_name, last_name, bounce_rate, warmup_enabled, warmup_day, sending_domain_id')
           .eq('id', lead.assigned_mailbox_id)
+          .eq('organization_id', organizationId)
           .eq('status', 'ready')
           .eq('imap_connected', true)
-          .single();
+          .gte('health_score', 0.5)
+          .gt('daily_limit', 0)
+          .maybeSingle();
 
-        if (globalMailbox && isMailboxStillWarming(globalMailbox)) {
+        if (globalMailbox && (isMailboxStillWarming(globalMailbox) ||
+          (await filterNonSendableDomains(supabase, [globalMailbox])).length === 0)) {
           // Pre-assigned while still warming (e.g. enrolled before the
           // warmup exclusion) — fall through to rotation for a graduated
           // inbox rather than putting campaign traffic on a warming one.
-          console.log(`[Worker] Global assignment ${globalMailbox.id} still warming — falling through to rotation`);
+          console.log(`[Worker] Global assignment ${globalMailbox.id} warming or on a domain hold — falling through to rotation`);
         } else if (globalMailbox) {
           // Provider matching override: skip global assignment if provider doesn't match
           if (recipientProvider && globalMailbox.provider && globalMailbox.provider !== recipientProvider) {
@@ -1183,16 +1173,20 @@ async function processOrgLane(
       if (mailboxId && !mailbox) {
         const { data: stickyMailbox } = await supabase
           .from('email_mailboxes')
-          .select('id, email_address, provider, health_score, daily_sent, daily_limit, last_send_at, metadata, status, connection_type, display_name, first_name, last_name, bounce_rate, warmup_enabled, warmup_day')
+          .select('id, email_address, provider, health_score, daily_sent, daily_limit, last_send_at, metadata, status, connection_type, display_name, first_name, last_name, bounce_rate, warmup_enabled, warmup_day, sending_domain_id')
           .eq('id', mailboxId)
+          .eq('organization_id', organizationId)
           .eq('status', 'ready')
           .eq('imap_connected', true)
-          .single();
+          .gte('health_score', 0.5)
+          .gt('daily_limit', 0)
+          .maybeSingle();
 
-        if (stickyMailbox && isMailboxStillWarming(stickyMailbox)) {
+        if (stickyMailbox && (isMailboxStillWarming(stickyMailbox) ||
+          (await filterNonSendableDomains(supabase, [stickyMailbox])).length === 0)) {
           // Sticky to a mailbox that hasn't graduated warmup — drop the
           // stickiness and rotate onto a graduated inbox instead.
-          console.log(`[Worker] Sticky mailbox ${stickyMailbox.id} still warming — falling through to rotation`);
+          console.log(`[Worker] Sticky mailbox ${stickyMailbox.id} warming or on a domain hold — falling through to rotation`);
           mailboxId = null;
         } else if (stickyMailbox) {
           // Provider matching override: skip sticky if provider doesn't match
@@ -1217,16 +1211,29 @@ async function processOrgLane(
 
       // 3. Fresh rotation
       if (!mailboxId) {
+        // A deliberate move may use any ready inbox matching the auto rule,
+        // not just whichever inboxes currently fit the sizing target.
+        const rotationPool = sender.kind === 'move' && pool.mode === 'auto'
+          ? await resolveMailboxPool(supabase, organizationId, sequence.id, {
+              ...settings,
+              mailbox_selection: { ...settings.mailbox_selection, mode: 'auto', daily_target: null },
+            })
+          : pool;
+        const candidates = rotationPool.mailboxIds;
+        const excluded = sender.kind === 'move' ? sender.excludedMailboxId : null;
         const hasAdvancedFeatures = settings.sisr_enabled
           || settings.hypersend_mode
           || (settings.esp_routing_rules && settings.esp_routing_rules.length > 0)
           || settings.provider_matching;
 
-        if (hasAdvancedFeatures) {
+        if (isEmptyAutoPool(rotationPool)) {
+          mailbox = null;
+        } else if (hasAdvancedFeatures) {
           mailbox = await selectMailboxAdvanced(supabase, {
             organizationId,
             recipientEmail: lead.email,
-            mailboxIds: poolMailboxIds ?? undefined,
+            mailboxIds: candidates ?? undefined,
+            excludeMailboxId: excluded,
             providerMatching: settings.provider_matching,
             espRoutingRules: settings.esp_routing_rules,
             sisrEnabled: settings.sisr_enabled,
@@ -1235,16 +1242,21 @@ async function processOrgLane(
           });
         } else {
           mailbox = await selectMailbox(supabase, organizationId, {
-            mailboxIds: poolMailboxIds,
+            mailboxIds: candidates,
+            excludeMailboxId: excluded,
           });
         }
 
         if (!mailbox) {
+          if (sender.kind === 'move') {
+            await waitForSender('replacement_unavailable', sender.excludedMailboxId);
+            return;
+          }
           // Tell a genuinely empty/disconnected pool (actionable: the user must
           // connect or assign a mailbox) apart from a pool that's merely
           // throttled right now (transient: all mailboxes over daily limit /
           // health-filtered). Surfaces a precise reason to the UI.
-          const readyCount = await countReadyMailboxes(supabase, organizationId, poolMailboxIds);
+          const readyCount = isEmptyAutoPool(pool) ? 0 : await countReadyMailboxes(supabase, organizationId, poolMailboxIds);
           // In auto mode an empty pool means the tag rule matched nothing —
           // that is a configuration problem, not a throttled fleet, and it
           // needs a distinct reason so the UI can say which one it is.
@@ -1360,38 +1372,17 @@ async function processOrgLane(
       let inReplyTo: string | undefined;
       let emailReferences: string[] | undefined;
 
-      if (continuation) {
-        // Continuation: thread onto the original conversation on every step, overriding the
-        // step's own subject so it lands in the same thread the prospect replied to.
-        const base = (continuation.subject || '').replace(/^Re:\s*/i, '');
+      if (sender.kind === 'pinned' && (sender.external || !subject)) {
+        const base = cleanThreadSubject(sender.anchor.subject);
         if (base) subject = `Re: ${base}`;
-        if (continuation.inReplyTo) {
-          inReplyTo = continuation.inReplyTo;
-          emailReferences = continuation.references && continuation.references.length > 0
-            ? continuation.references
-            : [continuation.inReplyTo];
+        if (sender.anchor.inReplyTo) {
+          inReplyTo = sender.anchor.inReplyTo;
+          emailReferences = sender.anchor.references?.length ? sender.anchor.references : [sender.anchor.inReplyTo];
         }
-      } else if (!subject && enrollment.current_step > 0) {
-        const { data: prevSend } = await supabase
-          .from('email_send_log')
-          .select('subject, email_message_id, email_in_reply_to, email_references')
-          .eq('sequence_id', sequence.id)
-          .eq('lead_id', enrollment.lead_id)
-          .in('status', ['sent', 'delivered', 'opened', 'clicked', 'replied'])
-          .order('created_at', { ascending: false })
-          .limit(1)
-          .maybeSingle();
-
-        if (prevSend) {
-          const prevSubject = (prevSend.subject || '').replace(/^Re:\s*/i, '');
-          subject = prevSubject ? `Re: ${prevSubject}` : '';
-
-          if (prevSend.email_message_id) {
-            inReplyTo = prevSend.email_message_id;
-            const prevRefs: string[] = prevSend.email_references || [];
-            emailReferences = [...prevRefs, prevSend.email_message_id];
-          }
-        }
+      } else if (sender.kind === 'move') {
+        // An explicitly moved follow-up starts a new thread: don't present it
+        // as a reply or carry Message-ID / References from a different inbox.
+        subject = cleanThreadSubject(subject || sender.oldSubject);
       }
 
       // ============================================================
@@ -1603,7 +1594,10 @@ async function processOrgLane(
         }
       }
 
-      if (!trackingDomain) {
+      // Only open pixels / click redirects need the domain; unsubscribe links
+      // fall back to ACA's proxy host below.
+      const trackingEnabled = (settings.open_tracking ?? false) || (settings.click_tracking ?? false);
+      if (!trackingDomain && trackingEnabled) {
         console.error(`[Worker] No tracking domain for sequence ${sequence.id} — skipping send`);
         await supabase
           .from('email_send_log')
@@ -1627,7 +1621,8 @@ async function processOrgLane(
       // recipient never sees "…supabase.co/functions/v1/…" in a cold email.
       const unsubToken = sendLog.id;
       const verifiedCacheKey = `${organizationId}:${trackingDomain}`;
-      if (!(verifiedCacheKey in trackingDomainVerifiedCache)) {
+      // No domain (tracking off) → ACA proxy host; skip the lookup.
+      if (trackingDomain && !(verifiedCacheKey in trackingDomainVerifiedCache)) {
         const { data: tdVerified } = await supabase
           .from('email_tracking_domains')
           .select('is_verified')
@@ -1724,21 +1719,46 @@ async function processOrgLane(
         return;
       }
 
-      // Pre-send guard
+      // Recheck the enrollment and sender immediately before transport. An
+      // operator can pause or move it after the org lease was read.
       {
-        const { data: freshMailbox } = await supabase
-          .from('email_mailboxes')
-          .select('daily_sent, daily_limit, status')
-          .eq('id', mailbox.id)
-          .single();
-
-        const mailboxInFlight = inFlight[`mbx:${mailbox.id}`] || 0;
-        if (!freshMailbox || freshMailbox.status !== 'ready' || freshMailbox.daily_sent + mailboxInFlight >= freshMailbox.daily_limit) {
-          await supabase
-            .from('email_send_log')
-            .update({ status: 'skipped', error_message: 'mailbox_limit_or_status_changed' })
+        const [freshEnrollment, freshMailbox] = await Promise.all([
+          supabase.from('email_sequence_enrollments')
+            .select('status, current_step, metadata, email_sequences:sequence_id!inner(status, settings)')
+            .eq('id', enrollment.id).maybeSingle(),
+          supabase.from('email_mailboxes')
+            .select('daily_sent, daily_limit, status, imap_connected, health_score, warmup_enabled, warmup_day, sending_domain_id, tags')
+            .eq('id', mailbox.id).eq('organization_id', organizationId).maybeSingle(),
+        ]);
+        const state = freshEnrollment.data as unknown as {
+          status: string; current_step: number; metadata?: SenderMetadata; email_sequences?: { status: string; settings?: SequenceSettings };
+        } | null;
+        if (freshEnrollment.error || freshMailbox.error || !state ||
+            state.status !== 'active' || state.current_step !== enrollment.current_step ||
+            state.email_sequences?.status !== 'active' ||
+            state.metadata?.sender_reassignment?.requested_at !== senderMetadata.sender_reassignment?.requested_at) {
+          await supabase.from('email_send_log')
+            .update({ status: 'skipped', error_message: 'enrollment_or_sender_selection_changed' })
             .eq('id', sendLog.id);
           skippedCount++;
+          return;
+        }
+        const currentMailbox = freshMailbox.data;
+        const blocked = currentMailbox && currentMailbox.status === 'ready' &&
+          (await filterNonSendableDomains(supabase, [currentMailbox])).length === 0;
+        const freshWait = classifyPinnedSender(currentMailbox, {
+          inRule: (sender.kind === 'pinned' && sender.external) ||
+            originalSenderInRule(mailbox.id, currentMailbox?.tags ?? [], state.email_sequences.settings ?? {}),
+          warming: currentMailbox ? isMailboxStillWarming(currentMailbox) : false,
+          domainOnHold: !!blocked,
+          inFlight: inFlight[`mbx:${mailbox.id}`] || 0,
+        });
+        if (freshWait) {
+          await supabase.from('email_send_log')
+            .update({ status: 'skipped', error_message: 'mailbox_limit_or_status_changed' })
+            .eq('id', sendLog.id);
+          if (sender.kind === 'pinned') await waitForSender(freshWait, sender.mailboxId);
+          else skippedCount++;
           return;
         }
         hold(`mbx:${mailbox.id}`);
@@ -1810,6 +1830,13 @@ async function processOrgLane(
           })
           .eq('id', sendLog.id);
 
+        if (senderMetadata.sender_wait) {
+          const { sender_wait: _wait, ...rest } = senderMetadata;
+          await supabase.from('email_sequence_enrollments')
+            .update({ metadata: rest, updated_at: nowISO })
+            .eq('id', enrollment.id).eq('status', 'active').eq('current_step', enrollment.current_step);
+        }
+
         await recordSendResult(supabase, mailbox.id, true);
 
         if (variantId) {
@@ -1817,6 +1844,15 @@ async function processOrgLane(
             p_variant_id: variantId,
             p_column: 'sent',
           });
+        }
+
+        // A later failure on the next step starts its backoff from the beginning.
+        if (((enrollment.custom_data as any)?.send_failures as number) > 0) {
+          const { send_failures, ...restCustomData } = (enrollment.custom_data as Record<string, any>) || {};
+          await supabase
+            .from('email_sequence_enrollments')
+            .update({ custom_data: restCustomData, updated_at: nowISO })
+            .eq('id', enrollment.id);
         }
 
         await createCrmRecordForOutboundEmail(
@@ -1872,6 +1908,29 @@ async function processOrgLane(
         // waste cycles on remaining enrollments assigned to it this batch
         if (result.disconnected) {
           disconnectedMailboxIds.add(mailbox.id);
+        }
+
+        const priorFailures = ((enrollment.custom_data as any)?.send_failures as number) ?? 0;
+        const plan = planAfterSendFailure(category, priorFailures, !!result.disconnected);
+        if (result.disconnected && sender.kind === 'pinned' && !isRealBounce) {
+          await waitForSender('disconnected', sender.mailboxId);
+        } else if (plan.action === 'stop') {
+          await supabase
+            .from('email_sequence_enrollments')
+            .update({ status: 'bounced', updated_at: nowISO })
+            .eq('id', enrollment.id);
+          console.log(`[Worker] STOP ${enrollment.id}: recipient refused (${category})`);
+        } else if (plan.action === 'backoff') {
+          const retryTime = adjustToSendWindow(new Date(now.getTime() + plan.minutes * 60_000), settings);
+          await supabase
+            .from('email_sequence_enrollments')
+            .update({
+              next_send_at: retryTime.toISOString(),
+              custom_data: { ...((enrollment.custom_data as Record<string, any>) || {}), send_failures: priorFailures + 1 },
+              updated_at: nowISO,
+            })
+            .eq('id', enrollment.id);
+          console.log(`[Worker] RETRY ${enrollment.id}: send failed (${category}, failure #${priorFailures + 1}), backed off ${plan.minutes}min to ${retryTime.toISOString()}`);
         }
 
         errorCount++;
@@ -2644,11 +2703,17 @@ function substituteVariables(text: string, lead: Record<string, any>, enrollment
     },
   );
 
-  // Auto-linkify URL variables so they appear as clickable hyperlinks in HTML emails
+  // Auto-linkify URL variables so they appear as clickable hyperlinks in HTML
+  // emails, but only in text. A token inside a tag (`<img src="{{x_url}}">`,
+  // `<a href="{{booking_url}}">`) must stay a bare URL, or the anchor lands
+  // inside the attribute and breaks the markup.
+  let tokenInsideTag = false;
   const maybeLink = (vn: string, val: string) =>
-    vn.endsWith('_url') && /^https?:\/\//i.test(val) ? `<a href="${val}">${val}</a>` : val;
+    !tokenInsideTag && vn.endsWith('_url') && /^https?:\/\//i.test(val) ? `<a href="${val}">${val}</a>` : val;
 
-  const interpolated = text.replace(/\{\{\s*(\w+)\s*\}\}/g, (_match, varName) => {
+  const interpolated = text.replace(/\{\{\s*(\w+)\s*\}\}/g, (_match, varName, offset: number, whole: string) => {
+    const before = whole.slice(0, offset);
+    tokenInsideTag = before.lastIndexOf('<') > before.lastIndexOf('>');
     // 0. Skip unsubscribe_link — resolved later after send_log creation (needs sendLogId for token)
     if (varName === 'unsubscribe_link' || varName === 'unsubscribeLink') {
       return '{{unsubscribe_link}}';
@@ -2974,21 +3039,23 @@ async function resolveContinuationAnchor(
 
   // Path A — explicit conversation (MCP / external agent / UI): thread onto the latest message.
   if (conversationId) {
-    const { data: conv } = await supabase
+    const { data: conv, error } = await supabase
       .from('crm_conversations')
       .select('id, mailbox_id')
       .eq('id', conversationId)
       .eq('organization_id', organizationId)
       .maybeSingle();
+    if (error) throw error;
 
     if (conv?.mailbox_id) {
       const anchor: ContinuationAnchor = { mailboxId: conv.mailbox_id };
-      const { data: recentMessages } = await supabase
+      const { data: recentMessages, error: messageError } = await supabase
         .from('crm_messages')
         .select('external_message_id, email_subject, metadata, created_at')
         .eq('conversation_id', conv.id)
         .order('created_at', { ascending: false })
         .limit(10);
+      if (messageError) throw messageError;
 
       type RecentConversationMessage = {
         external_message_id?: string | null;
@@ -3023,15 +3090,17 @@ async function resolveContinuationAnchor(
   // Path B — source sequence (internal follow-up engine records metadata.source_sequence_id):
   // anchor on the lead's last real send in that sequence.
   if (sourceSequenceId) {
-    const { data: src } = await supabase
+    const { data: src, error } = await supabase
       .from('email_send_log')
       .select('mailbox_id, subject, email_message_id, email_references')
+      .eq('organization_id', organizationId)
       .eq('sequence_id', sourceSequenceId)
       .eq('lead_id', enrollment.lead_id)
-      .in('status', ['sent', 'delivered', 'opened', 'clicked', 'replied'])
+      .in('status', ACCEPTED_THREAD_SENDS)
       .order('created_at', { ascending: false })
       .limit(1)
       .maybeSingle();
+    if (error) throw error;
 
     if (src?.mailbox_id) {
       const anchor: ContinuationAnchor = { mailboxId: src.mailbox_id };

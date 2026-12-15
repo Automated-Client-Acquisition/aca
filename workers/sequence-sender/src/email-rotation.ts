@@ -77,7 +77,7 @@ export function isMailboxStillWarming(m: {
  * Reputation observations are reported separately and never implicitly stop
  * every receiver provider. Keep the worker and edge twin in sync.
  */
-async function filterNonSendableDomains<T extends { sending_domain_id?: string | null }>(
+export async function filterNonSendableDomains<T extends { sending_domain_id?: string | null }>(
   supabase: SupabaseClient,
   mailboxes: T[]
 ): Promise<T[]> {
@@ -160,7 +160,7 @@ export async function selectMailbox(
   const buildBaseQuery = () => {
     let query = supabase
       .from('email_mailboxes')
-      .select('id, email_address, provider, connection_type, health_score, daily_sent, daily_limit, last_send_at, metadata, sending_domain_id, display_name, first_name, last_name')
+      .select('id, email_address, provider, connection_type, health_score, daily_sent, daily_limit, last_send_at, metadata, sending_domain_id, display_name, first_name, last_name, warmup_enabled, warmup_day')
       .eq('organization_id', organizationId)
       .eq('status', 'ready')
       .eq('imap_connected', true)
@@ -190,7 +190,7 @@ export async function selectMailbox(
   const sendable = await filterNonSendableDomains(supabase, mailboxes);
 
   const available = sendable.filter(
-    (m: any) => m.daily_sent < m.daily_limit
+    (m: any) => !isMailboxStillWarming(m) && m.daily_sent < m.daily_limit
   ) as MailboxCandidate[];
 
   if (available.length === 0) {
@@ -208,7 +208,7 @@ export async function getMailboxCandidates(
   const buildBaseQuery = () => {
     let query = supabase
       .from('email_mailboxes')
-      .select('id, email_address, provider, connection_type, health_score, daily_sent, daily_limit, last_send_at, metadata, bounce_rate, sending_domain_id, display_name, first_name, last_name')
+      .select('id, email_address, provider, connection_type, health_score, daily_sent, daily_limit, last_send_at, metadata, bounce_rate, sending_domain_id, display_name, first_name, last_name, warmup_enabled, warmup_day')
       .eq('organization_id', organizationId)
       .eq('status', 'ready')
       .eq('imap_connected', true)
@@ -234,6 +234,7 @@ export async function getMailboxCandidates(
   const sendable = await filterNonSendableDomains(supabase, mailboxes);
 
   const available = sendable.filter((m: any) => {
+    if (isMailboxStillWarming(m) || !(m.daily_limit > 0)) return false;
     if (opts.hypersendMode && m.health_score > 0.80 && (m.bounce_rate ?? 0) < 0.05) {
       return m.daily_sent < m.daily_limit * 3;
     }
@@ -364,7 +365,7 @@ export async function recordSendResult(
       consecutive_auth_errors: 0,
       smtp_fallback_error: null,
     };
-  } else if (errorCategory === 'reputation_block' || errorCategory === 'content_block' || errorCategory === 'hard_bounce' || errorCategory === 'soft_bounce' || errorCategory === 'unknown') {
+  } else if (errorCategory === 'reputation_block' || errorCategory === 'content_block' || errorCategory === 'hard_bounce' || errorCategory === 'suppressed' || errorCategory === 'soft_bounce' || errorCategory === 'unknown') {
     // Receiver/list evidence does not establish a broken sender transport.
     // Keep the diagnostic without counting it toward auth/transport holds or
     // consuming a successful-send quota for an SMTP refusal.
@@ -526,4 +527,27 @@ export async function resetDailyCounters(supabase: SupabaseClient): Promise<numb
   }
 
   return data?.length || 0;
+}
+
+export type SendFailurePlan =
+  | { action: 'stop' }
+  | { action: 'retry_next_cycle' }
+  | { action: 'backoff'; minutes: number };
+
+/**
+ * What to do with an enrollment after a failed send. Leaving next_send_at alone
+ * makes it due again on the next poll: two suppressed addresses retried every 12
+ * seconds for days and wrote 34,558 failed rows (2026-11).
+ * - A dead or suppressed recipient will never accept this mail, so stop.
+ * - A disconnected mailbox has left the pool, so the next poll rotates away from it.
+ * - Anything else may recover, so retry with the no-mailbox backoff: 30m up to 6h.
+ */
+export function planAfterSendFailure(
+  category: string | null | undefined,
+  priorFailures: number,
+  mailboxDisconnected: boolean,
+): SendFailurePlan {
+  if (category === 'hard_bounce' || category === 'suppressed') return { action: 'stop' };
+  if (mailboxDisconnected) return { action: 'retry_next_cycle' };
+  return { action: 'backoff', minutes: Math.min(30 * Math.pow(2, Math.min(priorFailures, 4)), 360) };
 }

@@ -86,7 +86,7 @@ export function LlmModelSelect({
           </div>
         </div>
         <Button variant="outline" size="sm" asChild className="w-full">
-          <Link to="/settings?tab=integrations">
+          <Link to="/settings?tab=api-keys">
             <ExternalLink className="h-3.5 w-3.5 mr-1.5" />
             Add API Key
           </Link>

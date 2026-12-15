@@ -1,11 +1,10 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from "react";
-import type { ImperativePanelHandle } from "react-resizable-panels";
 import { useSearchParams } from "react-router-dom";
 import { useDebounce } from "use-debounce";
 import { cn } from "@/lib/utils";
 import { Sheet, SheetContent, SheetTitle, SheetDescription } from "@/components/ui/sheet";
 import { useQuery } from "@tanstack/react-query";
-import { Inbox as InboxIcon, Search, Filter, RefreshCw, Bot, User, Star, Plus, ThumbsUp, Zap, ArrowUpDown, HelpCircle, Flame, X, Trash2, Send, MailCheck, Mail, Upload, Reply, ArrowLeft } from "lucide-react";
+import { Search, Filter, RefreshCw, Bot, User, Star, Plus, ArrowUpDown, HelpCircle, Flame, X, Send, MailCheck, Mail, Upload, Reply, ArrowLeft } from "lucide-react";
 import { AppLayout } from "@/components/AppLayout";
 import { UserProfileMenu } from "@/components/UserProfileMenu";
 import { Button } from "@/components/ui/button";
@@ -44,7 +43,6 @@ import {
   useCloseConversation,
   useReopenConversation,
   useBatchConversationActions,
-  useSentConversationCount,
   useUnreadConversationCount,
   useAllMatchingConversationIds,
   matchesExclusionKeywords,
@@ -61,7 +59,6 @@ import { NewConversationDialog } from "@/components/inbox/NewConversationDialog"
 import { useServerSearch } from "@/hooks/useServerSearch";
 import { useSearchConversations } from "@/hooks/useSearchConversations";
 import { LEAD_INTENT_LABELS, type LeadIntent } from "@/types/classification";
-import { TriageMode } from "@/components/inbox/TriageMode";
 import { CommandPalette } from "@/components/inbox/CommandPalette";
 import { BatchSelectionBar } from "@/components/inbox/BatchSelectionBar";
 import { BatchEnrollDialog } from "@/components/inbox/BatchEnrollDialog";
@@ -150,8 +147,6 @@ export default function Inbox() {
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [singlePane, setSinglePane] = useState(() => window.matchMedia("(max-width: 1023px)").matches);
   const [mobileThreadOpen, setMobileThreadOpen] = useState(false);
-  const [conversationFocused, setConversationFocused] = useState(false);
-  const conversationListRef = useRef<ImperativePanelHandle>(null);
   useEffect(() => {
     const media = window.matchMedia("(max-width: 1023px)");
     const update = () => setSinglePane(media.matches);
@@ -164,7 +159,6 @@ export default function Inbox() {
   }, []);
 
   // New feature states
-  const [triageActive, setTriageActive] = useState(false);
   const [responseQueueActive, setResponseQueueActive] = useState(false);
   const [responseQueueRestoreFilters, setResponseQueueRestoreFilters] = useState<ConversationFilters | null>(null);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
@@ -222,9 +216,6 @@ export default function Inbox() {
       channel: filters.channel ? (Array.isArray(filters.channel) ? filters.channel : [filters.channel]) : undefined,
       exclude_keywords: exclusionKeywords.length > 0 ? exclusionKeywords : undefined,
     },
-  );
-  const { data: sentCount } = useSentConversationCount(
-    Array.isArray(filters.status) ? filters.status : filters.status ? [filters.status] : undefined
   );
   const { data: unreadCount } = useUnreadConversationCount(
     ['open', 'snoozed'],
@@ -522,6 +513,29 @@ export default function Inbox() {
     }
   };
 
+  // Done and Snooze move straight on to the next conversation, so the list can
+  // be worked through without a separate triage mode.
+  const openNextAfter = useCallback((conversationId: string) => {
+    const index = filteredConversations.findIndex((c) => c.id === conversationId);
+    const next = index >= 0 ? filteredConversations[index + 1] ?? filteredConversations[index - 1] : undefined;
+    if (next && next.id !== conversationId) openConversation(next.id);
+    else { setSelectedConversationId(null); setMobileThreadOpen(false); }
+  }, [filteredConversations, openConversation]);
+
+  const markDone = useCallback((conversation: { id: string; status: string }) => {
+    if (conversation.status === "closed") {
+      reopenConversation.mutate(conversation.id);
+      return;
+    }
+    closeConversation.mutate(conversation.id);
+    openNextAfter(conversation.id);
+  }, [closeConversation, reopenConversation, openNextAfter]);
+
+  const snoozeAndNext = useCallback((conversationId: string, until: Date) => {
+    snoozeConversation.mutate({ conversationId, until: until.toISOString() });
+    openNextAfter(conversationId);
+  }, [snoozeConversation, openNextAfter]);
+
   // Keyboard navigation
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -571,11 +585,15 @@ export default function Inbox() {
         }
         case "e": {
           if (!selectedConversation) break;
-          if (selectedConversation.status === "open") {
-            closeConversation.mutate(selectedConversation.id);
-          } else {
-            reopenConversation.mutate(selectedConversation.id);
-          }
+          markDone(selectedConversation);
+          break;
+        }
+        case "s": {
+          if (!selectedConversation) break;
+          const tomorrow = new Date();
+          tomorrow.setDate(tomorrow.getDate() + 1);
+          tomorrow.setHours(9, 0, 0, 0);
+          snoozeAndNext(selectedConversation.id, tomorrow);
           break;
         }
         case "f": {
@@ -602,18 +620,10 @@ export default function Inbox() {
           if (selectedConversationIds.size > 0 || selectAllMode) {
             handleClearSelection();
           }
-          if (triageActive) {
-            setTriageActive(false);
-          }
           break;
         }
         case "?": {
           setKeyboardHelpOpen(true);
-          break;
-        }
-        case "t": {
-          if (!triageActive && !responseQueueActive) toggleResponseQueue();
-          setTriageActive((prev) => !prev);
           break;
         }
       }
@@ -625,15 +635,12 @@ export default function Inbox() {
     filteredConversations,
     selectedConversationId,
     selectedConversation,
-    closeConversation,
-    reopenConversation,
+    markDone,
+    snoozeAndNext,
     toggleFavorite,
     toggleMute,
     handleToggleSelect,
     selectedConversationIds,
-    triageActive,
-    responseQueueActive,
-    toggleResponseQueue,
     openConversation,
     handleClearSelection,
     selectAllMode,
@@ -649,7 +656,8 @@ export default function Inbox() {
     },
     enabled: !!currentOrganization && !viewLoading && filteredConversations.length === 0,
   });
-  const onboardingEmpty = hasAnyConversations === false && !searchQuery && !responseQueueActive && activeTab === "inbox";
+  const onboardingEmpty = hasAnyConversations === false && !searchQuery.trim() && !responseQueueActive
+    && (activeTab === "inbox" || activeTab === "all");
 
   const listPanel = (
     <ConversationList conversations={filteredConversations} isLoading={viewLoading}
@@ -657,26 +665,34 @@ export default function Inbox() {
       selectedIds={displayedSelectedIds} onToggleSelect={handleToggleSelect} onSelectAll={handleSelectAll}
       totalCount={viewTotal} countLabel={serverSearchActive ? `${filteredConversations.length} search results · up to 50 matches, filtered` : searchQuery.trim() ? `${filteredConversations.length} matches in loaded conversations` : undefined} hasNextPage={!specialView && hasNextPage}
       isFetchingNextPage={isFetchingNextPage} onLoadMore={() => fetchNextPage()}
-      emptyTitle={onboardingEmpty ? undefined : searchQuery ? "No matching conversations" : responseQueueActive ? "No replies needing action" : "No conversations in this view"}
-      emptyDescription={onboardingEmpty ? undefined : searchQuery ? "Try a different name, email or message, or adjust your filters." : "Try another folder or adjust your filters to find a conversation."}
+      emptyTitle={onboardingEmpty ? undefined : searchQuery ? "Try a different search" : responseQueueActive ? "You're all caught up" : "Look in another folder"}
+      emptyDescription={onboardingEmpty ? undefined : searchQuery ? "Nothing matches that name, email or message. Adjust your filters to widen it." : responseQueueActive ? "No reply is waiting on a human answer right now." : "No conversation fits this view. Switch folders or adjust your filters."}
       onResetView={onboardingEmpty ? undefined : () => { resetView(); setActiveTab("all"); setFilters({}); }} errorMessage={viewError ? "Conversations could not be loaded. Please try again." : undefined} onRetry={refreshView}
     />
   );
-  useEffect(() => {
-    if (!selectedConversation && conversationFocused) conversationListRef.current?.expand();
-  }, [selectedConversation, conversationFocused]);
   const threadPanel = (
     <ConversationThread conversation={selectedConversation || null} isActive={!singlePane || mobileThreadOpen}
-      isFocused={conversationFocused} onToggleFocus={singlePane ? undefined : () => {
-        if (conversationFocused) conversationListRef.current?.expand();
-        else conversationListRef.current?.collapse();
-      }}
-      onToggleContactDetails={() => { setShowAgentPanel(false); setShowContactDetails((show) => !show); }}
-      showContactDetails={showContactDetails} onSwitchConversation={openConversation}
+      onToggleContactDetails={() => { setShowAgentPanel(false); setShowContactDetails((show) => !(show && !showAgentPanel)); }}
+      showContactDetails={showContactDetails && !showAgentPanel} onSwitchConversation={openConversation}
       onConversationDeleted={() => { setSelectedConversationId(null); setMobileThreadOpen(false); }}
-      onToggleAgentPanel={() => { setShowAgentPanel(true); setShowContactDetails(true); }} showAgentPanel={showAgentPanel && showContactDetails}
+      onToggleAgentPanel={() => {
+        // A second click closes the agent; otherwise it always opens on the agent, never on lead details.
+        if (showAgentPanel && showContactDetails) { setShowContactDetails(false); return; }
+        setShowAgentPanel(true); setShowContactDetails(true);
+      }} showAgentPanel={showAgentPanel && showContactDetails}
+      onDone={selectedConversation ? () => markDone(selectedConversation) : undefined}
+      onSnooze={selectedConversation ? (until) => snoozeAndNext(selectedConversation.id, until) : undefined}
     />
   );
+  const sidePanel = selectedConversation && showContactDetails ? (
+    showAgentPanel ? (
+      <ConversationAgentPanel key={selectedConversation.id} conversation={selectedConversation}
+        contact={selectedConversation.contact || null} onClose={() => setShowContactDetails(false)} defaultTab="agent" />
+    ) : (
+      <ContactDetails contact={selectedConversation.contact || null} conversation={selectedConversation}
+        onClose={() => setShowContactDetails(false)} />
+    )
+  ) : null;
 
   return (
     <AppLayout
@@ -691,96 +707,31 @@ export default function Inbox() {
       <FeatureGate feature="messaging">
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           {/* Header */}
-          <div className={cn("shrink-0 border-b bg-background", (singlePane && mobileThreadOpen || conversationFocused && !singlePane) && "hidden")}>
-            {/* Row 1: Title + Actions */}
-            <div className="flex flex-wrap items-center justify-between gap-3 px-4 pt-3 pb-2">
-              <div className="flex w-full items-center gap-3 sm:w-auto">
-                <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">
-                  <InboxIcon className="h-5 w-5" />
-                </div>
-                <h1 className="text-xl font-bold">Inbox</h1>
-                {(unreadCount ?? 0) > 0 && (
-                  <Badge variant="destructive" className="h-5 px-1.5 text-xs">
-                    {(unreadCount ?? 0) > 99 ? "99+" : unreadCount}
-                  </Badge>
-                )}
-                <Button variant="cta" size="sm" className="ml-auto gap-1.5 sm:hidden" onClick={() => setNewConversationOpen(true)}>
-                  <Plus className="h-4 w-4" /> New Message
-                </Button>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  variant={responseQueueActive ? "secondary" : "outline"}
-                  size="sm"
-                  className="h-8"
-                  onClick={toggleResponseQueue}
-                  aria-pressed={responseQueueActive}
-                  title="Focus on replies that need a human response"
-                >
-                  <Reply className="h-4 w-4 mr-1.5" />
-                  {responseQueueActive ? "All received" : <><span className="sm:hidden">Reply queue</span><span className="hidden sm:inline">Response queue</span></>}
-                </Button>
-
-                {/* Triage Mode */}
-                <Button
-                  variant={triageActive ? "secondary" : "outline"}
-                  size="sm"
-                  className="h-8"
-                  onClick={() => {
-                    if (!triageActive && !responseQueueActive) toggleResponseQueue();
-                    setTriageActive((active) => !active);
-                  }}
-                  aria-pressed={triageActive}
-                  title="Review replies that need a human response"
-                >
-                  <Zap className="h-4 w-4 mr-1.5" />
-                  <span className="sm:hidden">Triage</span><span className="hidden sm:inline">Triage replies</span>
-                </Button>
-
-                {/* Autopilot Queue */}
-                <AutopilotQueuePanel
-                  onSelectConversation={(conversationId) => {
-                    openConversation(conversationId);
-                    setShowAgentPanel(true);
-                    setShowContactDetails(true);
-                  }}
-                />
-
-                {/* SLA Widget */}
-                <SLAWidget />
-
-                {/* New Conversation */}
-                <Button
-                  variant="cta"
-                  size="sm"
-                  className="hidden h-8 sm:inline-flex"
-                  onClick={() => setNewConversationOpen(true)}
-                >
-                  <Plus className="h-4 w-4 mr-1.5" />
-                  New Message
-                </Button>
-
-              </div>
-            </div>
-
-            {/* Folders, search and filter disclosure */}
-            <div className="flex flex-wrap items-center justify-between gap-2 px-4 pb-3">
+          <div className={cn("shrink-0 border-b bg-background", singlePane && mobileThreadOpen && "hidden")}>
+            {/* One row: title, views, search and the page's actions */}
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2.5">
+              <h1 className="text-lg font-semibold tracking-tight">Inbox</h1>
               <Tabs className="max-w-full overflow-x-auto"
-                value={activeTab}
+                value={responseQueueActive ? "needs_reply" : activeTab}
                 onValueChange={(v) => {
-                  setActiveTab(v as typeof activeTab);
                   setMobileThreadOpen(false);
-                  if (v !== "inbox") {
-                    if (responseQueueActive) {
-                      setFilters(responseQueueRestoreFilters ?? { status: ["open", "snoozed"] });
-                    }
+                  if (v === "needs_reply") {
+                    if (!responseQueueActive) toggleResponseQueue();
+                    return;
+                  }
+                  if (responseQueueActive) {
+                    setFilters(responseQueueRestoreFilters ?? { status: ["open", "snoozed"] });
                     setResponseQueueActive(false);
                     setResponseQueueRestoreFilters(null);
                   }
+                  setActiveTab(v as typeof activeTab);
                 }}
               >
                 <TabsList className="h-9">
+                  <TabsTrigger value="needs_reply" className="text-xs px-3" title="Replies that need a human answer, highest priority first">
+                    <Reply className="h-3 w-3 mr-1" />
+                    Needs reply
+                  </TabsTrigger>
                   <TabsTrigger value="inbox" className="text-xs px-3">
                     <MailCheck className="h-3 w-3 mr-1" />
                     Received
@@ -790,41 +741,29 @@ export default function Inbox() {
                       </Badge>
                     )}
                   </TabsTrigger>
-                  <TabsTrigger value="sent" className="text-xs px-3">
-                    <Send className="h-3 w-3 mr-1" />
-                    Sent
-                    {(sentCount ?? 0) > 0 && (
-                      <Badge variant="secondary" className="ml-1.5 h-4 px-1 text-[10px]">
-                        {sentCount}
-                      </Badge>
-                    )}
-                  </TabsTrigger>
-                  <TabsTrigger value="all" className="text-xs px-3">
-                    All
-                  </TabsTrigger>
-                  <div className="w-px h-4 bg-border mx-1" />
-                  <TabsTrigger value="favorites" className="text-xs px-3">
-                    <Star className="h-3 w-3 mr-1" />
-                    Favorites
-                    {favoritesCount > 0 && (
-                      <Badge variant="secondary" className="ml-1.5 h-4 px-1 text-[10px]">
-                        {favoritesCount}
-                      </Badge>
-                    )}
-                  </TabsTrigger>
+                  <TabsTrigger value="all" className="text-xs px-3">All</TabsTrigger>
                   <TabsTrigger value="mine" className="text-xs px-3">
                     <User className="h-3 w-3 mr-1" />
                     Mine
-
+                  </TabsTrigger>
+                  <TabsTrigger value="favorites" className="text-xs px-3">
+                    <Star className="h-3 w-3 mr-1" />
+                    Starred
+                    {favoritesCount > 0 && (
+                      <span className="ml-1.5 text-[10px] text-muted-foreground">{favoritesCount}</span>
+                    )}
+                  </TabsTrigger>
+                  <TabsTrigger value="sent" className="text-xs px-3">
+                    <Send className="h-3 w-3 mr-1" />
+                    Sent
                   </TabsTrigger>
                 </TabsList>
               </Tabs>
-              <div className="flex w-full min-w-0 items-center justify-end gap-2 lg:w-auto">
-                {/* Search */}
-                <div className="relative min-w-0 flex-1 sm:w-56 sm:flex-none">
+              <div className="flex min-w-0 flex-1 items-center justify-end gap-2">
+                <div className="relative min-w-0 flex-1 sm:max-w-xs">
                   <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
                   <Input
-                    placeholder="Search conversations..."
+                    placeholder="Search people, companies, messages"
                     className="h-9 pl-9 pr-9"
                     aria-label="Search conversations"
                     value={searchQuery}
@@ -850,18 +789,17 @@ export default function Inbox() {
                   <Filter className="h-3.5 w-3.5" /> Filters
                   {activeFilterCount > 0 && <Badge variant="secondary" className="h-5 px-1.5">{activeFilterCount}</Badge>}
                 </Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
+                <AutopilotQueuePanel
                   className="h-9 w-9"
-                  onClick={refreshView}
-                  disabled={viewRefreshing}
-                  aria-label="Refresh conversations"
-                  title="Refresh conversations"
-                >
-                  <RefreshCw
-                    className={`h-4 w-4 ${viewRefreshing ? "animate-spin" : ""}`}
-                  />
+                  onSelectConversation={(conversationId) => {
+                    openConversation(conversationId);
+                    setShowAgentPanel(true);
+                    setShowContactDetails(true);
+                  }}
+                />
+                <Button variant="outline" size="sm" className="h-9" aria-label="New message" onClick={() => setNewConversationOpen(true)}>
+                  <Plus className="h-4 w-4 sm:mr-1.5" />
+                  <span className="hidden sm:inline">New message</span>
                 </Button>
               </div>
             </div>
@@ -1209,17 +1147,31 @@ export default function Inbox() {
               </Select>
 
               <Button variant="ghost" size="sm" className="h-9 text-xs" onClick={resetView}>Reset filters</Button>
+              <div className="ml-auto flex items-center gap-1">
+                <SLAWidget />
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="h-8 w-8"
+                  onClick={refreshView}
+                  disabled={viewRefreshing}
+                  aria-label="Refresh conversations"
+                  title="Refresh conversations"
+                >
+                  <RefreshCw className={cn("h-4 w-4", viewRefreshing && "animate-spin")} />
+                </Button>
               {/* Keyboard help */}
               <Button
                 variant="ghost"
                 size="icon"
-                className="h-7 w-7 ml-auto"
+                className="h-7 w-7"
                 onClick={() => setKeyboardHelpOpen(true)}
                 aria-label="Show keyboard shortcuts"
                 title="Show keyboard shortcuts"
               >
                 <HelpCircle className="h-3.5 w-3.5 text-muted-foreground" />
               </Button>
+              </div>
             </div>
           </div>
 
@@ -1276,21 +1228,7 @@ export default function Inbox() {
 
           {/* Workspace */}
           <div className="min-h-0 flex-1 overflow-hidden">
-            {triageActive ? (
-              <TriageMode
-                conversations={filteredConversations}
-                onExit={() => setTriageActive(false)}
-                onConversationAction={(action, conversationId) => {
-                  if (action === 'close') {
-                    closeConversation.mutate(conversationId);
-                  } else if (action === 'snooze') {
-                    const until = new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString();
-                    snoozeConversation.mutate({ conversationId, until });
-                  }
-                  // 'skip' just advances — handled internally by TriageMode
-                }}
-              />
-            ) : singlePane ? (
+            {singlePane ? (
               <div className="flex h-full min-h-0 flex-col">
                 <div className={cn("min-h-0 flex-1", mobileThreadOpen && "hidden")}>{listPanel}</div>
                 <div className={cn("flex min-h-0 flex-1 flex-col", !mobileThreadOpen && "hidden")}>
@@ -1303,32 +1241,34 @@ export default function Inbox() {
                 </div>
               </div>
             ) : (
-              <ResizablePanelGroup direction="horizontal">
-                <ResizablePanel ref={conversationListRef} collapsible collapsedSize={0} onCollapse={() => setConversationFocused(true)} onExpand={() => setConversationFocused(false)} id="conversation-list" order={1} defaultSize={36} minSize={28} maxSize={48} className="min-w-0 overflow-hidden">
+              <ResizablePanelGroup direction="horizontal" autoSaveId="inbox-panes">
+                <ResizablePanel id="conversation-list" order={1} defaultSize={30} minSize={22} maxSize={45} className="min-w-0 overflow-hidden">
                   {listPanel}
                 </ResizablePanel>
-                <ResizableHandle withHandle className={conversationFocused ? "hidden" : undefined} />
-                <ResizablePanel id="message-thread" order={2} defaultSize={64} minSize={45} className="min-w-0">
+                <ResizableHandle withHandle />
+                <ResizablePanel id="message-thread" order={2} defaultSize={sidePanel ? 45 : 70} minSize={35} className="min-w-0">
                   {threadPanel}
                 </ResizablePanel>
+                {/* The agent and lead details sit beside the thread, so the message stays in view. */}
+                {sidePanel && (
+                  <>
+                    <ResizableHandle />
+                    <ResizablePanel id="side-panel" order={3} defaultSize={25} minSize={20} maxSize={40} className="min-w-0 border-l">
+                      {sidePanel}
+                    </ResizablePanel>
+                  </>
+                )}
               </ResizablePanelGroup>
             )}
           </div>
         </div>
 
-        <Sheet open={showContactDetails} onOpenChange={setShowContactDetails}>
+        {/* On small screens the side panel slides over the thread. */}
+        <Sheet open={singlePane && showContactDetails && !!selectedConversation} onOpenChange={setShowContactDetails}>
           <SheetContent className="flex w-full flex-col gap-0 p-0 sm:max-w-md [&>button]:hidden">
             <SheetTitle className="sr-only">{showAgentPanel ? "Conversation AI agent" : "Contact details"}</SheetTitle>
             <SheetDescription className="sr-only">Details and activity for the selected conversation.</SheetDescription>
-            <div className="min-h-0 flex-1">
-              {showAgentPanel && selectedConversation?.ai_enabled ? (
-                <ConversationAgentPanel key={selectedConversation.id} conversation={selectedConversation}
-                  contact={selectedConversation.contact || null} onClose={() => setShowContactDetails(false)} defaultTab="agent" />
-              ) : (
-                <ContactDetails contact={selectedConversation?.contact || null} conversation={selectedConversation || null}
-                  onClose={() => setShowContactDetails(false)} />
-              )}
-            </div>
+            <div className="min-h-0 flex-1">{sidePanel}</div>
           </SheetContent>
         </Sheet>
 

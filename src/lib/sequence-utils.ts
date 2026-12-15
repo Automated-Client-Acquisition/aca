@@ -60,6 +60,7 @@ export type SequenceNodeType =
   // Email Tool Handoff nodes (push to external email tools)
   | 'sendToSmartlead'
   | 'sendToInstantly'
+  | 'sendToPlusVibe'
   | 'sendToLeadConnector'
   | 'sendToZapMail'
 
@@ -89,9 +90,7 @@ export interface BaseNodeData {
   continueOnFailure?: boolean;
 }
 
-export interface StartNodeData extends BaseNodeData {
-  // No additional data for start node
-}
+export type StartNodeData = BaseNodeData;
 
 export interface ConnectionRequestNodeData extends BaseNodeData {
   message: string;
@@ -139,13 +138,9 @@ export interface ConditionNodeData extends BaseNodeData {
   withinDays?: number;
 }
 
-export interface ViewProfileNodeData extends BaseNodeData {
-  // No additional data
-}
+export type ViewProfileNodeData = BaseNodeData;
 
-export interface FollowNodeData extends BaseNodeData {
-  // No additional data
-}
+export type FollowNodeData = BaseNodeData;
 
 export interface LikePostNodeData extends BaseNodeData {
   likeCount: number; // How many recent posts to like (1-3)
@@ -168,9 +163,7 @@ export interface WarmupEngagementNodeData extends BaseNodeData {
   cooldownDays: number;
 }
 
-export interface EndNodeData extends BaseNodeData {
-  // No additional data
-}
+export type EndNodeData = BaseNodeData;
 
 // ============================================================================
 // NEW MULTI-CHANNEL NODE DATA INTERFACES
@@ -213,7 +206,7 @@ export interface ConditionChannelAvailableNodeData extends BaseNodeData {
   checkRegistration?: boolean; // Older WhatsApp nodes: check the number is registered
 }
 
-export type RouteChannel = 'linkedin' | 'email' | 'instagram' | 'whatsapp' | 'telegram' | 'sms';
+export type RouteChannel = 'linkedin' | 'email' | 'instagram' | 'whatsapp' | 'whatsapp_business' | 'telegram' | 'sms';
 
 export interface RouteByChannelNodeData extends BaseNodeData {
   /** Channels in priority order. Each lead goes down the first one it can be reached on. */
@@ -255,9 +248,16 @@ export const ROUTE_CHANNEL_OPTIONS: { value: RouteChannel; label: string; reach:
   { value: 'email', label: 'Email', reach: 'has an email' },
   { value: 'instagram', label: 'Instagram', reach: 'has an Instagram handle' },
   { value: 'whatsapp', label: 'WhatsApp', reach: 'has a phone number with its country code' },
+  { value: 'whatsapp_business', label: 'WhatsApp Business', reach: 'has a mobile number (needs a Twilio WhatsApp sender)' },
   { value: 'telegram', label: 'Telegram', reach: 'has a linked Telegram account' },
   { value: 'sms', label: 'SMS', reach: 'has a mobile number (needs a Twilio SMS sender)' },
 ];
+
+/** Channels a lead can arrive on through a trigger (WhatsApp Business is outbound-only routing). */
+export type EntryRouteChannel = Exclude<RouteChannel, 'whatsapp_business'>;
+export const ENTRY_CHANNEL_OPTIONS = ROUTE_CHANNEL_OPTIONS.filter(
+  (o): o is { value: EntryRouteChannel; label: string; reach: string } => o.value !== 'whatsapp_business',
+);
 
 /** Channels a "Sender connected" check or a Route by Channel sender rule can look at. */
 export const SENDER_CHECK_CHANNELS: RouteChannel[] = ['linkedin', 'instagram', 'whatsapp', 'telegram'];
@@ -326,9 +326,8 @@ export interface WhatsAppMessageNodeData extends BaseNodeData {
   llmTemperature?: number;
 }
 
-export interface WhatsAppCheckNumberNodeData extends BaseNodeData {
-  // No additional data - branches on registration status
-}
+// Branches on registration status.
+export type WhatsAppCheckNumberNodeData = BaseNodeData;
 
 // Instagram nodes
 export interface InstagramDmNodeData extends BaseNodeData {
@@ -344,9 +343,7 @@ export interface InstagramDmNodeData extends BaseNodeData {
   llmTemperature?: number;
 }
 
-export interface InstagramFollowNodeData extends BaseNodeData {
-  // No additional data
-}
+export type InstagramFollowNodeData = BaseNodeData;
 
 export interface InstagramLikePostNodeData extends BaseNodeData {
   likeCount: number; // How many recent posts to like (1-3)
@@ -447,13 +444,11 @@ export interface GenerateEmailsNodeData extends BaseNodeData {
   skipIfAlreadyGenerated: boolean;
 }
 
-export interface ConditionEnrichedNodeData extends BaseNodeData {
-  // No additional data — checks if enrichment_data exists on contact
-}
+// Checks whether enrichment_data exists on the contact.
+export type ConditionEnrichedNodeData = BaseNodeData;
 
-export interface ConditionAnalyzedNodeData extends BaseNodeData {
-  // No additional data — checks if analyzeContact action ran in this campaign
-}
+// Checks whether analyzeContact ran in this campaign.
+export type ConditionAnalyzedNodeData = BaseNodeData;
 
 export type VerifyEmailProvider = 'lite' | 'apify_million_verifier' | 'mailtester_ninja';
 
@@ -467,7 +462,18 @@ export interface VerifyEmailNodeData extends BaseNodeData {
 }
 
 export interface ConditionIcpScoreNodeData extends BaseNodeData {
-  /** Which score to gate on: company ICP fit, or decision-maker (right person) fit. */
+  /**
+   * Plain-language description of who passes ("Recruitment agency owners,
+   * 5-200 staff, US"). When set, AI checks the lead against it (same check
+   * and cache as the enrollment filter) and the product/score fields below
+   * are ignored. They remain for steps built before this existed.
+   */
+  fitText?: string;
+  /** Library ICP the text was started from, if any. */
+  icpId?: string | null;
+  /** Library product/service the description was started from. */
+  fitProductId?: string | null;
+  /** Legacy: which score to gate on: company ICP fit, or decision-maker (right person) fit. */
   scoreType?: 'icp' | 'dm';
   /** Product to score against. Falls back to the campaign's icp_product_id. */
   productId?: string;
@@ -831,12 +837,12 @@ export const NODE_TYPE_CONFIGS: Record<SequenceNodeType, NodeTypeConfig> = {
   },
 
   // ============================================================================
-  // EMAIL NODES (direct send via SMTP mailboxes)
+  // EMAIL NODES (retired: see RETIRED_NODE_TYPES)
   // ============================================================================
   email: {
     type: 'email',
     label: 'Send Email',
-    description: 'Send an email via your connected SMTP mailbox',
+    description: 'Retired. Use Enroll in Email Sequence to send email from a campaign.',
     icon: 'Mail',
     category: 'action',
     channel: 'email',
@@ -846,7 +852,7 @@ export const NODE_TYPE_CONFIGS: Record<SequenceNodeType, NodeTypeConfig> = {
   conditionEmailOpened: {
     type: 'conditionEmailOpened',
     label: 'If Email Opened',
-    description: 'Branch based on whether the email was opened',
+    description: 'Retired. Opens are tracked on email sequences.',
     icon: 'GitBranch',
     category: 'condition',
     channel: 'email',
@@ -855,7 +861,7 @@ export const NODE_TYPE_CONFIGS: Record<SequenceNodeType, NodeTypeConfig> = {
   conditionEmailClicked: {
     type: 'conditionEmailClicked',
     label: 'If Email Clicked',
-    description: 'Branch based on whether a link was clicked',
+    description: 'Retired. Clicks are tracked on email sequences.',
     icon: 'GitBranch',
     category: 'condition',
     channel: 'email',
@@ -997,6 +1003,16 @@ export const NODE_TYPE_CONFIGS: Record<SequenceNodeType, NodeTypeConfig> = {
     requiresIdentity: 'email',
     handles: { source: ['default'], target: true },
   },
+  sendToPlusVibe: {
+    type: 'sendToPlusVibe',
+    label: 'Send to PlusVibe',
+    description: 'Push lead with personalized email to PlusVibe campaign',
+    icon: 'Zap',
+    category: 'action',
+    channel: 'any',
+    requiresIdentity: 'email',
+    handles: { source: ['default'], target: true },
+  },
   sendToLeadConnector: {
     type: 'sendToLeadConnector',
     label: 'Send to LeadConnector',
@@ -1080,8 +1096,8 @@ export const NODE_TYPE_CONFIGS: Record<SequenceNodeType, NodeTypeConfig> = {
   },
   conditionIcpScore: {
     type: 'conditionIcpScore',
-    label: 'If ICP Score',
-    description: 'Branch on whether the contact\'s ICP fit score meets a threshold',
+    label: 'If ICP Fit',
+    description: 'Pass leads who match the people you describe, fail the rest',
     icon: 'Target',
     category: 'condition',
     channel: 'any',
@@ -1268,6 +1284,7 @@ export function createDefaultNodeData(type: SequenceNodeType): SequenceNodeData 
     // Email Tool Handoff nodes
     case 'sendToSmartlead':
     case 'sendToInstantly':
+    case 'sendToPlusVibe':
     case 'sendToLeadConnector':
       return {
         connectionId: undefined,
@@ -1324,8 +1341,7 @@ export function createDefaultNodeData(type: SequenceNodeType): SequenceNodeData 
       };
     case 'conditionIcpScore':
       return {
-        scoreType: 'icp',
-        productId: undefined,
+        fitText: '',
         minScore: 50,
       };
 
@@ -1385,6 +1401,26 @@ export function createEdge(
 }
 
 // Get available node types for adding (based on what's already in sequence and available channels)
+/**
+ * Steps a campaign can no longer add or run. The Email step sent through Unipile with
+ * no unsubscribe, suppression, bounce or threading checks (and manual bodies went out
+ * blank); nothing ever recorded opens or clicks for the two conditions. Email from a
+ * campaign goes through "Enroll in Email Sequence" (sendToZapMail), which runs on the
+ * sequence sender. Existing steps still render so they can be replaced.
+ * Findings: tasks/campaign-email-step-findings.md
+ */
+export const RETIRED_NODE_TYPES: ReadonlySet<SequenceNodeType> = new Set<SequenceNodeType>([
+  'email',
+  'conditionEmailOpened',
+  'conditionEmailClicked',
+]);
+
+export const RETIRED_EMAIL_STEP_MESSAGE =
+  'The Email step is retired. Replace it with "Enroll in Email Sequence" so the email goes out from your mailboxes with unsubscribe and bounce checks.';
+
+export const RETIRED_EMAIL_CONDITION_MESSAGE =
+  '"If email opened" and "If email clicked" never fire in a campaign. Remove the step and put open or click follow-ups in the email sequence.';
+
 export function getAvailableNodeTypes(
   existingNodes: SequenceNode[],
   availableChannels?: ChannelType[]
@@ -1403,8 +1439,8 @@ export function getAvailableNodeTypes(
       return false;
     }
 
-    // Don't show start in the add menu
-    if (type === 'start') {
+    // Don't show start or retired steps in the add menu
+    if (type === 'start' || RETIRED_NODE_TYPES.has(type)) {
       return false;
     }
 
@@ -1621,10 +1657,11 @@ export function validateSequence(
   );
   nodes.forEach((node) => {
     if (node.type !== 'conditionIcpScore') return;
-    const nodeProductId = (node.data as { productId?: string })?.productId;
-    if (!nodeProductId && !analyzeProductAvailable) {
+    const data = node.data as { productId?: string; fitText?: string };
+    if (data?.fitText?.trim()) return;
+    if (!data?.productId && !analyzeProductAvailable) {
       errors.push(
-        'An "If ICP Score" step has no product selected, and no "Analyze Contact" step provides one — every lead would be filtered out. Select a product on the ICP step.'
+        'An "If ICP Fit" step doesn\'t say who should pass, so every lead would go down Fail. Describe who should pass on that step.'
       );
     }
   });
@@ -1635,7 +1672,7 @@ export function validateSequence(
   const outreachNodeTypes = new Set<SequenceNodeType>([
     'connectionRequest', 'message', 'inmail', 'email',
     'whatsappMessage', 'instagramDm', 'telegramMessage', 'smsMessage', 'whatsappTemplate',
-    'sendToSmartlead', 'sendToInstantly', 'sendToLeadConnector', 'sendToZapMail',
+    'sendToSmartlead', 'sendToInstantly', 'sendToPlusVibe', 'sendToLeadConnector', 'sendToZapMail',
   ]);
   const hasOutreachNode = nodes.some((n) => outreachNodeTypes.has(n.type as SequenceNodeType));
   if (!hasOutreachNode && nodes.some((n) => n.type !== 'start' && n.type !== 'end')) {
@@ -1682,19 +1719,14 @@ export function validateSequence(
         errors.push('InMail node must have a message');
       }
     }
-    if (node.type === 'email') {
-      const data = node.data as EmailNodeData;
-      const isPromptMode = data.messageMode === 'prompt';
-      if (!data.subject) {
-        errors.push('Email node must have a subject');
-      }
-      if (isPromptMode) {
-        if (!data.prompt && (!data.promptVariations || data.promptVariations.length === 0)) {
-          errors.push('Email node must have an AI prompt');
-        }
-      } else if (!data.body && (!data.bodyVariations || data.bodyVariations.length === 0)) {
-        errors.push('Email node must have a body');
-      }
+    if (node.type === 'email' && !errors.includes(RETIRED_EMAIL_STEP_MESSAGE)) {
+      errors.push(RETIRED_EMAIL_STEP_MESSAGE);
+    }
+    if (
+      (node.type === 'conditionEmailOpened' || node.type === 'conditionEmailClicked') &&
+      !errors.includes(RETIRED_EMAIL_CONDITION_MESSAGE)
+    ) {
+      errors.push(RETIRED_EMAIL_CONDITION_MESSAGE);
     }
     if (node.type === 'whatsappTemplate' && !(node.data as WhatsAppTemplateNodeData).templateId) {
       errors.push('WhatsApp template node must have a template selected');
@@ -1713,7 +1745,7 @@ export function validateSequence(
       }
     }
     // Validate email tool handoff nodes
-    const emailToolNodeTypes = ['sendToSmartlead', 'sendToInstantly', 'sendToLeadConnector', 'sendToZapMail'];
+    const emailToolNodeTypes = ['sendToSmartlead', 'sendToInstantly', 'sendToPlusVibe', 'sendToLeadConnector', 'sendToZapMail'];
     if (emailToolNodeTypes.includes(node.type)) {
       const data = node.data as SendToEmailToolNodeData;
       // sendToZapMail in "existing" mode: needs sequence selected + prompt if template
@@ -1874,18 +1906,10 @@ export function validateNode(
   }
 
   if (nodeType === 'email') {
-    const data = node.data as EmailNodeData;
-    if (!data.subject) {
-      errors.push('Must have a subject');
-    }
-    const isPromptMode = data.messageMode === 'prompt';
-    if (isPromptMode) {
-      if (!data.prompt && (!data.promptVariations || data.promptVariations.length === 0)) {
-        errors.push('Must have an AI prompt');
-      }
-    } else if (!data.body && (!data.bodyVariations || data.bodyVariations.length === 0)) {
-      errors.push('Must have a body');
-    }
+    errors.push('Retired. Replace with Enroll in Email Sequence');
+  }
+  if (nodeType === 'conditionEmailOpened' || nodeType === 'conditionEmailClicked') {
+    errors.push('Retired. Remove this step');
   }
 
   // Multi-channel message nodes
@@ -1907,7 +1931,7 @@ export function validateNode(
   }
 
   // Email tool handoff nodes
-  const emailToolNodeTypes: SequenceNodeType[] = ['sendToSmartlead', 'sendToInstantly', 'sendToLeadConnector', 'sendToZapMail'];
+  const emailToolNodeTypes: SequenceNodeType[] = ['sendToSmartlead', 'sendToInstantly', 'sendToPlusVibe', 'sendToLeadConnector', 'sendToZapMail'];
   if (emailToolNodeTypes.includes(nodeType)) {
     const data = node.data as SendToEmailToolNodeData;
     // sendToZapMail in "existing" mode: needs sequence selected + prompt if template

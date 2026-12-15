@@ -29,6 +29,8 @@ export interface InboundEmailMessage {
   from_email: string;
   from_name: string;
   to_emails: string[];
+  /** Cc recipients (lowercased), for reply-all in the inbox. */
+  cc_emails?: string[];
   subject: string;
   text_body: string;
   html_body: string;
@@ -148,7 +150,7 @@ export async function fetchNewEmails(
         uid: true,
         envelope: true,
         source: true,
-      })) {
+      }, { uid: true })) {
         if (message.uid <= sinceUid) continue;
 
         try {
@@ -161,6 +163,12 @@ export async function fetchNewEmails(
 
           const toEmails = (env.to || [])
             .map((addr: any) => addr.address?.toLowerCase())
+            .filter(Boolean) as string[];
+
+          const ccEmails = (env.cc || [])
+
+            .map((addr: any) => addr.address?.toLowerCase())
+
             .filter(Boolean) as string[];
 
           const { text, html, attachments } = message.source
@@ -179,6 +187,7 @@ export async function fetchNewEmails(
             from_email: fromEmail,
             from_name: fromName,
             to_emails: toEmails,
+            cc_emails: ccEmails,
             subject: env.subject || '(no subject)',
             text_body: text,
             html_body: html,
@@ -275,7 +284,7 @@ export async function fetchSpamFolderEmails(
         uid: true,
         envelope: true,
         source: true,
-      })) {
+      }, { uid: true })) {
         if (message.uid <= sinceUid) continue;
 
         try {
@@ -284,6 +293,9 @@ export async function fetchSpamFolderEmails(
 
           const fromAddr = env.from?.[0];
           const toEmails = (env.to || [])
+            .map((addr: any) => addr.address?.toLowerCase())
+            .filter(Boolean) as string[];
+          const ccEmails = (env.cc || [])
             .map((addr: any) => addr.address?.toLowerCase())
             .filter(Boolean) as string[];
 
@@ -303,6 +315,7 @@ export async function fetchSpamFolderEmails(
             from_email: (fromAddr as any)?.address?.toLowerCase() || '',
             from_name: (fromAddr as any)?.name || '',
             to_emails: toEmails,
+            cc_emails: ccEmails,
             subject: env.subject || '(no subject)',
             text_body: text,
             html_body: html,
@@ -336,7 +349,9 @@ export async function fetchSpamFolderEmails(
 // stored credentials have changed since the failure, or (b) AUTH_RETRY_MS
 // has elapsed since the last attempt. 'dead' is reserved for connections
 // removed from the DB and pending teardown.
-export type ConnectionState = 'connecting' | 'idle' | 'fetching' | 'reconnecting' | 'auth_failed' | 'dead';
+// 'polled': over its host's IDLE cap, so it holds no connection and is checked with a
+// short connect → fetch → logout on each periodic fetch instead.
+export type ConnectionState = 'connecting' | 'idle' | 'fetching' | 'reconnecting' | 'auth_failed' | 'dead' | 'polled';
 
 // Retry an auth-failed connection after this long, even if creds appear
 // unchanged. Catches cases where Dovecot's password file rotated server-side
@@ -378,6 +393,7 @@ export interface PoolStats {
   fetching: number;
   reconnecting: number;
   dead: number;
+  polled: number;
 }
 
 export interface SyncResult {
@@ -435,7 +451,7 @@ export async function fetchFromClient(
       uid: true,
       envelope: true,
       source: true,
-    })) {
+    }, { uid: true })) {
       if (message.uid <= sinceUid) continue;
 
       try {
@@ -448,6 +464,12 @@ export async function fetchFromClient(
 
         const toEmails = (env.to || [])
           .map((addr: any) => addr.address?.toLowerCase())
+          .filter(Boolean) as string[];
+
+        const ccEmails = (env.cc || [])
+
+          .map((addr: any) => addr.address?.toLowerCase())
+
           .filter(Boolean) as string[];
 
         const { text, html, attachments } = message.source
@@ -466,6 +488,7 @@ export async function fetchFromClient(
           from_email: fromEmail,
           from_name: fromName,
           to_emails: toEmails,
+          cc_emails: ccEmails,
           subject: env.subject || '(no subject)',
           text_body: text,
           html_body: html,
@@ -485,6 +508,15 @@ export async function fetchFromClient(
 }
 
 const MAX_RECONNECT_ATTEMPTS = 10;
+// Shared hosts cap simultaneous IMAP connections per client IP and reset ALL of
+// them once it's crossed: o2switch sapin dropped all 39 of our IDLE sessions every
+// minute while granit held 18 fine. Keep at most this many IDLE sessions per host;
+// the rest are polled one at a time.
+const DEFAULT_MAX_IDLE_PER_HOST = 15;
+// Polled mailboxes run on their own timer: the main loop's periodic fetch only
+// fires once per cycle, and a cycle includes a serial Graph sweep of every M365
+// mailbox that can take many minutes.
+const POLL_INTERVAL_MS = 2 * 60 * 1000;
 const STAGGER_BATCH_SIZE = 10;
 const STAGGER_DELAY_MS = 1000;
 
@@ -495,18 +527,109 @@ export class ImapConnectionPool extends EventEmitter {
   private onAuthFailureReset?: AuthRecoveryHandler;
   private shuttingDown = false;
   private maxConnections: number;
+  private maxIdlePerHost: number;
+  private pollOnlyHosts: string[];
+  private pollTimer: NodeJS.Timeout | null = null;
+  private polling = false;
 
   constructor(opts: {
     onNewEmails: NewEmailsHandler;
     onAuthFailure: AuthFailureHandler;
     onAuthFailureReset?: AuthRecoveryHandler;
     maxConnections?: number;
+    maxIdlePerHost?: number;
+    /** Host suffixes that never get an IDLE session, only 2-minute polls (e.g. "o2switch.net"). */
+    pollOnlyHosts?: string[];
   }) {
     super();
     this.onNewEmails = opts.onNewEmails;
     this.onAuthFailure = opts.onAuthFailure;
     this.onAuthFailureReset = opts.onAuthFailureReset;
     this.maxConnections = opts.maxConnections || 250;
+    this.maxIdlePerHost = opts.maxIdlePerHost || DEFAULT_MAX_IDLE_PER_HOST;
+    this.pollOnlyHosts = (opts.pollOnlyHosts || []).map((h) => h.trim().toLowerCase()).filter(Boolean);
+    this.pollTimer = setInterval(() => { this.pollAll().catch(() => {}); }, POLL_INTERVAL_MS);
+  }
+
+  /** Check every polled mailbox once, one at a time (one extra session per host at most). */
+  async pollAll(): Promise<{ fetched: number; errors: number }> {
+    let fetched = 0;
+    let errors = 0;
+    if (this.polling || this.shuttingDown) return { fetched, errors };
+    this.polling = true;
+    try {
+      for (const [, conn] of [...this.connections]) {
+        if (this.shuttingDown) break;
+        if (conn.state !== 'polled' || !this.connections.has(conn.mailboxId)) continue;
+        try {
+          fetched += await this.pollConnection(conn);
+        } catch (err: any) {
+          errors++;
+          console.error(`[Pool] ${conn.emailAddress} poll failed:`, err.message);
+        }
+      }
+    } finally {
+      this.polling = false;
+    }
+    if (fetched > 0 || errors > 0) console.log(`[Pool] Polled mailboxes: ${fetched} emails, ${errors} errors`);
+    return { fetched, errors };
+  }
+
+  /** Whether another IDLE session to this host would cross the per-host cap. */
+  private hostIdleFull(host: string, except?: ManagedConnection): boolean {
+    const key = host.toLowerCase();
+    if (this.pollOnlyHosts.some((suffix) => key === suffix || key.endsWith(`.${suffix}`))) return true;
+    let held = 0;
+    for (const [, c] of this.connections) {
+      if (c === except) continue;
+      if (c.state === 'polled' || c.state === 'dead' || c.state === 'auth_failed') continue;
+      if (c.credentials.imap_host?.toLowerCase() === key) held++;
+    }
+    return held >= this.maxIdlePerHost;
+  }
+
+  /** Open a short-lived session, run fn, always log out. Used for polled mailboxes. */
+  private async withShortConnection<T>(conn: ManagedConnection, fn: (client: ImapFlow) => Promise<T>): Promise<T> {
+    const client = new ImapFlow({
+      host: conn.credentials.imap_host,
+      port: conn.credentials.imap_port || 993,
+      secure: true,
+      auth: { user: conn.credentials.imap_username, pass: conn.credentials.imap_password },
+      logger: false,
+      disableAutoIdle: true,
+      greetingTimeout: 15000,
+      socketTimeout: 60 * 1000,
+      tls: { rejectUnauthorized: false },
+    } as any);
+    client.on('error', () => { /* surfaced through the awaited calls below */ });
+    try {
+      await client.connect();
+      return await fn(client);
+    } finally {
+      try { await client.logout(); } catch { try { client.close(); } catch { /* ignore */ } }
+    }
+  }
+
+  /** One poll of a polled mailbox: fetch INBOX since lastUid. */
+  private async pollConnection(conn: ManagedConnection): Promise<number> {
+    try {
+      return await this.withShortConnection(conn, async (client) => {
+        const emails = await fetchFromClient(client, conn.lastUid);
+        if (emails.length > 0) {
+          const highestUid = emails[emails.length - 1].uid;
+          await this.onNewEmails(conn.mailboxId, emails, conn);
+          conn.lastUid = highestUid;
+        }
+        return emails.length;
+      });
+    } catch (err: any) {
+      if (err.authenticationFailed) {
+        conn.state = 'auth_failed';
+        conn.authFailedAt = Date.now();
+        await this.onAuthFailure(conn.mailboxId, conn, err);
+      }
+      throw err;
+    }
   }
 
   // --------------------------------------------------------------------------
@@ -554,9 +677,14 @@ export class ImapConnectionPool extends EventEmitter {
         `[Pool] ${conn.emailAddress} retrying auth (${credsChanged ? 'creds changed' : 'cooldown elapsed'})`,
       );
       conn.credentials = newCreds;
-      conn.state = 'connecting';
       conn.authFailedAt = null;
       conn.reconnectAttempts = 0;
+      if (this.hostIdleFull(newCreds.imap_host, conn)) {
+        conn.state = 'polled';
+        retried++;
+        continue;
+      }
+      conn.state = 'connecting';
       try {
         await this.connectAndIdle(conn);
         retried++;
@@ -622,6 +750,13 @@ export class ImapConnectionPool extends EventEmitter {
       pendingFetch: false,
       authFailedAt: null,
     };
+
+    if (this.hostIdleFull(credentials.imap_host)) {
+      conn.state = 'polled';
+      this.connections.set(mailbox.id, conn);
+      console.log(`[Pool] ${conn.emailAddress}: no IDLE slot on ${credentials.imap_host}, polling instead`);
+      return;
+    }
 
     this.connections.set(mailbox.id, conn);
 
@@ -874,6 +1009,7 @@ export class ImapConnectionPool extends EventEmitter {
 
     for (const [, conn] of this.connections) {
       if (this.shuttingDown) break;
+      // Polled mailboxes are handled by pollAll() on its own timer.
       if (conn.state !== 'idle' || !conn.client?.usable) continue;
 
       try {
@@ -932,6 +1068,19 @@ export class ImapConnectionPool extends EventEmitter {
 
     for (const [, conn] of this.connections) {
       if (this.shuttingDown) break;
+      if (conn.state === 'polled') {
+        try {
+          // scanSpamForConnection reads conn.client; lend it the short session.
+          const result = await this.withShortConnection(conn, async (client) => {
+            conn.client = client;
+            try { return await this.scanSpamForConnection(conn); } finally { conn.client = null; }
+          });
+          if (result) scanned++;
+        } catch {
+          errors++;
+        }
+        continue;
+      }
       if (conn.state !== 'idle' || !conn.client?.usable) continue;
 
       try {
@@ -988,7 +1137,7 @@ export class ImapConnectionPool extends EventEmitter {
         uid: true,
         envelope: true,
         source: true,
-      })) {
+      }, { uid: true })) {
         if (message.uid <= conn.lastJunkUid) continue;
 
         try {
@@ -997,6 +1146,9 @@ export class ImapConnectionPool extends EventEmitter {
 
           const fromAddr = env.from?.[0];
           const toEmails = (env.to || [])
+            .map((addr: any) => addr.address?.toLowerCase())
+            .filter(Boolean) as string[];
+          const ccEmails = (env.cc || [])
             .map((addr: any) => addr.address?.toLowerCase())
             .filter(Boolean) as string[];
 
@@ -1016,6 +1168,7 @@ export class ImapConnectionPool extends EventEmitter {
             from_email: (fromAddr as any)?.address?.toLowerCase() || '',
             from_name: (fromAddr as any)?.name || '',
             to_emails: toEmails,
+            cc_emails: ccEmails,
             subject: env.subject || '(no subject)',
             text_body: text,
             html_body: html,
@@ -1057,6 +1210,7 @@ export class ImapConnectionPool extends EventEmitter {
 
   async shutdown(timeoutMs = 10000): Promise<void> {
     this.shuttingDown = true;
+    if (this.pollTimer) { clearInterval(this.pollTimer); this.pollTimer = null; }
     console.log(`[Pool] Shutting down ${this.connections.size} connections...`);
 
     const logoutPromises: Promise<void>[] = [];
@@ -1091,7 +1245,7 @@ export class ImapConnectionPool extends EventEmitter {
   // --------------------------------------------------------------------------
 
   getStats(): PoolStats {
-    let connecting = 0, idle = 0, fetching = 0, reconnecting = 0, dead = 0;
+    let connecting = 0, idle = 0, fetching = 0, reconnecting = 0, dead = 0, polled = 0;
     for (const [, conn] of this.connections) {
       switch (conn.state) {
         case 'connecting': connecting++; break;
@@ -1099,9 +1253,10 @@ export class ImapConnectionPool extends EventEmitter {
         case 'fetching': fetching++; break;
         case 'reconnecting': reconnecting++; break;
         case 'dead': dead++; break;
+        case 'polled': polled++; break;
       }
     }
-    return { total: this.connections.size, connecting, idle, fetching, reconnecting, dead };
+    return { total: this.connections.size, connecting, idle, fetching, reconnecting, dead, polled };
   }
 
   getConnectionDetails(): Array<{

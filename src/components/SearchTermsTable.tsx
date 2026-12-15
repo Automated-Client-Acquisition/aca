@@ -20,7 +20,7 @@ import type { ColumnConfig } from "@/components/ColumnSelector";
 import type { ExportColumn } from "@/lib/exportUtils";
 import type { SortConfig } from "@/lib/tableUtils";
 import { loadColumnConfig, saveColumnConfig, sortData } from "@/lib/tableUtils";
-import { IdeasEmptyState } from "@/components/ideas/IdeasEmptyState";
+import { IdeasEmptyState, IdeasLoadError } from "@/components/ideas/IdeasEmptyState";
 import { BulkResearchScheduleDialog } from "@/components/BulkResearchScheduleDialog";
 import type { BulkScheduleTarget } from "@/hooks/useApplyResearchSchedules";
 import { useAuth } from "@/contexts/AuthContext";
@@ -32,7 +32,7 @@ interface SearchTermsTableProps {
 }
 
 export function SearchTermsTable({ onAdd, embedded = false }: SearchTermsTableProps) {
-  const { searchTerms, isLoading, deleteBulkSearchTerms, isDeletingBulk } = useSearchTerms();
+  const { searchTerms, isLoading, error, refetch, deleteBulkSearchTerms, isDeletingBulk } = useSearchTerms();
   const { activeScrapes } = useActiveScrapes();
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedSearchTerm, setSelectedSearchTerm] = useState<SearchTerm | null>(null);
@@ -266,6 +266,8 @@ export function SearchTermsTable({ onAdd, embedded = false }: SearchTermsTablePr
     );
   }
 
+  if (error && !searchTerms.length) return <IdeasLoadError type="search" onRetry={() => void refetch()} />;
+
   if (!searchTerms.length) {
     return <IdeasEmptyState type="search" onAdd={onAdd} />;
   }
@@ -306,8 +308,9 @@ export function SearchTermsTable({ onAdd, embedded = false }: SearchTermsTablePr
         </Button>
       </div>
       {filteredSearchTerms.length === 0 ? (
-        <div className="text-center py-12 text-muted-foreground">
-          <p>No search terms match your search.</p>
+        <div className="space-y-3 py-12 text-center">
+          <p className="text-sm text-muted-foreground">No searches match your filters.</p>
+          <Button variant="outline" size="sm" onClick={() => { setSearchQuery(""); setFilters({}); }}>Clear filters</Button>
         </div>
       ) : (
         <>

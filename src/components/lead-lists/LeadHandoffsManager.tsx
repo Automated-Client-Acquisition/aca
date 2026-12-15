@@ -50,6 +50,7 @@ const toolNames: Record<ToolType, string> = {
   smartlead: 'SmartLead',
   instantly: 'Instantly',
   successai: 'Success.ai',
+  plusvibe: 'PlusVibe',
 };
 
 export function LeadHandoffsManager({
@@ -240,6 +241,7 @@ export function LeadHandoffsManager({
                   <SelectItem value="smartlead">SmartLead</SelectItem>
                   <SelectItem value="instantly">Instantly</SelectItem>
                   <SelectItem value="successai">Success.ai</SelectItem>
+                  <SelectItem value="plusvibe">PlusVibe</SelectItem>
                 </SelectContent>
               </Select>
             </div>

@@ -102,7 +102,7 @@ export function ContextSection({ draft, onChange }: ContextSectionProps) {
                   {list.length === 0 ? (
                     <p className="text-xs text-amber-700 dark:text-amber-400">
                       The Brand Kit has no {KIND_LABEL[kind].toLowerCase()} yet.{" "}
-                      <Link to={`/assets?tab=${KIND_ASSETS_TAB[kind]}`} className="font-semibold underline underline-offset-2">
+                      <Link to={`/strategy/brand-kit?tab=${KIND_ASSETS_TAB[kind]}`} className="font-semibold underline underline-offset-2">
                         Add one
                       </Link>
                     </p>
@@ -135,7 +135,7 @@ export function ContextSection({ draft, onChange }: ContextSectionProps) {
         })}
       </div>
       <p className="text-xs text-muted-foreground">
-        Defaults come from the <Link to="/assets" className="underline underline-offset-2">Brand Kit</Link>. Each run can still swap them.
+        Defaults come from the <Link to="/strategy/brand-kit" className="underline underline-offset-2">Brand Kit</Link>. Each run can still swap them.
         {guided && " If relevant means the AI only brings it up when the topic fits."}
       </p>
     </>

@@ -32,10 +32,20 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
+const OPEN_KEY = "aca:checklist-open";
+
 export function FloatingChecklist() {
   const navigate = useNavigate();
   const isOnboardingRoute = useLocation().pathname.startsWith("/onboarding");
-  const [isOpen, setIsOpen] = useState(true);
+  // Open by default it sat over the right-hand columns of every table. It now
+  // starts as a small pill and remembers whether the customer opened it.
+  const [isOpen, setIsOpenState] = useState(() => {
+    try { return localStorage.getItem(OPEN_KEY) === "1"; } catch { return false; }
+  });
+  const setIsOpen = (open: boolean) => {
+    setIsOpenState(open);
+    try { localStorage.setItem(OPEN_KEY, open ? "1" : "0"); } catch { /* optional */ }
+  };
   const [showDismissDialog, setShowDismissDialog] = useState(false);
   const {
     items,
@@ -95,8 +105,25 @@ export function FloatingChecklist() {
   const outreachItems = items.filter((i) => i.category === "outreach");
   const integrationItems = items.filter((i) => i.category === "integration");
 
+  if (!isOpen) {
+    return (
+      <button
+        type="button"
+        onClick={() => setIsOpen(true)}
+        className="fixed bottom-24 right-5 z-50 flex items-center gap-2 rounded-full border bg-card py-1.5 pl-1.5 pr-3.5 shadow-lg transition-colors hover:bg-muted animate-in fade-in slide-in-from-bottom-4 duration-500 [body:has([data-table-column-editor])_&]:hidden"
+        aria-label={`Getting started, ${completedCount} of ${totalCount} done. Open the checklist`}
+      >
+        <span className="rounded-full bg-primary/10 p-1.5">
+          <ListChecks className="h-4 w-4 text-primary" />
+        </span>
+        <span className="text-sm font-medium">Getting started</span>
+        <span className="text-xs tabular-nums text-muted-foreground">{completedCount}/{totalCount}</span>
+      </button>
+    );
+  }
+
   return (
-    <div className="fixed bottom-4 right-4 z-50 w-80 animate-in fade-in slide-in-from-bottom-4 duration-500">
+    <div className="fixed bottom-24 right-5 z-50 w-80 animate-in fade-in slide-in-from-bottom-4 duration-500 [body:has([data-table-column-editor])_&]:hidden">
       <Card className="shadow-lg border-2">
           <Collapsible open={isOpen} onOpenChange={setIsOpen}>
             {/* Header */}
@@ -107,7 +134,7 @@ export function FloatingChecklist() {
                     <ListChecks className="h-4 w-4 text-primary" />
                   </div>
                   <div className="text-left">
-                    <p className="text-sm font-medium">Getting Started</p>
+                    <p className="text-sm font-medium">Getting started</p>
                     <p className="text-xs text-muted-foreground">
                       {completedCount}/{totalCount} complete
                     </p>
@@ -143,61 +170,27 @@ export function FloatingChecklist() {
 
             <CollapsibleContent>
               <div className="px-3 pb-3 max-h-96 overflow-y-auto">
-                {/* Required Setup Section */}
-                <div className="space-y-1">
-                  <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider py-1">
-                    Required
-                  </p>
-                  {setupItems.map((item) => (
-                    <ChecklistItemRow
-                      key={item.id}
-                      item={item}
-                      onClick={() => handleItemClick(item)}
-                    />
+                {[
+                  { title: "Start here", items: setupItems },
+                  { title: "Get started", items: contentItems },
+                  { title: "Outreach", items: outreachItems },
+                  { title: "Optional", items: integrationItems },
+                ]
+                  .filter((section) => section.items.length > 0)
+                  .map((section, i) => (
+                    <div key={section.title} className={cn("space-y-1", i > 0 && "mt-3")}>
+                      <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider py-1">
+                        {section.title}
+                      </p>
+                      {section.items.map((item) => (
+                        <ChecklistItemRow
+                          key={item.id}
+                          item={item}
+                          onClick={() => handleItemClick(item)}
+                        />
+                      ))}
+                    </div>
                   ))}
-                </div>
-
-                {/* Content Section */}
-                <div className="space-y-1 mt-3">
-                  <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider py-1">
-                    Get Started
-                  </p>
-                  {contentItems.map((item) => (
-                    <ChecklistItemRow
-                      key={item.id}
-                      item={item}
-                      onClick={() => handleItemClick(item)}
-                    />
-                  ))}
-                </div>
-
-                {/* Outreach Section */}
-                <div className="space-y-1 mt-3">
-                  <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider py-1">
-                    Outreach
-                  </p>
-                  {outreachItems.map((item) => (
-                    <ChecklistItemRow
-                      key={item.id}
-                      item={item}
-                      onClick={() => handleItemClick(item)}
-                    />
-                  ))}
-                </div>
-
-                {/* Integrations Section */}
-                <div className="space-y-1 mt-3">
-                  <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider py-1">
-                    Optional
-                  </p>
-                  {integrationItems.map((item) => (
-                    <ChecklistItemRow
-                      key={item.id}
-                      item={item}
-                      onClick={() => handleItemClick(item)}
-                    />
-                  ))}
-                </div>
               </div>
             </CollapsibleContent>
           </Collapsible>

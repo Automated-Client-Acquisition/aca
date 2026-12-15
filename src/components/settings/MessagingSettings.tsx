@@ -2,7 +2,8 @@ import { TwilioSendersCard } from "@/components/settings/TwilioSendersCard";
 import { WhatsAppTemplatesCard } from "@/components/settings/WhatsAppTemplatesCard";
 import { useTwilioConnections } from "@/hooks/useMessagingSenders";
 import { MessagingFunnelCard } from "@/components/campaigns/MessagingFunnelCard";
-import { DbrCampaignCard } from "@/components/settings/DbrCampaignCard";
+import { UsTextingRegistrationCard } from "@/components/settings/UsTextingRegistrationCard";
+import { WhatsAppOnboardingCard } from "@/components/settings/WhatsAppOnboardingCard";
 
 export function MessagingSettings() {
   const { data: connections = [] } = useTwilioConnections();
@@ -16,8 +17,9 @@ export function MessagingSettings() {
       </div>
       <MessagingFunnelCard title="Results across campaigns" />
       <TwilioSendersCard />
+      <UsTextingRegistrationCard />
+      <WhatsAppOnboardingCard />
       <WhatsAppTemplatesCard connected={connections.length > 0} />
-      <DbrCampaignCard connected={connections.length > 0} />
     </div>
   );
 }

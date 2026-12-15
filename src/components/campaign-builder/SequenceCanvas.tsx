@@ -61,6 +61,7 @@ import {
   // Integration/Handoff
   SendToSmartleadNode,
   SendToInstantlyNode,
+  SendToPlusVibeNode,
   SendToLeadConnectorNode,
   SendToZapMailNode,
   // Enrichment
@@ -85,12 +86,15 @@ import {
 import { SequenceEdge } from "@/components/campaign-builder/edges/SequenceEdge";
 import { NodeTypeMenuContent } from "@/components/campaign-builder/NodeTypeMenuContent";
 import { Button } from "@/components/ui/button";
-import { Sparkles, Copy, Trash2, GitBranch, Minus, Plus, Scan, Map as MapIcon } from "lucide-react";
+import { Sparkles, Copy, Trash2, GitBranch, Minus, Plus, Scan, Map as MapIcon, ClipboardPaste, CopyPlus } from "lucide-react";
+import { toast } from "sonner";
 import { computeAutoLayout, animateToLayout } from "@/lib/auto-layout";
 import { SequenceCanvasContext, type SequenceCanvasActions } from "@/components/campaign-builder/SequenceCanvasContext";
 import { cn } from "@/lib/utils";
+import { GlyphTile } from "@/components/glyphs/GlyphTile";
+import { CONCEPTS } from "@/components/glyphs/concepts";
 import type { NodeValidation } from "@/components/campaign-builder/nodes/BaseNode";
-import { NODE_TYPE_CONFIGS, type SequenceNode, type SequenceEdge as SequenceEdgeType, type SequenceNodeType, type GoToNodeData } from "@/lib/sequence-utils";
+import { NODE_TYPE_CONFIGS, getNodeSourceHandles, type SequenceNode, type SequenceEdge as SequenceEdgeType, type SequenceNodeType, type GoToNodeData } from "@/lib/sequence-utils";
 
 // Define node types — uses a Proxy so that any unrecognised type (e.g. a
 // deleted node type still stored in the DB) falls back to UnknownNode
@@ -149,6 +153,7 @@ const _nodeTypes = {
   // Integration/Handoff
   sendToSmartlead: SendToSmartleadNode,
   sendToInstantly: SendToInstantlyNode,
+  sendToPlusVibe: SendToPlusVibeNode,
   sendToLeadConnector: SendToLeadConnectorNode,
   sendToZapMail: SendToZapMailNode,
 
@@ -216,6 +221,12 @@ interface SequenceCanvasProps {
   onInsertNodeOnEdge?: (type: SequenceNodeType, edgeId: string) => void;
   onDuplicateNode?: (nodeId: string) => void;
   onDuplicateBranch?: (nodeId: string) => void;
+  /** Copy a step and its downstream steps; returns how many were copied. */
+  onCopyBranch?: (nodeId: string) => number;
+  /** Paste the copied branch under a step's outcome; returns how many were pasted. */
+  onPasteBranch?: (from: { nodeId: string; handleId?: string }) => number;
+  /** Steps on the branch clipboard (0 = nothing to paste). */
+  branchClipboardSize?: number;
   onDeleteNode?: (nodeId: string) => void;
   nodeValidation?: Map<string, NodeValidation>;
 }
@@ -232,6 +243,9 @@ function SequenceCanvasInner({
   onInsertNodeOnEdge,
   onDuplicateNode,
   onDuplicateBranch,
+  onCopyBranch,
+  onPasteBranch,
+  branchClipboardSize = 0,
   onDeleteNode,
   nodeValidation,
 }: SequenceCanvasProps) {
@@ -814,6 +828,11 @@ function SequenceCanvasInner({
   useEffect(() => {
     if (isSyncingRef.current) return;
     if (!pendingPropagateNodesRef.current) return;
+    // The sync effect above has queued React Flow's update to the parent's
+    // steps, but this commit still sees the previous list. Writing it back
+    // would undo a multi-step add (paste, duplicate branch) and the two lists
+    // would swap forever. Wait for the render where the step lists match.
+    if (nodes.length !== initialNodes.length || nodes.some((node, index) => node.id !== initialNodes[index].id)) return;
     pendingPropagateNodesRef.current = false;
 
     const parentDataById = new Map(
@@ -995,6 +1014,28 @@ function SequenceCanvasInner({
         }
         return;
       }
+      if (mod && !event.shiftKey && event.key.toLowerCase() === "c" && editableStep && onCopyBranch) {
+        // Leave real text selections to the browser.
+        if (window.getSelection()?.toString()) return;
+        event.preventDefault();
+        const count = onCopyBranch(selectedId!);
+        if (count) toast.success(`Copied ${count} step${count === 1 ? "" : "s"}`, { description: "Paste with ⌘V on a step, or from any + menu." });
+        return;
+      }
+      if (mod && !event.shiftKey && event.key.toLowerCase() === "v" && selectedId && onPasteBranch && branchClipboardSize) {
+        event.preventDefault();
+        const node = nodesRef.current.find(step => step.id === selectedId);
+        if (!node || node.type === "goTo") return;
+        const used = new Set(edgesRef.current.filter(edge => edge.source === selectedId).map(edge => edge.sourceHandle || "default"));
+        const free = getNodeSourceHandles(node as unknown as SequenceNode).find(handle => !used.has(handle));
+        if (!free) {
+          toast.error("Every outcome of this step is already connected", { description: "Use a + button on a free outcome, or select another step." });
+          return;
+        }
+        const count = onPasteBranch({ nodeId: selectedId, handleId: free });
+        if (count) toast.success(`Pasted ${count} step${count === 1 ? "" : "s"}`);
+        return;
+      }
       if (mod && !event.shiftKey && event.key.toLowerCase() === "d" && editableStep && onDuplicateNode) {
         event.preventDefault();
         onDuplicateNode(selectedId!);
@@ -1007,7 +1048,7 @@ function SequenceCanvasInner({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [dropMenu, contextMenu, onDeleteNode, onDuplicateNode, onNodeSelect, stableDeleteEdge, fitView]);
+  }, [dropMenu, contextMenu, onDeleteNode, onDuplicateNode, onCopyBranch, onPasteBranch, branchClipboardSize, onNodeSelect, stableDeleteEdge, fitView]);
 
   const showAutoLayoutButton = useMemo(() => nodes.length > 1, [nodes.length]);
   const showEmptyHint = useMemo(() => nodes.length <= 1, [nodes.length]);
@@ -1043,9 +1084,9 @@ function SequenceCanvasInner({
           type: "sequenceEdge",
           markerEnd: EDGE_MARKER,
         }}
-        className="bg-[#faf8f2] dark:bg-background [&_.react-flow__edge:focus-visible_.react-flow__edge-path]:!stroke-amber-500"
+        className="bg-background [&_.react-flow__edge:focus-visible_.react-flow__edge-path]:!stroke-primary"
       >
-        <Background gap={16} size={1.4} color="hsl(var(--muted-foreground) / 0.32)" />
+        <Background gap={20} size={1} />
         <Panel position="bottom-center" className="!mb-4">
           <div className="flex items-center gap-0.5 rounded-lg border bg-card/95 p-1 shadow-sm backdrop-blur" role="toolbar" aria-label="Canvas view">
             <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => void zoomOut({ duration: 150 })} title="Zoom out" aria-label="Zoom out">
@@ -1091,7 +1132,8 @@ function SequenceCanvasInner({
       {/* Empty canvas guidance */}
       {showEmptyHint && (
         <div className="absolute inset-0 z-[5] flex items-center justify-center pointer-events-none">
-          <div className="text-center text-muted-foreground/60 -mt-16">
+          <div className="flex flex-col items-center text-center text-muted-foreground/70 -mt-36">
+            <GlyphTile glyph={CONCEPTS.sequences.glyph} tone={CONCEPTS.sequences.tone} size="sm" variant="soft" className="mb-3 opacity-80" />
             <p className="text-sm font-medium">Click + under Campaign Start to add your first step</p>
             <p className="text-xs mt-1">Or use the "Add step" button in the toolbar</p>
           </div>
@@ -1105,6 +1147,26 @@ function SequenceCanvasInner({
           style={{ left: Math.max(8, Math.min(dropMenu.x, window.innerWidth - 224)), top: Math.max(8, Math.min(dropMenu.y, window.innerHeight - 336)) }}
         >
           <div className="w-52 p-1.5 max-h-80 overflow-y-auto rounded-md border bg-popover text-popover-foreground shadow-md animate-in fade-in-0 zoom-in-95">
+            {!dropMenu.insertEdgeId && connectStartRef.current && onPasteBranch && branchClipboardSize > 0 && (
+              <>
+                <button
+                  type="button"
+                  className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm font-medium hover:bg-accent"
+                  onClick={() => {
+                    const from = connectStartRef.current;
+                    setDropMenu(null);
+                    connectStartRef.current = null;
+                    if (!from) return;
+                    const count = onPasteBranch(from);
+                    if (count) toast.success(`Pasted ${count} step${count === 1 ? "" : "s"}`);
+                  }}
+                >
+                  <ClipboardPaste className="h-4 w-4 shrink-0 text-amber-600" />
+                  <span className="truncate">Paste branch ({branchClipboardSize} step{branchClipboardSize === 1 ? "" : "s"})</span>
+                </button>
+                <div className="my-1 h-px bg-border" />
+              </>
+            )}
             <NodeTypeMenuContent
               existingNodes={initialNodes}
               onAddNode={handleDropMenuSelect}
@@ -1147,7 +1209,21 @@ function SequenceCanvasInner({
                 Duplicate Branch
               </button>
             )}
-            {(onDuplicateNode || onDuplicateBranch) && onDeleteNode && (
+            {onCopyBranch && (
+              <button
+                type="button"
+                className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-sm hover:bg-accent hover:text-accent-foreground cursor-pointer"
+                onClick={() => {
+                  const count = onCopyBranch(contextMenu.nodeId);
+                  setContextMenu(null);
+                  if (count) toast.success(`Copied ${count} step${count === 1 ? "" : "s"}`, { description: "Paste from any + menu, here or in another campaign." });
+                }}
+              >
+                <CopyPlus className="h-4 w-4" />
+                Copy Branch
+              </button>
+            )}
+            {(onDuplicateNode || onDuplicateBranch || onCopyBranch) && onDeleteNode && (
               <div className="my-1 h-px bg-border" />
             )}
             {onDeleteNode && (

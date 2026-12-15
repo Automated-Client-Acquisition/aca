@@ -360,9 +360,9 @@ export function LibraryStepTemplate({
               : `Create ${libraryLabel.toLowerCase()} in the Assets section first`}
           </p>
           {!searchQuery && (
-            <Button variant="outline" onClick={() => navigate("/assets")}>
+            <Button variant="outline" onClick={() => navigate("/strategy/brand-kit")}>
               <ExternalLink className="h-4 w-4 mr-2" />
-              Go to Assets
+              Open the Brand Kit
             </Button>
           )}
         </Card>

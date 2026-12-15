@@ -17,6 +17,14 @@ export interface FilterOptions {
   detectedTechnologies: string[];
 }
 
+/** Distinct values across the whole org, from get_contact_filter_values. */
+interface WholeOrgFilterValues {
+  industries?: string[];
+  countries?: string[];
+  seniorities?: string[];
+  departments?: string[];
+}
+
 // Predefined options for seniority levels (Apollo standard values)
 export const SENIORITY_OPTIONS = [
   { value: "owner", label: "Owner" },
@@ -132,13 +140,28 @@ export function useFilterOptions() {
       // timeout. Ordering by the same indexed column keeps this a bounded
       // index scan regardless of org size (~250ms worst case observed on a
       // 774k-row org, vs. 5-11s/timeout unordered).
-      const { data: contacts, error } = await supabase
-        .from("crm_contacts")
-        .select("enrichment_data, country, city")
-        .eq("organization_id", currentOrganization.id)
-        .not("enrichment_data", "is", null)
-        .order("first_seen_at", { ascending: false })
-        .limit(5000); // Reasonable limit for option extraction
+      // Industry, country, seniority and department come from the whole org via
+      // an index skip scan (get_contact_filter_values). The sample below only
+      // fills city and technologies, which have no index of that shape, and is
+      // the fallback if the RPC fails.
+      const [{ data: contacts, error }, wholeOrg] = await Promise.all([
+        supabase
+          .from("crm_contacts")
+          .select("enrichment_data, country, city")
+          .eq("organization_id", currentOrganization.id)
+          .not("enrichment_data", "is", null)
+          .order("first_seen_at", { ascending: false })
+          .limit(5000), // Reasonable limit for option extraction
+        supabase
+          .rpc("get_contact_filter_values" as never, { p_organization_id: currentOrganization.id } as never)
+          .then(
+            ({ data, error: rpcError }) => {
+              if (rpcError) console.warn("get_contact_filter_values failed, using sample:", rpcError.message);
+              return (rpcError ? null : data) as WholeOrgFilterValues | null;
+            },
+            () => null
+          ),
+      ]);
 
       if (error) {
         console.error("Error fetching filter options:", error);
@@ -153,6 +176,11 @@ export function useFilterOptions() {
       const cities = new Set<string>();
       const technologies = new Set<string>();
       const detectedTechnologies = new Set<string>();
+
+      for (const v of wholeOrg?.industries ?? []) industries.add(v);
+      for (const v of wholeOrg?.countries ?? []) countries.add(v);
+      for (const v of wholeOrg?.seniorities ?? []) seniorities.add(v);
+      for (const v of wholeOrg?.departments ?? []) departments.add(v);
 
       for (const contact of contacts || []) {
         const enrichment = contact.enrichment_data as Record<string, unknown> | null;

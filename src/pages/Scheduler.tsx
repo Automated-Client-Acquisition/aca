@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   DndContext,
@@ -37,44 +37,33 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { AppLayout } from "@/components/AppLayout";
+import { HubNav } from "@/components/hub/HubNav";
+import { PageHeader } from "@/components/PageHeader";
 import { UserProfileMenu } from "@/components/UserProfileMenu";
 import { UpgradePrompt } from "@/components/UpgradePrompt";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
 import { cn } from "@/lib/utils";
 import { useFeatureAccess } from "@/hooks/useFeatureAccess";
-import { useConnectedAccounts } from "@/hooks/useConnectedAccounts";
 import { useAutopilots } from "@/hooks/useAutopilots";
 import {
-  useAgentPlan,
   useApprovePosts,
   useAutopilotHealth,
-  useNativeDestinations,
   useDeletePosts,
+  usePublishingAccounts,
   useReschedulePost,
   useRetryPosts,
   useSchedulerAttention,
   useSchedulerPosts,
 } from "@/hooks/useScheduler";
 import { projectPosts } from "@/lib/autopilot-schedule";
-import { buildInsights, isSocialPlatform, normPlatform, ruleFor, withoutGhlTwins, type Insight, type SchedulerPost } from "@/lib/scheduler";
+import { buildInsights, isSocialPlatform, normPlatform, ruleFor, type Insight, type SchedulerPost } from "@/lib/scheduler";
 import { WeekView, type Projection } from "@/components/scheduler/WeekView";
 import { MonthView } from "@/components/scheduler/MonthView";
 import { ListView, type ListTab } from "@/components/scheduler/ListView";
 import { PostComposer, type ComposerPrefill } from "@/components/scheduler/PostComposer";
-import { AgentBar, type PlanCommand } from "@/components/scheduler/AgentBar";
 import { BriefingPanel } from "@/components/scheduler/BriefingPanel";
 import { PostCardGhost } from "@/components/scheduler/PostCard";
 import { PlatformGlyph } from "@/components/scheduler/PlatformGlyph";
@@ -137,24 +126,24 @@ export default function Scheduler() {
   const step = (dir: 1 | -1) => setAnchor(view === "month" ? addMonths(anchor, dir) : addWeeks(anchor, dir));
 
   // ---- Data --------------------------------------------------------------
-  const { accounts: ghlAndOtherAccounts, isLoading: accountsLoading } = useConnectedAccounts();
-  // Native LinkedIn (Unipile) first: ACA publishes those itself, the rest go through GHL.
-  const { data: nativeAccounts = [] } = useNativeDestinations();
-  const allAccounts = useMemo(() => [...nativeAccounts, ...ghlAndOtherAccounts], [nativeAccounts, ghlAndOtherAccounts]);
-  // What can be picked: a GHL copy of an account also connected through Zernio is
+  // What can be picked: a GHL copy of an account also connected through Zernio or natively (LinkedIn) is
   // left out, or a post to "all accounts" would go out twice. Posts already on a
   // GHL copy still show and edit (accountsById keeps every account).
-  const { offered: accounts, replacedBy } = useMemo(
-    () => withoutGhlTwins(allAccounts.filter((a) => isSocialPlatform(a.platform))),
-    [allAccounts],
-  );
+  const { all: allAccounts, offered, replacedBy, isLoading: accountsLoading } = usePublishingAccounts();
+  const accounts = useMemo(() => offered.filter((a) => isSocialPlatform(a.platform)), [offered]);
   const accountsById = useMemo(() => new Map(allAccounts.map((a) => [a.id, a])), [allAccounts]);
   const { data: rangePosts = [], isLoading, isFetching, refetch } = useSchedulerPosts(rangeStart, rangeEnd);
   const [horizon] = useState(() => [new Date(Date.now() - 3600_000), addDays(new Date(), 16)] as const);
   const { data: horizonPosts = [] } = useSchedulerPosts(horizon[0], horizon[1]);
   const { data: attention } = useSchedulerAttention();
   const { data: autopilots = [] } = useAutopilots();
-  const activeAutopilots = useMemo(() => autopilots.filter((a) => a.status === "active").map((a) => ({ id: a.id, name: a.name })), [autopilots]);
+  // Only pipeline autopilots can stall on ideas or approval: a slot autopilot opens
+  // its slots regardless (without an idea if the pool is empty), and the briefing
+  // tracks its open and skipped slots instead.
+  const activeAutopilots = useMemo(
+    () => autopilots.filter((a) => a.status === "active" && a.engine !== "slots").map((a) => ({ id: a.id, name: a.name })),
+    [autopilots],
+  );
   const { data: stalled = [] } = useAutopilotHealth(activeAutopilots);
   const stalledById = useMemo(
     () => new Map(stalled.map((s) => [s.id, s.reason === "no_ideas" ? "Out of ideas" : "Approval failing"])),
@@ -203,7 +192,6 @@ export default function Scheduler() {
     [horizonPosts, attention],
   );
 
-  const proposals = useMemo(() => (attention?.drafts ?? []).filter((p) => p.origin === "agent"), [attention]);
   const insights = useMemo(
     () =>
       buildInsights({
@@ -215,8 +203,11 @@ export default function Scheduler() {
         draftsAhead: attention?.drafts ?? [],
         projections,
         stalled,
+        openSlots: horizonPosts.filter((p) => p.status === "open"),
+        skippedRecent: attention?.skipped ?? [],
+        accountName: (id) => accountsById.get(id)?.name,
       }),
-    [rangePosts, rangeStart, rangeEnd, accounts.length, accountsLoading, attention, view, now, projections, stalled],
+    [rangePosts, rangeStart, rangeEnd, accounts.length, accountsLoading, attention, view, now, projections, stalled, horizonPosts, accountsById],
   );
 
   // ---- Mutations ---------------------------------------------------------
@@ -224,7 +215,6 @@ export default function Scheduler() {
   const approve = useApprovePosts();
   const retry = useRetryPosts();
   const remove = useDeletePosts();
-  const plan = useAgentPlan();
 
   // ---- Composer ----------------------------------------------------------
   const [composer, setComposer] = useState<{ open: boolean; post: SchedulerPost | null; at: Date | null; prefill: ComposerPrefill | null }>({
@@ -236,6 +226,11 @@ export default function Scheduler() {
   const openComposer = useCallback((opts: { post?: SchedulerPost; at?: Date; prefill?: ComposerPrefill } = {}) => {
     setComposer({ open: true, post: opts.post ?? null, at: opts.at ?? null, prefill: opts.prefill ?? null });
   }, []);
+  useEffect(() => {
+    if (params.get("compose") !== "1" || !canPublish) return;
+    openComposer();
+    setParams((current) => { current.delete("compose"); return current; }, { replace: true });
+  }, [canPublish, openComposer, params, setParams]);
   // A published post's stats keep updating while it's open: show the latest copy of it.
   const composerPost = useMemo(() => {
     const opened = composer.post;
@@ -243,45 +238,7 @@ export default function Scheduler() {
     return rangePosts.find((p) => p.key === opened.key) ?? opened;
   }, [composer.post, rangePosts]);
 
-  // ---- Agent -------------------------------------------------------------
-  const agentRef = useRef<HTMLTextAreaElement>(null);
-  const [agentInput, setAgentInput] = useState("");
-  const [agentSummary, setAgentSummary] = useState<string | null>(null);
-  const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [listTab, setListTab] = useState<ListTab>("upcoming");
-
-  const defaultAgentRange = useMemo<[Date, Date]>(() => {
-    const start = new Date(Math.max(Date.now(), rangeStart.getTime()));
-    const end = view !== "list" && rangeEnd.getTime() > Date.now() + 86400_000 ? rangeEnd : addDays(new Date(), 7);
-    return [start, end];
-  }, [rangeStart, rangeEnd, view]);
-
-  const runPlan = (cmd: PlanCommand) => {
-    if (!cmd.accounts.length) {
-      toast.error("Connect a social account first.");
-      return;
-    }
-    setAgentSummary(null);
-    plan.mutate(
-      {
-        instruction: cmd.instruction,
-        rangeStart: cmd.rangeStart,
-        rangeEnd: cmd.rangeEnd,
-        accounts: cmd.accounts.map((a) => ({ id: a.id, platform: normPlatform(a.platform), name: a.name })),
-      },
-      {
-        onSuccess: (res) => {
-          setAgentSummary(res.summary);
-          setAgentInput("");
-          toast.success(`${res.created} proposal${res.created === 1 ? "" : "s"} added to your calendar`, {
-            description: "Review them, tweak anything, then approve.",
-          });
-          if (view !== "list" && (cmd.rangeStart > rangeEnd || cmd.rangeStart < rangeStart)) setAnchor(cmd.rangeStart);
-        },
-        onError: (e: Error) => toast.error(e.message),
-      },
-    );
-  };
 
   const onInsightAction = (insight: Insight) => {
     const kind = insight.action?.kind;
@@ -294,15 +251,7 @@ export default function Scheduler() {
     } else if (kind === "connect") {
       navigate("/settings?tab=integrations");
     } else if (kind === "open_ideas") {
-      navigate("/ideas");
-    } else if (kind === "plan_gap") {
-      const gapDays: string[] = insight.action?.payload?.days ?? [];
-      if (!gapDays.length) return;
-      const first = parseISO(gapDays[0]);
-      const last = addDays(parseISO(gapDays[gapDays.length - 1]), 1);
-      const instruction = `Fill these empty days with one post per channel each: ${gapDays.map((d) => format(parseISO(d), "EEE d MMM")).join(", ")}. Leave days that already have posts alone.`;
-      setAgentInput(instruction);
-      runPlan({ instruction, rangeStart: new Date(Math.max(Date.now(), first.getTime())), rangeEnd: last, accounts: accounts.filter((a) => a.isActive) });
+      navigate("/strategy/ideas");
     }
   };
 
@@ -348,7 +297,6 @@ export default function Scheduler() {
       else if (k === "w") setView("week");
       else if (k === "m") setView("month");
       else if (k === "l") setView("list");
-      else if (k === "/") { e.preventDefault(); agentRef.current?.focus(); }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -395,14 +343,11 @@ export default function Scheduler() {
       <div className="flex-1 px-4 py-6 md:px-8">
         <div className="mx-auto flex max-w-[1680px] flex-col gap-4">
           {/* Title */}
-          <div className="flex flex-wrap items-end justify-between gap-3">
-            <div>
-              <h1 className="flex items-center gap-2 text-2xl font-semibold tracking-tight">
-                <CalendarDays className="h-6 w-6 text-primary" /> Scheduler
-              </h1>
-              <p className="text-sm text-muted-foreground">Every post across your channels, by you, your autopilots and your agent, on one calendar.</p>
-            </div>
-            <div className="flex items-center gap-2">
+          <PageHeader
+            concept="calendar"
+            title="Calendar"
+            description="Every post across your channels, by you and your posting plans, on one calendar."
+            actions={<>
               <Tooltip>
                 <TooltipTrigger asChild>
                   <Button variant="ghost" size="icon" className="text-muted-foreground" aria-label="Keyboard shortcuts">
@@ -410,38 +355,17 @@ export default function Scheduler() {
                   </Button>
                 </TooltipTrigger>
                 <TooltipContent side="bottom" className="text-xs leading-relaxed">
-                  <div><b>C</b> new post · <b>/</b> ask the agent</div>
+                  <div><b>C</b> new post</div>
                   <div><b>←</b> <b>→</b> move · <b>T</b> today</div>
                   <div><b>W</b> week · <b>M</b> month · <b>L</b> list</div>
                   <div><b>⌘ Enter</b> schedule from the composer</div>
                 </TooltipContent>
               </Tooltip>
               <ConnectAccountMenu />
-              <Button variant="cta" onClick={() => openComposer()}>
-                <Plus className="mr-1.5 h-4 w-4" /> Create post
-              </Button>
-            </div>
-          </div>
-
-          <AgentBar
-            ref={agentRef}
-            accounts={accounts}
-            defaultRange={defaultAgentRange}
-            running={plan.isPending}
-            onPlan={runPlan}
-            proposals={proposals}
-            summary={agentSummary}
-            onDismissSummary={() => setAgentSummary(null)}
-            onApproveAll={() => approve.mutate(proposals, { onSuccess: () => setAgentSummary(null) })}
-            onDiscardAll={() => setConfirmDiscard(true)}
-            onReview={() => {
-              setListTab("approval");
-              setView("list");
-            }}
-            approving={approve.isPending}
-            value={agentInput}
-            onValueChange={setAgentInput}
+            </>}
           />
+
+          <HubNav />
 
           {/* Toolbar */}
           <div className="flex flex-wrap items-center gap-2">
@@ -463,9 +387,9 @@ export default function Scheduler() {
             <div className="ml-auto flex flex-wrap items-center gap-2">
               {view === "week" && (
                 <span className="hidden items-center gap-3 text-[11px] text-muted-foreground lg:flex">
-                  <span className="flex items-center gap-1"><span className="h-3 w-3 rounded-sm bg-[hsl(var(--status-success)/0.14)]" />Peak time</span>
-                  <span className="flex items-center gap-1"><span className="h-3 w-3 rounded-sm border border-dashed border-[hsl(var(--status-purple))]/60 bg-[hsl(var(--status-purple-bg))]" />Proposal</span>
-                  <span className="flex items-center gap-1"><span className="h-3 w-3 rounded-sm border border-dashed border-primary/40" />Autopilot run</span>
+                  <span className="flex items-center gap-1"><span className="h-3 w-3 rounded-sm border bg-card" />Scheduled</span>
+                  <span className="flex items-center gap-1"><span className="h-3 w-3 rounded-sm border border-amber-500/70 bg-amber-50" />Needs approval</span>
+                  <span className="flex items-center gap-1"><span className="h-3 w-3 rounded-sm border border-dashed border-muted-foreground/40" />To be written</span>
                 </span>
               )}
               <Popover>
@@ -538,6 +462,7 @@ export default function Scheduler() {
                       posts={posts}
                       projections={projections}
                       heatPlatforms={heatPlatforms}
+                      showHeat={!!dragging}
                       onOpen={(post) => openComposer({ post })}
                       onCreate={(at) => openComposer({ at })}
                       onOpenAutopilot={(id) => navigate(`/autopilots/${id}`)}
@@ -569,6 +494,7 @@ export default function Scheduler() {
                       lists={lists}
                       accountsById={accountsById}
                       onOpen={(post) => openComposer({ post })}
+                      onCreate={() => openComposer()}
                       onApprove={(ps) => approve.mutate(ps)}
                       onRetry={(ps) => retry.mutate(ps)}
                       onDelete={(ps) => remove.mutate(ps)}
@@ -607,23 +533,6 @@ export default function Scheduler() {
         onDuplicate={(prefill) => openComposer({ prefill })}
       />
 
-      <AlertDialog open={confirmDiscard} onOpenChange={setConfirmDiscard}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Discard {proposals.length} proposal{proposals.length === 1 ? "" : "s"}?</AlertDialogTitle>
-            <AlertDialogDescription>They come off the calendar. Approved and scheduled posts stay as they are.</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Keep them</AlertDialogCancel>
-            <AlertDialogAction
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-              onClick={() => remove.mutate(proposals, { onSuccess: () => setAgentSummary(null) })}
-            >
-              Discard
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
     </AppLayout>
   );
 }

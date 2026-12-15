@@ -50,6 +50,9 @@ import {
 import { toast } from "sonner";
 import { AppLayout } from "@/components/AppLayout";
 import { UserProfileMenu } from "@/components/UserProfileMenu";
+import { PageHeader } from "@/components/PageHeader";
+import { EmptyState } from "@/components/EmptyState";
+import { SurfaceCard } from "@/components/surfaces";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -1174,7 +1177,9 @@ export default function LeadListDetail() {
         }
         return parsed;
       }
-    } catch {}
+    } catch {
+      // Invalid or unavailable stored preferences fall back to the default columns.
+    }
     return DEFAULT_LIST_COLUMNS;
   });
 
@@ -1360,10 +1365,13 @@ export default function LeadListDetail() {
         }
       >
         <div className="flex-1 min-w-0 p-8 overflow-x-hidden">
-          <div className="max-w-[1400px] mx-auto text-center py-12">
-            <h2 className="text-xl font-semibold mb-2">List not found</h2>
-            <p className="text-muted-foreground mb-4">The list you're looking for doesn't exist.</p>
-            <Button onClick={() => navigate("/leads/lists")}>Go back to lists</Button>
+          <div className="max-w-[1400px] mx-auto">
+            <EmptyState
+              concept="leadLists"
+              title="List not found"
+              description="The list you're looking for doesn't exist."
+              actions={<Button variant="cta" onClick={() => navigate("/leads/lists")}>Go back to lists</Button>}
+            />
           </div>
         </div>
       </AppLayout>
@@ -1386,129 +1394,112 @@ export default function LeadListDetail() {
             Back to Lists
           </Button>
 
-          {/* Header — wraps on narrow viewports so badges stay readable.
-              Title (left) takes flex-1 + min-w-0 so it shrinks; right side
-              uses shrink-0 + flex-wrap so each badge / button stays a
-              single line and just spills onto a new row when needed. */}
-          <div className="flex items-start justify-between gap-4 flex-wrap">
-            <div className="space-y-1 flex-1 min-w-0">
-              <div className="flex items-center gap-3">
-                <div className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 ${
-                  list.is_smart
-                    ? "bg-gradient-to-br from-primary/20 to-primary/10"
-                    : "bg-gradient-to-br from-primary/20 to-pink-500/20"
-                }`}>
-                  {list.is_smart ? (
-                    <Sparkles className="h-5 w-5 text-primary" />
-                  ) : (
-                    <Users className="h-5 w-5 text-primary" />
-                  )}
-                </div>
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <h1 className="text-2xl font-bold">{list.name}</h1>
-                    {list.is_smart && (
-                      <Badge variant="outline" className="border-primary/30 text-primary bg-primary/5 whitespace-nowrap shrink-0">
-                        <Sparkles className="h-3 w-3 mr-1" />
-                        Smart segment
-                      </Badge>
-                    )}
-                    {!list.is_smart && (
-                      <Badge variant="outline" className="whitespace-nowrap text-muted-foreground">Static list</Badge>
-                    )}
-                    <Badge variant="secondary" className="whitespace-nowrap">
-                      {(list.is_smart ? smartSegmentTotal : list.lead_count).toLocaleString()} people
-                    </Badge>
-                    {activeImportJob && (
-                      <Badge variant="outline" className="border-blue-300 text-blue-600 bg-blue-50 gap-1 whitespace-nowrap shrink-0">
-                        <Loader2 className="h-3 w-3 animate-spin" />
-                        Importing ({activeImportJob.progress}%)
-                      </Badge>
-                    )}
-                  </div>
-                  {list.description && (
-                    <p className="text-muted-foreground">{list.description}</p>
-                  )}
-                </div>
-              </div>
-            </div>
-            <div className="flex items-center gap-3 flex-wrap shrink-0">
-              {!list.is_smart && (hasAdvancedFilters || staticListSearch) && membersData && (
-                <Badge variant="outline" className="gap-1 whitespace-nowrap shrink-0 border-primary/50 text-primary">
-                  <Filter className="h-3 w-3" />
-                  {membersData.total.toLocaleString()} of {list.lead_count.toLocaleString()} match filters
+          {/* Header: badges wrap on narrow viewports so they stay readable. */}
+          <PageHeader
+            concept="leadLists"
+            title={list.name}
+            description={list.description || undefined}
+            meta={
+              <>
+                {list.is_smart && (
+                  <Badge variant="outline" className="border-primary/30 text-primary bg-primary/5 whitespace-nowrap shrink-0">
+                    <Sparkles className="h-3 w-3 mr-1" />
+                    Smart segment
+                  </Badge>
+                )}
+                {!list.is_smart && (
+                  <Badge variant="outline" className="whitespace-nowrap text-muted-foreground">Static list</Badge>
+                )}
+                <Badge variant="secondary" className="whitespace-nowrap">
+                  {(list.is_smart ? smartSegmentTotal : list.lead_count).toLocaleString()} people
                 </Badge>
-              )}
-              {list.is_smart && list.last_computed_at && (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Badge variant="outline" className="gap-1 whitespace-nowrap shrink-0">
-                      <RefreshCw className="h-3 w-3" />
-                      {formatDistanceToNow(new Date(list.last_computed_at), { addSuffix: true })}
-                    </Badge>
-                  </TooltipTrigger>
-                  <TooltipContent>Last refreshed</TooltipContent>
-                </Tooltip>
-              )}
-              {channelStats && (list.lead_count > 0 || (smartContacts?.total ?? 0) > 0) && (
-                <Popover>
-                  <PopoverTrigger asChild>
-                    <Badge variant="outline" className="cursor-pointer gap-2 hover:bg-accent transition-colors">
-                      <Linkedin className="h-3 w-3 text-[#0A66C2]" />
-                      <span className="text-muted-foreground">{Math.round(channelStats.linkedin_pct)}%</span>
-                      <span className="text-border">|</span>
-                      <Mail className="h-3 w-3 text-red-500" />
-                      <span className="text-muted-foreground">{Math.round(channelStats.email_pct)}%</span>
-                      <span className="text-border">|</span>
-                      <Phone className="h-3 w-3 text-green-500" />
-                      <span className="text-muted-foreground">{Math.round(channelStats.phone_pct)}%</span>
-                    </Badge>
-                  </PopoverTrigger>
-                  <PopoverContent className="w-64 p-3" align="end">
-                    <div className="flex items-center justify-between mb-3">
-                      <p className="text-xs font-medium">Channel Availability</p>
-                      {id && (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="h-6 w-6 p-0"
-                          onClick={() => refreshChannelStatsMutation.mutate(id)}
-                          disabled={refreshChannelStatsMutation.isPending}
-                        >
-                          <RefreshCw className={`h-3 w-3 ${refreshChannelStatsMutation.isPending ? "animate-spin" : ""}`} />
-                        </Button>
-                      )}
-                    </div>
-                    <div className="space-y-2.5">
-                      {[
-                        { label: "LinkedIn", icon: Linkedin, count: channelStats.has_linkedin, pct: channelStats.linkedin_pct, color: "text-[#0A66C2]" },
-                        { label: "Email", icon: Mail, count: channelStats.has_email, pct: channelStats.email_pct, color: "text-red-500" },
-                        { label: "Phone", icon: Phone, count: channelStats.has_phone, pct: channelStats.phone_pct, color: "text-green-500" },
-                      ].map((ch) => (
-                        <div key={ch.label} className="space-y-1">
-                          <div className="flex items-center justify-between text-xs">
-                            <div className="flex items-center gap-1.5">
-                              <ch.icon className={`h-3 w-3 ${ch.color}`} />
-                              <span>{ch.label}</span>
+                {activeImportJob && (
+                  <Badge variant="outline" className="border-blue-300 text-blue-600 bg-blue-50 dark:border-blue-500/30 dark:bg-blue-500/10 dark:text-blue-300 gap-1 whitespace-nowrap shrink-0">
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                    Importing ({activeImportJob.progress}%)
+                  </Badge>
+                )}
+              </>
+            }
+            actions={
+              <>
+                {!list.is_smart && (hasAdvancedFilters || staticListSearch) && membersData && (
+                  <Badge variant="outline" className="gap-1 whitespace-nowrap shrink-0 border-primary/50 text-primary">
+                    <Filter className="h-3 w-3" />
+                    {membersData.total.toLocaleString()} of {list.lead_count.toLocaleString()} match filters
+                  </Badge>
+                )}
+                {list.is_smart && list.last_computed_at && (
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Badge variant="outline" className="gap-1 whitespace-nowrap shrink-0">
+                        <RefreshCw className="h-3 w-3" />
+                        {formatDistanceToNow(new Date(list.last_computed_at), { addSuffix: true })}
+                      </Badge>
+                    </TooltipTrigger>
+                    <TooltipContent>Last refreshed</TooltipContent>
+                  </Tooltip>
+                )}
+                {channelStats && (list.lead_count > 0 || (smartContacts?.total ?? 0) > 0) && (
+                  <Popover>
+                    <PopoverTrigger asChild>
+                      <Badge variant="outline" className="cursor-pointer gap-2 hover:bg-accent transition-colors">
+                        <Linkedin className="h-3 w-3 text-[#0A66C2]" />
+                        <span className="text-muted-foreground">{Math.round(channelStats.linkedin_pct)}%</span>
+                        <span className="text-border">|</span>
+                        <Mail className="h-3 w-3 text-red-500" />
+                        <span className="text-muted-foreground">{Math.round(channelStats.email_pct)}%</span>
+                        <span className="text-border">|</span>
+                        <Phone className="h-3 w-3 text-green-500" />
+                        <span className="text-muted-foreground">{Math.round(channelStats.phone_pct)}%</span>
+                      </Badge>
+                    </PopoverTrigger>
+                    <PopoverContent className="w-64 p-3" align="end">
+                      <div className="flex items-center justify-between mb-3">
+                        <p className="text-xs font-medium">Channel Availability</p>
+                        {id && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="h-6 w-6 p-0"
+                            onClick={() => refreshChannelStatsMutation.mutate(id)}
+                            disabled={refreshChannelStatsMutation.isPending}
+                          >
+                            <RefreshCw className={`h-3 w-3 ${refreshChannelStatsMutation.isPending ? "animate-spin" : ""}`} />
+                          </Button>
+                        )}
+                      </div>
+                      <div className="space-y-2.5">
+                        {[
+                          { label: "LinkedIn", icon: Linkedin, count: channelStats.has_linkedin, pct: channelStats.linkedin_pct, color: "text-[#0A66C2]" },
+                          { label: "Email", icon: Mail, count: channelStats.has_email, pct: channelStats.email_pct, color: "text-red-500" },
+                          { label: "Phone", icon: Phone, count: channelStats.has_phone, pct: channelStats.phone_pct, color: "text-green-500" },
+                        ].map((ch) => (
+                          <div key={ch.label} className="space-y-1">
+                            <div className="flex items-center justify-between text-xs">
+                              <div className="flex items-center gap-1.5">
+                                <ch.icon className={`h-3 w-3 ${ch.color}`} />
+                                <span>{ch.label}</span>
+                              </div>
+                              <span className="text-muted-foreground">
+                                {ch.count}/{channelStats.total_leads}
+                              </span>
                             </div>
-                            <span className="text-muted-foreground">
-                              {ch.count}/{channelStats.total_leads}
-                            </span>
+                            <div className="h-1 w-full bg-muted rounded-full overflow-hidden">
+                              <div
+                                className={`h-full rounded-full ${ch.pct >= 70 ? "bg-green-500" : ch.pct >= 30 ? "bg-yellow-500" : "bg-red-500"}`}
+                                style={{ width: `${Math.min(ch.pct, 100)}%` }}
+                              />
+                            </div>
                           </div>
-                          <div className="h-1 w-full bg-muted rounded-full overflow-hidden">
-                            <div
-                              className={`h-full rounded-full ${ch.pct >= 70 ? "bg-green-500" : ch.pct >= 30 ? "bg-yellow-500" : "bg-red-500"}`}
-                              style={{ width: `${Math.min(ch.pct, 100)}%` }}
-                            />
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </PopoverContent>
-                </Popover>
-              )}
-            </div>
-          </div>
+                        ))}
+                      </div>
+                    </PopoverContent>
+                  </Popover>
+                )}
+              </>
+            }
+          />
 
           {/* Sticky action bar — primary list actions stay reachable while scrolling. */}
           <div className="sticky top-0 z-20 -mx-8 flex flex-wrap items-center gap-2 border-b border-border bg-background/95 px-8 py-3 backdrop-blur supports-[backdrop-filter]:bg-background/80">
@@ -1621,7 +1612,7 @@ export default function LeadListDetail() {
           <div className={list.is_smart ? "grid items-start gap-4 xl:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)]" : ""}>
           {/* Smart List Filter Criteria Card */}
           {list.is_smart && list.filter_criteria && (
-            <Card>
+            <SurfaceCard>
               <CardHeader className="pb-2">
                 <CardTitle className="text-sm font-medium flex items-center gap-2">
                   <Filter className="h-4 w-4 text-primary" />
@@ -1634,7 +1625,7 @@ export default function LeadListDetail() {
               <CardContent>
                 <FilterCriteriaSummary criteria={list.filter_criteria} />
               </CardContent>
-            </Card>
+            </SurfaceCard>
           )}
 
           {id && <ConnectedOutreach
@@ -1694,7 +1685,7 @@ export default function LeadListDetail() {
 
           {/* Active Import Progress Banner */}
           {activeImportJob && (
-            <Card>
+            <SurfaceCard>
               <CardContent className="py-4">
                 <div className="flex items-center gap-4">
                   <div className="flex items-center gap-2">
@@ -1717,33 +1708,33 @@ export default function LeadListDetail() {
                   </div>
                 </div>
               </CardContent>
-            </Card>
+            </SurfaceCard>
           )}
 
           {/* Empty State or Content */}
           {list.is_smart ? (
             /* Smart List Content */
             smartContacts && smartContacts.data.length === 0 ? (
-              <Card className="border-dashed">
-                <CardContent className="py-12 text-center">
-                  <Sparkles className="h-12 w-12 mx-auto mb-4 text-muted-foreground/50" />
-                  <h3 className="text-lg font-semibold mb-2">No matching contacts</h3>
-                  <p className="text-muted-foreground mb-4">
-                    {smartListSearch || hasAdvancedFilters ? "No segment members match this search or view filter." : "No people currently match the saved audience rules."}
-                  </p>
-                  {(smartListSearch || hasAdvancedFilters) && <Button variant="cta" className="mr-2" onClick={() => { setSmartListSearch(""); setAdvancedFilters({}); setSmartListPage(1); }}>Clear search and view filters</Button>}
-                  <Button
-                    variant="outline"
-                    onClick={() => {
-                      setEditingCriteria(list.filter_criteria || {});
-                      setShowEditFiltersDialog(true);
-                    }}
-                  >
-                    <Settings2 className="h-4 w-4 mr-2" />
-                    Edit audience rules
-                  </Button>
-                </CardContent>
-              </Card>
+              <SurfaceCard className="border-dashed">
+                <EmptyState
+                  concept="leadLists"
+                  title={smartListSearch || hasAdvancedFilters ? "No members match this search" : "Nobody fits these rules yet"}
+                  description={smartListSearch || hasAdvancedFilters ? "No segment members match this search or view filter." : "People join on their own as soon as they match the saved audience rules."}
+                  actions={<>
+                    {(smartListSearch || hasAdvancedFilters) && <Button variant="cta" onClick={() => { setSmartListSearch(""); setAdvancedFilters({}); setSmartListPage(1); }}>Clear search and view filters</Button>}
+                    <Button
+                      variant={smartListSearch || hasAdvancedFilters ? "outline" : "cta"}
+                      onClick={() => {
+                        setEditingCriteria(list.filter_criteria || {});
+                        setShowEditFiltersDialog(true);
+                      }}
+                    >
+                      <Settings2 className="h-4 w-4 mr-2" />
+                      Edit audience rules
+                    </Button>
+                  </>}
+                />
+              </SurfaceCard>
             ) : (
               <>
                 {/* Smart List Toolbar */}
@@ -2417,7 +2408,7 @@ export default function LeadListDetail() {
                                   </DropdownMenuTrigger>
                                   <DropdownMenuContent align="end">
                                     <DropdownMenuItem asChild>
-                                      <Link to={`/people/${contact.id}`}>
+                                      <Link to={`/audiences/p/${contact.id}`}>
                                         <ExternalLink className="h-4 w-4 mr-2" />
                                         View Contact
                                       </Link>
@@ -3167,7 +3158,7 @@ export default function LeadListDetail() {
                                   </DropdownMenuTrigger>
                                   <DropdownMenuContent align="end">
                                     <DropdownMenuItem asChild>
-                                      <Link to={`/people/${contact.id}`}>
+                                      <Link to={`/audiences/p/${contact.id}`}>
                                         <ExternalLink className="h-4 w-4 mr-2" />
                                         View Contact
                                       </Link>
@@ -3418,8 +3409,8 @@ export default function LeadListDetail() {
 
       {/* Activity Timeline Sheet */}
       <Sheet open={!!activitySheetContact} onOpenChange={(open) => !open && setActivitySheetContact(null)}>
-        <SheetContent className="w-[400px] sm:w-[540px]">
-          <SheetHeader>
+        <SheetContent className="h-dvh w-full max-w-[400px] overflow-y-auto">
+          <SheetHeader className="pr-5">
             <SheetTitle className="flex items-center gap-2">
               <Activity className="h-5 w-5" />
               {activitySheetContact?.name}

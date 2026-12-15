@@ -1,9 +1,13 @@
-import { useState, useCallback, useEffect, useRef } from "react";
+import { useState, useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { useParams, useNavigate, useSearchParams } from "react-router-dom";
+import { revealSequenceSection } from "@/lib/sequence-settings-scroll";
 import { AppLayout } from "@/components/AppLayout";
 import { useAuth } from "@/contexts/AuthContext";
 import { DeleteConfirmDialog } from "@/components/DeleteConfirmDialog";
 import { UserProfileMenu } from "@/components/UserProfileMenu";
+import { PageHeader } from "@/components/PageHeader";
+import { EmptyState } from "@/components/EmptyState";
+import { SectionHeader, StatTile, SurfaceCard } from "@/components/surfaces";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -11,6 +15,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { EnrollmentModeSelector } from "@/components/lead-lists/EnrollmentModeSelector";
 import { EnrollmentFilterStep } from "@/components/lead-lists/EnrollmentFilterStep";
+import { AiFitCriteriaBox } from "@/components/lead-lists/AiFitCriteriaBox";
 import { CreateSmartListDialog } from "@/components/lead-lists/CreateSmartListDialog";
 import { EnrollmentSources } from "@/components/lead-lists/EnrollmentSources";
 import {
@@ -32,8 +37,6 @@ import type { CrmContact } from "@/hooks/crm/useContacts";
 import { SequenceAnalyticsTab } from "@/components/email/SequenceAnalyticsTab";
 import { EnrollFromListDialog } from "@/components/email/EnrollFromListDialog";
 import { EnrollmentJobBanner } from "@/components/email/EnrollmentJobBanner";
-import { SequenceFleetNotice } from "@/components/email/FleetDemandNotice";
-import { effectiveDailyLimit } from "@/lib/fleet-demand";
 import { SequenceStepEditor } from "@/components/email/SequenceStepEditor";
 import { ABVariantEditor } from "@/components/email/ABVariantEditor";
 import { ABTestResults } from "@/components/email/ABTestResults";
@@ -50,10 +53,17 @@ import {
   useToggleSequenceStatus,
 } from "@/hooks/useEmailSequences";
 import { useEmailSequenceAutosave } from "@/hooks/useEmailSequenceAutosave";
+import { useToolConnections } from "@/hooks/useToolConnections";
+import { PlusVibeExportDialog } from "@/components/plusvibe/PlusVibeExportDialog";
+import { EmailToolLogo } from "@/components/icons/EmailToolLogos";
 import { useEnrollmentCounts } from "@/hooks/useEmailEnrollments";
 import { DuplicateSequenceDialog } from "@/components/email/DuplicateSequenceDialog";
 import { useEmailMailboxes } from "@/hooks/useEmailMailboxes";
 import { useLeadLists, useCreateSmartList, isLivingLeadList } from "@/hooks/useLeadLists";
+import { TableSourceDialog } from "@/components/data-table/TableSourceDialog";
+import { LeadSetupCard } from "@/components/email/LeadSetupCard";
+import { SequenceExclusionsDialog } from "@/components/email/SequenceExclusionsDialog";
+import { sequenceSource } from "@/components/email/sequence-source";
 import { useEmailSendingDomains } from "@/hooks/useEmailSendingDomains";
 import {
   useABVariants,
@@ -81,7 +91,6 @@ import {
   Clock,
   Settings,
   Users,
-  AlertCircle,
   AlertTriangle,
   Pencil,
   ShieldAlert,
@@ -94,6 +103,7 @@ import {
   BarChart3,
   ListFilter,
   Split,
+  Table2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type {
@@ -115,6 +125,8 @@ export default function EmailSequenceBuilder() {
   const { hasFeature, showUpgradePrompts } = useFeatureAccess();
   const canUseEmail = hasFeature("email_campaigns");
   const { data: sequence, isLoading, isError, refetch } = useEmailSequence(id);
+  const { data: plusvibeConnections } = useToolConnections("plusvibe");
+  const [plusvibeExportOpen, setPlusvibeExportOpen] = useState(false);
   const { data: mailboxes } = useEmailMailboxes();
   const { data: sendingDomains } = useEmailSendingDomains();
   const { leadLists } = useLeadLists();
@@ -143,6 +155,10 @@ export default function EmailSequenceBuilder() {
   const [duplicateOpen, setDuplicateOpen] = useState(false);
   const [enrollOpen, setEnrollOpen] = useState(false);
   const [createSegmentOpen, setCreateSegmentOpen] = useState(false);
+  // Coming from New sequence → Tables opens "Use a table" on that table.
+  const [tableSourceOpen, setTableSourceOpen] = useState(() => !!searchParams.get("tableSource"));
+  const presetTableId = searchParams.get("tableSource");
+  const [exclusionsOpen, setExclusionsOpen] = useState(false);
   const createSegment = useCreateSmartList();
   const [showPreview, setShowPreview] = useState(false);
   const [abView, setABView] = useState<"edit" | "performance">("edit");
@@ -163,6 +179,7 @@ export default function EmailSequenceBuilder() {
   const [localAutoEnroll, setLocalAutoEnroll] = useState(false);
   const [localEnrollFilter, setLocalEnrollFilter] =
     useState<SmartListFilterCriteria>({});
+  const { ai_fit: savedAiFit, ...savedEnrollmentFilters } = localEnrollFilter;
   const initializedRef = useRef<string | null>(null);
   const [activeTab, setActiveTab] = useState(
     initialSettingsSection ? "settings" : (["steps", "audience", "settings", "analytics", "enrollments", "filtered"].includes(searchParams.get("tab") ?? "") ? searchParams.get("tab")! : "steps"),
@@ -172,6 +189,18 @@ export default function EmailSequenceBuilder() {
   );
   const [changingStatus, setChangingStatus] = useState(false);
   const [settingsNavigationRequest, setSettingsNavigationRequest] = useState(0);
+  const tabsAnchorRef = useRef<HTMLDivElement>(null);
+  const previousTab = useRef(activeTab);
+  const previousSettingsRequest = useRef(settingsNavigationRequest);
+  useLayoutEffect(() => {
+    const jumpedToSettings = previousSettingsRequest.current !== settingsNavigationRequest;
+    const tabChanged = previousTab.current !== activeTab;
+    previousTab.current = activeTab;
+    previousSettingsRequest.current = settingsNavigationRequest;
+    if (tabsAnchorRef.current && (jumpedToSettings || tabChanged)) {
+      revealSequenceSection(tabsAnchorRef.current, 0, jumpedToSettings ? "always" : "above");
+    }
+  }, [activeTab, settingsNavigationRequest]);
 
   // The other half of "who gets contacted": lead lists whose processing
   // pipeline routes its approved leads into this sequence. Those lists own
@@ -470,35 +499,38 @@ export default function EmailSequenceBuilder() {
           </div>
         }
       >
-        <div className="p-6 sm:p-8 text-center space-y-4">
-          <AlertCircle className="mx-auto h-10 w-10 text-muted-foreground" />
-          <h1 className="text-xl font-semibold">
-            {waitingForLegacyStats && abStatsError
-              ? "Unable to load variant history"
-              : isError
-                ? "Unable to load this sequence"
-                : "Sequence not found"}
-          </h1>
-          <p className="text-sm text-muted-foreground">
-            {waitingForLegacyStats && abStatsError
-              ? "Try again to restore saved variants before editing."
-              : isError
-                ? "Try again to load the latest sequence."
-                : "This sequence may have been removed or belongs to another workspace."}
-          </p>
+        <div className="p-4 sm:p-8">
+          <SurfaceCard className="mx-auto max-w-2xl">
+          <EmptyState
+            concept="sequences"
+            title={
+              waitingForLegacyStats && abStatsError
+                ? "Unable to load variant history"
+                : isError
+                  ? "Unable to load this sequence"
+                  : "Sequence not found"
+            }
+            description={
+              waitingForLegacyStats && abStatsError
+                ? "Try again to restore saved variants before editing."
+                : isError
+                  ? "Try again to load the latest sequence."
+                  : "This sequence may have been removed or belongs to another workspace."
+            }
+            actions={<>
           <Button
             variant="outline"
-            aria-label="Back to sequences"
+            aria-label="Back to automations"
             onClick={async () => {
               try {
                 await flush();
-                navigate("/email/sequences");
+                navigate("/automations");
               } catch {
                 /* Keep unsaved edits visible. */
               }
             }}
           >
-            Back to sequences
+            Back to automations
           </Button>
           {(isError || abStatsError) && (
             <Button
@@ -510,6 +542,9 @@ export default function EmailSequenceBuilder() {
               Try again
             </Button>
           )}
+            </>}
+          />
+          </SurfaceCard>
         </div>
       </AppLayout>
     );
@@ -580,78 +615,67 @@ export default function EmailSequenceBuilder() {
       }
     >
       <div className="flex-1 min-w-0 p-4 sm:p-6">
-        <div className="max-w-[1600px] mx-auto space-y-5">
-          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+        <div className="mx-auto max-w-[1600px] space-y-4 sm:space-y-5">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
             <button
-              className="hover:text-foreground"
+              className="inline-flex items-center gap-1.5 hover:text-foreground"
+              aria-label="Back to automations"
               onClick={async () => {
                 try {
                   await flush();
-                  navigate("/email/sequences");
+                  navigate("/automations");
                 } catch {
                   /* Save error remains visible. */
                 }
               }}
             >
-              Sequences
+              <ArrowLeft className="h-3.5 w-3.5" />
+              Automations
             </button>
             <span>/</span>
             <span>Email campaign</span>
           </div>
           {/* Header */}
-          <div className="flex flex-wrap items-start justify-between gap-4">
-            <div className="flex min-w-0 flex-1 basis-full lg:basis-80 items-start gap-3">
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-label="Back to sequences"
-                onClick={async () => {
-                  try {
-                    await flush();
-                    navigate("/email/sequences");
-                  } catch {
-                    /* Keep unsaved edits visible. */
-                  }
-                }}
-              >
-                <ArrowLeft className="h-4 w-4" />
-              </Button>
-              <div className="min-w-0 flex-1">
-                {editingName ? (
-                  <Input
-                    aria-label="Sequence name"
-                    value={nameValue}
-                    onChange={(e) => setNameValue(e.target.value)}
-                    onBlur={handleSaveName}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") handleSaveName();
-                      if (e.key === "Escape") {
-                        cancelNameEditRef.current = true;
-                        setNameValue(sequence.name);
-                        setEditingName(false);
-                      }
-                    }}
-                    className="h-8 text-lg font-bold"
-                    autoFocus
-                  />
-                ) : (
-                  <div className="flex items-center gap-2 group">
-                    <h1 className="break-words text-xl font-semibold tracking-tight sm:text-2xl">
-                      {nameValue || sequence.name}
-                    </h1>
-                    <button
-                      onClick={() => {
-                        cancelNameEditRef.current = false;
-                        setEditingName(true);
-                      }}
-                      aria-label="Rename sequence"
-                      className="shrink-0 p-2 rounded hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
-                    >
-                      <Pencil className="h-3.5 w-3.5 text-muted-foreground" />
-                    </button>
-                  </div>
-                )}
-                <div className="flex flex-wrap items-center gap-2 mt-2">
+          <PageHeader
+            concept="sequences"
+            title={
+              editingName ? (
+                <Input
+                  aria-label="Sequence name"
+                  value={nameValue}
+                  onChange={(e) => setNameValue(e.target.value)}
+                  onBlur={handleSaveName}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") handleSaveName();
+                    if (e.key === "Escape") {
+                      cancelNameEditRef.current = true;
+                      setNameValue(sequence.name);
+                      setEditingName(false);
+                    }
+                  }}
+                  className="h-9 w-[min(36rem,80vw)] text-lg font-semibold"
+                  autoFocus
+                />
+              ) : (
+                <span className="break-words">{nameValue || sequence.name}</span>
+              )
+            }
+            meta={
+              !editingName && (
+                <button
+                  onClick={() => {
+                    cancelNameEditRef.current = false;
+                    setEditingName(true);
+                  }}
+                  aria-label="Rename sequence"
+                  className="-ml-1.5 shrink-0 rounded p-2 hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <Pencil className="h-3.5 w-3.5 text-muted-foreground" />
+                </button>
+              )
+            }
+            description={
+                <span className="flex flex-wrap items-center gap-2">
                   <Badge
                     variant="outline"
                     className={cn(
@@ -698,11 +722,10 @@ export default function EmailSequenceBuilder() {
                       Saved
                     </span>
                   )}
-                </div>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
+                </span>
+            }
+            actions={
+              <>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button
@@ -727,6 +750,21 @@ export default function EmailSequenceBuilder() {
                     <Copy className="mr-2 h-4 w-4" />
                     Duplicate sequence
                   </DropdownMenuItem>
+                  {!!plusvibeConnections?.length && (
+                    <DropdownMenuItem
+                      onClick={async () => {
+                        try {
+                          await flush();
+                          setPlusvibeExportOpen(true);
+                        } catch {
+                          /* Retry save first. */
+                        }
+                      }}
+                    >
+                      <EmailToolLogo toolType="plusvibe" size="sm" className="mr-2 h-4 w-4" />
+                      Create PlusVibe campaign
+                    </DropdownMenuItem>
+                  )}
                   {sequence.status !== "draft" && (
                     <>
                       <DropdownMenuSeparator />
@@ -788,8 +826,9 @@ export default function EmailSequenceBuilder() {
                   Pause
                 </Button>
               )}
-            </div>
-          </div>
+              </>
+            }
+          />
 
           {/* No-mailbox warning: active sequence with an empty/disconnected pool */}
           {showMailboxWarning && (
@@ -874,48 +913,41 @@ export default function EmailSequenceBuilder() {
 
           <EnrollmentJobBanner sequenceId={id} />
 
-          {localSettings?.mailbox_selection?.mode === "auto" && (
-            <SequenceFleetNotice
-              sequenceId={id}
-              selection={localSettings.mailbox_selection}
-              ownLimit={effectiveDailyLimit(localSettings)}
-              variant="banner"
-            />
-          )}
-
           <Tabs
             value={activeTab}
             onValueChange={setActiveTab}
             className="min-w-0"
           >
-            <div className="overflow-x-auto border-b">
-              <TabsList className="h-auto min-w-max justify-start gap-5 rounded-none bg-transparent p-0">
+            <div ref={tabsAnchorRef} aria-hidden="true" />
+            <div className="sticky top-0 z-20 -mx-4 border-y border-border/70 bg-background/95 px-4 backdrop-blur supports-[backdrop-filter]:bg-background/85 sm:-mx-0 sm:rounded-xl sm:border sm:px-2">
+              <div className="overflow-x-auto overscroll-x-contain px-1 py-1.5">
+              <TabsList aria-label="Email campaign views" className="h-auto min-w-max justify-start gap-1 rounded-none bg-transparent p-0">
                 <TabsTrigger
                   value="steps"
-                  className="rounded-none border-b-2 border-transparent px-1 py-3 text-sm shadow-none data-[state=active]:border-amber-500 data-[state=active]:bg-transparent data-[state=active]:shadow-none"
+                  className="h-10 gap-2 rounded-lg px-3 text-sm font-medium shadow-none hover:bg-muted/70 hover:text-foreground data-[state=active]:bg-primary/10 data-[state=active]:text-primary data-[state=active]:shadow-none"
                 >
-                  <Mail className="mr-2 h-4 w-4" />
+                  <Mail className="h-4 w-4 shrink-0" aria-hidden="true" />
                   Sequence
                 </TabsTrigger>
                 <TabsTrigger
                   value="audience"
-                  className="rounded-none border-b-2 border-transparent px-1 py-3 text-sm shadow-none data-[state=active]:border-amber-500 data-[state=active]:bg-transparent data-[state=active]:shadow-none"
+                  className="h-10 gap-2 rounded-lg px-3 text-sm font-medium shadow-none hover:bg-muted/70 hover:text-foreground data-[state=active]:bg-primary/10 data-[state=active]:text-primary data-[state=active]:shadow-none"
                 >
-                  <ListFilter className="mr-2 h-4 w-4" />
+                  <ListFilter className="h-4 w-4 shrink-0" aria-hidden="true" />
                   Lead sources
                 </TabsTrigger>
                 <TabsTrigger
                   value="settings"
-                  className="rounded-none border-b-2 border-transparent px-1 py-3 text-sm shadow-none data-[state=active]:border-amber-500 data-[state=active]:bg-transparent data-[state=active]:shadow-none"
+                  className="h-10 gap-2 rounded-lg px-3 text-sm font-medium shadow-none hover:bg-muted/70 hover:text-foreground data-[state=active]:bg-primary/10 data-[state=active]:text-primary data-[state=active]:shadow-none"
                 >
-                  <Settings className="mr-2 h-4 w-4" />
+                  <Settings className="h-4 w-4 shrink-0" aria-hidden="true" />
                   Settings
                 </TabsTrigger>
                 <TabsTrigger
                   value="enrollments"
-                  className="rounded-none border-b-2 border-transparent px-1 py-3 text-sm shadow-none data-[state=active]:border-amber-500 data-[state=active]:bg-transparent data-[state=active]:shadow-none"
+                  className="h-10 gap-2 rounded-lg px-3 text-sm font-medium shadow-none hover:bg-muted/70 hover:text-foreground data-[state=active]:bg-primary/10 data-[state=active]:text-primary data-[state=active]:shadow-none"
                 >
-                  <Users className="mr-2 h-4 w-4" />
+                  <Users className="h-4 w-4 shrink-0" aria-hidden="true" />
                   Leads{" "}
                   {typeof enrollmentCounts?.total === "number" && (
                     <span className="ml-2 rounded-full bg-muted px-2 py-0.5 text-xs tabular-nums">
@@ -925,23 +957,37 @@ export default function EmailSequenceBuilder() {
                 </TabsTrigger>
                 <TabsTrigger
                   value="analytics"
-                  className="rounded-none border-b-2 border-transparent px-1 py-3 text-sm shadow-none data-[state=active]:border-amber-500 data-[state=active]:bg-transparent data-[state=active]:shadow-none"
+                  className="h-10 gap-2 rounded-lg px-3 text-sm font-medium shadow-none hover:bg-muted/70 hover:text-foreground data-[state=active]:bg-primary/10 data-[state=active]:text-primary data-[state=active]:shadow-none"
                 >
-                  <BarChart3 className="mr-2 h-4 w-4" />
+                  <BarChart3 className="h-4 w-4 shrink-0" aria-hidden="true" />
                   Analytics
                 </TabsTrigger>
                 <TabsTrigger
                   value="filtered"
-                  className="rounded-none border-b-2 border-transparent px-1 py-3 text-sm shadow-none data-[state=active]:border-amber-500 data-[state=active]:bg-transparent data-[state=active]:shadow-none"
+                  className="h-10 gap-2 rounded-lg px-3 text-sm font-medium shadow-none hover:bg-muted/70 hover:text-foreground data-[state=active]:bg-primary/10 data-[state=active]:text-primary data-[state=active]:shadow-none"
                 >
-                  <ShieldAlert className="mr-2 h-4 w-4" />
+                  <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
                   Filtered leads
                 </TabsTrigger>
               </TabsList>
+              </div>
             </div>
             <TabsContent value="steps" className="mt-6 min-w-0">
               <div className="grid min-w-0 gap-6 lg:grid-cols-[280px_minmax(0,1fr)] xl:grid-cols-[300px_minmax(0,1fr)]">
-                <div className="min-w-0 lg:sticky lg:top-6 lg:max-h-[calc(var(--app-content-height,calc(100dvh-4rem))-3rem)] lg:self-start lg:overflow-y-auto">
+                <div className="min-w-0 lg:sticky lg:top-16 lg:max-h-[calc(var(--app-content-height,calc(100dvh-4rem))-4.5rem)] lg:self-start lg:overflow-y-auto">
+                  {(() => {
+                    const src = sequenceSource({ lead_list_ids: localLeadListIds, settings: localSettings ?? sequence.settings }, leadLists);
+                    return (
+                      <LeadSetupCard
+                        kind={src.kind}
+                        lists={src.lists}
+                        ongoing={localAutoEnroll}
+                        exclusions={(localSettings ?? sequence.settings)?.exclusions ?? {}}
+                        onChangeSource={() => setActiveTab("audience")}
+                        onConfigureExclusions={() => setExclusionsOpen(true)}
+                      />
+                    );
+                  })()}
                   <SequenceOutline
                     steps={localSteps}
                     stepIds={stepIds}
@@ -951,7 +997,7 @@ export default function EmailSequenceBuilder() {
                     onReorder={handleReorderStep}
                     errors={validationErrors}
                   />
-                  <div className="mt-4 hidden space-y-3 rounded-xl border bg-card px-4 py-4 lg:block">
+                  <SurfaceCard className="mt-4 hidden space-y-3 px-4 py-4 lg:block">
                     <div className="flex items-center justify-between">
                       <p className="text-xs font-semibold text-muted-foreground">
                         SENDING SETUP
@@ -986,7 +1032,7 @@ export default function EmailSequenceBuilder() {
                         ? "Follow-ups stop when a lead replies."
                         : "Follow-ups can continue after a reply."}
                     </p>
-                  </div>
+                  </SurfaceCard>
                 </div>
                 <div className="min-w-0 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1054,24 +1100,21 @@ export default function EmailSequenceBuilder() {
                   >
                     <div className="min-w-0 space-y-4">
                       {localSteps.length === 0 && (
-                        <div className="flex min-h-[360px] flex-col items-center justify-center rounded-xl border border-dashed bg-card p-8 text-center">
-                          <div className="mb-4 rounded-2xl bg-amber-500/10 p-4">
-                            <Mail className="h-7 w-7 text-amber-600" />
-                          </div>
-                          <h3 className="text-lg font-semibold">
-                            Start a conversation
-                          </h3>
-                          <p className="mb-5 mt-2 max-w-sm text-sm text-muted-foreground">
-                            Write your first email, then build a thoughtful
-                            follow-up sequence.
-                          </p>
-                          <Button
-                            variant="cta"
-                            onClick={() => handleAddStep("email")}
-                          >
-                            <Plus className="mr-2 h-4 w-4" />
-                            Write first email
-                          </Button>
+                        <div className="flex min-h-[360px] items-center justify-center rounded-2xl border border-dashed bg-card">
+                          <EmptyState
+                            concept="sequences"
+                            title="Start a conversation"
+                            description="Write your first email, then add the follow-ups."
+                            actions={
+                              <Button
+                                variant="cta"
+                                onClick={() => handleAddStep("email")}
+                              >
+                                <Plus className="mr-2 h-4 w-4" />
+                                Write first email
+                              </Button>
+                            }
+                          />
                         </div>
                       )}
                       {/* Step List */}
@@ -1244,13 +1287,12 @@ export default function EmailSequenceBuilder() {
               </div>
             </TabsContent>
             <TabsContent value="audience" className="mt-5 max-w-3xl space-y-5">
-              <div>
-                <h2 className="text-lg font-semibold">Audience sources</h2>
-                <p className="text-sm text-muted-foreground">
-                  Choose a saved audience, decide when people enroll, and check destination eligibility.
-                </p>
-              </div>
-              <div className="rounded-lg border p-4 space-y-3">
+              <SectionHeader
+                concept="audiences"
+                title="Audience sources"
+                description="Choose a saved audience, decide when people enroll, and check destination eligibility."
+              />
+              <SurfaceCard className="space-y-3 p-4">
                 <div className="flex items-center gap-2">
                   <Users className="h-4 w-4 text-muted-foreground" />
                   <h2 className="text-sm font-semibold">
@@ -1265,7 +1307,10 @@ export default function EmailSequenceBuilder() {
                   attachedListIds={localLeadListIds}
                   inflows={pipelineInflows ?? []}
                   pipelineOwnedListIds={pipelineOwnedListIds}
-                  pickerFooter={<Button variant="outline" size="sm" className="w-full" onClick={() => setCreateSegmentOpen(true)}><Plus className="mr-2 h-4 w-4" />Create smart segment</Button>}
+                  pickerFooter={<div className="space-y-1">
+                    <Button variant="outline" size="sm" className="w-full" onClick={() => setCreateSegmentOpen(true)}><Plus className="mr-2 h-4 w-4" />Create smart segment</Button>
+                    <Button variant="outline" size="sm" className="w-full" onClick={() => setTableSourceOpen(true)}><Table2 className="mr-2 h-4 w-4" />Use a table</Button>
+                  </div>}
                   onDetach={detachLeadList}
                   onAttach={(val) => {
                     const next = [...localLeadListIds, val];
@@ -1323,13 +1368,30 @@ export default function EmailSequenceBuilder() {
                   <p className="max-w-xl text-sm text-muted-foreground">{localAutoEnroll ? "New eligible members enroll while this sequence is active. You can review the current audience at any time." : "Review and enroll your current audience once. Later matches require another manual enrollment."}</p>
                   <Button variant="cta" size="sm" onClick={async () => { try { await flush(); setEnrollOpen(true); } catch { /* Autosave surfaces errors. */ } }}>Review current audience</Button>
                 </div>}
-                {/* Filter step — enforced by the enroll-leads edge function for
-                    EVERY enrollment route (cron, bulk enroll, MCP), not just
-                    the ongoing top-up. */}
-                {localLeadListIds.length > 0 && (
+                {/* Sources define the audience. Keep previously saved sequence filters editable. */}
+                {localLeadListIds.length > 0 && savedAiFit?.text?.trim() && (
+                  <AiFitCriteriaBox
+                    context="sequence"
+                    value={savedAiFit}
+                    listIds={localLeadListIds}
+                    onChange={(aiFit) => {
+                      const next = aiFit
+                        ? { ...savedEnrollmentFilters, ai_fit: aiFit }
+                        : savedEnrollmentFilters;
+                      setLocalEnrollFilter(next);
+                      if (id)
+                        debouncedSave({
+                          id,
+                          enroll_filter_criteria: { ...next },
+                        });
+                    }}
+                  />
+                )}
+                {localLeadListIds.length > 0 && Object.keys(savedEnrollmentFilters).length > 0 && (
                   <EnrollmentFilterStep
                     criteria={localEnrollFilter}
                     listIds={localLeadListIds}
+                    context="sequence"
                     onChange={(next) => {
                       setLocalEnrollFilter(next);
                       if (id)
@@ -1340,15 +1402,15 @@ export default function EmailSequenceBuilder() {
                     }}
                   />
                 )}
-              </div>
+              </SurfaceCard>
             </TabsContent>
             <TabsContent value="settings" className="mt-6 space-y-5">
               <div id="campaign-settings">
-                <h2 className="text-lg font-semibold">Sending settings</h2>
-                <p className="text-sm text-muted-foreground">
-                  Choose senders, timing and the rules that stop or continue
-                  your outreach.
-                </p>
+                <SectionHeader
+                  concept="settings"
+                  title="Sequence settings"
+                  description="Start with senders, schedule or reply handling. Search to jump straight to any setting."
+                />
               </div>
               {localSettings && (
                 <CampaignSettingsPanel
@@ -1377,25 +1439,23 @@ export default function EmailSequenceBuilder() {
               )}
             </TabsContent>
             <TabsContent value="analytics" className="mt-6 space-y-6">
-              <div>
-                <h2 className="text-lg font-semibold">Sequence performance</h2>
-                <p className="mt-1 text-sm text-muted-foreground">
-                  Follow enrollment outcomes and see how each email performs.
-                </p>
-              </div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 divide-x rounded-xl border bg-card py-4">
+              <SectionHeader
+                concept="analytics"
+                title="Sequence performance"
+                description="Follow enrollment outcomes and see how each email performs."
+              />
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                 {[
                   ["Enrolled", enrollmentCounts?.total],
                   ["In progress", enrollmentCounts?.active],
                   ["Replied", enrollmentCounts?.replied],
                   ["Bounced", enrollmentCounts?.bounced],
                 ].map(([label, count]) => (
-                  <div key={String(label)} className="px-4 py-1">
-                    <p className="text-xs text-muted-foreground">{label}</p>
-                    <p className="mt-1 text-xl font-semibold tabular-nums">
-                      {typeof count === "number" ? count.toLocaleString() : "—"}
-                    </p>
-                  </div>
+                  <StatTile
+                    key={String(label)}
+                    label={label}
+                    value={typeof count === "number" ? count.toLocaleString() : "—"}
+                  />
                 ))}
               </div>
 
@@ -1447,6 +1507,30 @@ export default function EmailSequenceBuilder() {
         }}
       />
 
+      <SequenceExclusionsDialog
+        open={exclusionsOpen}
+        onOpenChange={setExclusionsOpen}
+        value={(localSettings ?? sequence.settings)?.exclusions ?? {}}
+        lists={leadLists.filter((l) => l.status !== "archived")}
+        sourceListIds={localLeadListIds}
+        onSave={(exclusions) => handleSettingsChange({ exclusions })}
+      />
+
+      <TableSourceDialog
+        initialTableId={presetTableId}
+        open={tableSourceOpen}
+        onOpenChange={setTableSourceOpen}
+        attachedLists={leadLists.filter((l) => localLeadListIds.includes(l.id)) as Array<{ id: string; name: string; source_config?: { kind?: string; table_id?: string } | null }>}
+        onAttach={(listId) => {
+          if (localLeadListIds.includes(listId)) return;
+          // A table keeps feeding its list (each finished column run syncs new emails), so enroll ongoing.
+          const next = [...localLeadListIds, listId];
+          setLocalLeadListIds(next);
+          setLocalAutoEnroll(true);
+          if (id) debouncedSave({ id, lead_list_ids: next, auto_enroll_new_members: true });
+        }}
+      />
+
       <CreateSmartListDialog
         open={createSegmentOpen}
         attachTo="email sequence"
@@ -1474,6 +1558,15 @@ export default function EmailSequenceBuilder() {
         sequence={sequence}
         enrollmentTotal={enrollmentCounts?.total}
       />
+
+      {!!plusvibeConnections?.length && (
+        <PlusVibeExportDialog
+          open={plusvibeExportOpen}
+          onOpenChange={setPlusvibeExportOpen}
+          sequenceId={sequence.id}
+          sequenceName={sequence.name}
+        />
+      )}
     </AppLayout>
   );
 }

@@ -14,6 +14,7 @@ import type { Browser, BrowserContext } from 'playwright';
 import type { CompanyScraperQuery, DiscoveredCompany, ProxyConfig } from './types.js';
 import { buildProxyOption } from './proxy.js';
 import { normalizeDomain } from './dedup.js';
+import { closeContext } from './close-context.js';
 
 const NAV_TIMEOUT_MS = 30_000;
 const SOCIAL_HOSTS = /(facebook|instagram|twitter|x\.com|tiktok|youtube|linkedin|yelp|wikipedia)\.com/i;
@@ -156,6 +157,6 @@ export async function scrapeDirectories(
     }
     return collected.slice(0, query.limit);
   } finally {
-    await context.close().catch(() => {});
+    await closeContext(context);
   }
 }

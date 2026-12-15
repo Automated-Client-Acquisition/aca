@@ -241,13 +241,9 @@ Return ONLY a JSON array with no markdown formatting:
       const websiteUrl = company_website || `https://${domain}`;
       const websiteDisplay = websiteUrl.replace(/^https?:\/\//, '');
 
-      function avatarCell(avatarUrl: string | undefined, size: number): string {
-        if (!avatarUrl) return '';
-        return `<td style="vertical-align:top;padding-right:12px">` +
-          `<img src="${avatarUrl}" alt="" width="${size}" height="${size}" style="border-radius:50%;display:block;width:${size}px;height:${size}px;object-fit:cover" />` +
-          `</td>`;
-      }
-
+      // No avatar image in signatures. These go into cold email: an <img> loaded from our storage host
+      // (<project-ref>.supabase.co) showed up as a raw supabase.co link whenever images were blocked
+      // or the mail was quoted, and a third-party image host hurts deliverability. Text only.
       function buildSignature(
         id: { first_name: string; last_name: string; job_title?: string; email?: string; avatar_url?: string },
         signatureStyle: string,
@@ -255,12 +251,10 @@ Return ONLY a JSON array with no markdown formatting:
         const name = `${id.first_name} ${id.last_name}`;
         const title = id.job_title || '';
         const email = id.email || `${id.first_name.toLowerCase()}.${id.last_name.toLowerCase()}@${domain}`;
-        const avatar = id.avatar_url;
 
         if (signatureStyle === 'minimal') {
           return `<table cellpadding="0" cellspacing="0" border="0" style="font-family:Arial,Helvetica,sans-serif;color:#333">` +
             `<tr>` +
-            avatarCell(avatar, 40) +
             `<td style="vertical-align:top">` +
             `<table cellpadding="0" cellspacing="0" border="0">` +
             `<tr><td style="font-size:14px;font-weight:700;padding-bottom:2px">${name}</td></tr>` +
@@ -272,7 +266,6 @@ Return ONLY a JSON array with no markdown formatting:
         if (signatureStyle === 'modern') {
           return `<table cellpadding="0" cellspacing="0" border="0" style="font-family:Arial,Helvetica,sans-serif">` +
             `<tr>` +
-            avatarCell(avatar, 48) +
             `<td style="border-left:3px solid #3b82f6;padding-left:12px;vertical-align:top">` +
             `<table cellpadding="0" cellspacing="0" border="0">` +
             `<tr><td style="font-size:14px;font-weight:700;color:#1a1a1a;padding-bottom:2px">${name}</td></tr>` +
@@ -287,7 +280,6 @@ Return ONLY a JSON array with no markdown formatting:
         // Professional (default)
         return `<table cellpadding="0" cellspacing="0" border="0" style="font-family:Arial,Helvetica,sans-serif">` +
           `<tr>` +
-          avatarCell(avatar, 52) +
           `<td style="vertical-align:top">` +
           `<table cellpadding="0" cellspacing="0" border="0">` +
           `<tr><td style="font-size:14px;font-weight:700;color:#1a1a1a;padding-bottom:2px">${name}</td></tr>` +

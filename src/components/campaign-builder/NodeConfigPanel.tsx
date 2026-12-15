@@ -36,6 +36,8 @@ import { CHARACTER_LIMITS } from "@/lib/message-variables";
 import type { ChannelType, MessageMode } from "@/lib/sequence-utils";
 import {
   NODE_TYPE_CONFIGS,
+  RETIRED_EMAIL_CONDITION_MESSAGE,
+  RETIRED_EMAIL_STEP_MESSAGE,
   type SequenceNode,
   type SequenceNodeType,
   // LinkedIn
@@ -54,6 +56,8 @@ import {
   type ContactCheck,
   CONTACT_CHECK_OPTIONS,
   ROUTE_CHANNEL_OPTIONS,
+  ENTRY_CHANNEL_OPTIONS,
+  type EntryRouteChannel,
   SENDER_CHECK_CHANNELS,
   resolveContactCheck,
   routeChannels,
@@ -94,6 +98,8 @@ import { useEmailMailboxes, useEmailMailboxStats } from "@/hooks/useEmailMailbox
 import { MailboxPickerButton } from "@/components/email/picker/MailboxPickerButton";
 import { useEmailSequences } from "@/hooks/useEmailSequences";
 import { useProducts } from "@/hooks/useProducts";
+import { AiFitCriteriaBox } from "@/components/lead-lists/AiFitCriteriaBox";
+import { useCampaignMessagePreview } from "@/components/campaign-builder/CampaignMessagePreview";
 import { SearchableSelect } from "@/components/ui/searchable-select";
 import { useLeadLists } from "@/hooks/useLeadLists";
 import { NOTION_BLUEPRINTS } from "@/lib/email-sequence-constants";
@@ -109,6 +115,8 @@ interface NodeConfigPanelProps {
   onClose: () => void;
   entryTriggers?: CampaignEntryRule[];
   onOpenTriggers?: () => void;
+  /** Swap a retired Email step for "Enroll in Email Sequence" in place, keeping its links. */
+  onReplaceWithSequenceStep?: () => void;
 }
 
 export function NodeConfigPanel({
@@ -119,16 +127,18 @@ export function NodeConfigPanel({
   onClose,
   entryTriggers = [],
   onOpenTriggers,
+  onReplaceWithSequenceStep,
 }: NodeConfigPanelProps) {
   const config = NODE_TYPE_CONFIGS[node.type as SequenceNodeType];
   const canDelete = node.type !== "start";
   const customLabel = node.data?.customLabel || (node.data?.label !== config?.label ? node.data?.label : undefined);
 
-  // Some nodes have a dynamic label that depends on their config (e.g. the
-  // ICP/DM score gate switches between "If ICP Score" and "If DM Score").
+  // Some nodes have a dynamic label that depends on their config: a legacy
+  // decision-maker score gate (no description) still reads "If DM Score".
+  const icpData = node.data as ConditionIcpScoreNodeData;
   const baseLabel =
-    node.type === "conditionIcpScore"
-      ? `If ${(node.data as ConditionIcpScoreNodeData).scoreType === "dm" ? "DM" : "ICP"} Score`
+    node.type === "conditionIcpScore" && !icpData.fitText?.trim() && icpData.scoreType === "dm"
+      ? "If DM Score"
       : config?.label || "Custom step";
 
   const [isEditingName, setIsEditingName] = useState(false);
@@ -223,10 +233,18 @@ export function NodeConfigPanel({
         )}
 
         {node.type === "email" && (
-          <EmailConfig
-            data={node.data as EmailNodeData}
-            onUpdate={onUpdate}
-          />
+          <>
+            <RetiredStepNotice
+              message={RETIRED_EMAIL_STEP_MESSAGE}
+              hint="Your email copy is below so you can move it into the sequence. If this campaign has several email steps, replace the first one and delete the rest: the sequence holds all the emails."
+              actionLabel={onReplaceWithSequenceStep ? "Replace with Enroll in Email Sequence" : undefined}
+              onAction={onReplaceWithSequenceStep}
+            />
+            <EmailConfig
+              data={node.data as EmailNodeData}
+              onUpdate={onUpdate}
+            />
+          </>
         )}
 
         {node.type === "delay" && (
@@ -299,6 +317,13 @@ export function NodeConfigPanel({
           <ConditionConnectionConfig
             data={node.data as { withinDays?: number }}
             onUpdate={onUpdate}
+          />
+        )}
+
+        {(node.type === "conditionEmailOpened" || node.type === "conditionEmailClicked") && (
+          <RetiredStepNotice
+            message={RETIRED_EMAIL_CONDITION_MESSAGE}
+            hint="Every lead would take the not opened / not clicked branch. Sequences can branch on opens and clicks."
           />
         )}
 
@@ -383,6 +408,14 @@ export function NodeConfigPanel({
             data={node.data as SendToEmailToolNodeData}
             onUpdate={onUpdate}
             toolType="instantly"
+          />
+        )}
+
+        {node.type === "sendToPlusVibe" && (
+          <SendToEmailToolConfig
+            data={node.data as SendToEmailToolNodeData}
+            onUpdate={onUpdate}
+            toolType="plusvibe"
           />
         )}
 
@@ -796,7 +829,37 @@ function InMailConfig({
   );
 }
 
-// Email Configuration (direct SMTP send)
+// Shown on steps a campaign can no longer run (RETIRED_NODE_TYPES).
+function RetiredStepNotice({
+  message,
+  hint,
+  actionLabel,
+  onAction,
+}: {
+  message: string;
+  hint: string;
+  actionLabel?: string;
+  onAction?: () => void;
+}) {
+  return (
+    <div className="mb-4 space-y-3 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+      <div className="flex items-start gap-2">
+        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+        <div className="space-y-1">
+          <p className="font-medium">{message}</p>
+          <p className="text-xs opacity-90">{hint}</p>
+        </div>
+      </div>
+      {actionLabel && onAction && (
+        <Button variant="cta" size="sm" className="w-full" onClick={onAction}>
+          {actionLabel}
+        </Button>
+      )}
+    </div>
+  );
+}
+
+// Email Configuration (retired: sent through Unipile, not the org's mailboxes)
 function EmailConfig({
   data,
   onUpdate,
@@ -1243,7 +1306,7 @@ function ConditionIntentConfig({
         {!hasOpenRouterKey ? (
           <div className="text-xs text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-md p-2.5">
             OpenRouter API key required.{" "}
-            <Link to="/settings?tab=integrations" className="underline font-medium">
+            <Link to="/settings?tab=api-keys" className="underline font-medium">
               Add in Settings
             </Link>
           </div>
@@ -1541,13 +1604,13 @@ function ConditionChannelAvailableConfig({
   // "Sender connected" looks at Unipile channels; "Came in on a channel" at any routable one.
   const channelOptions = check === "senderConnected"
     ? ROUTE_CHANNEL_OPTIONS.filter((o) => SENDER_CHECK_CHANNELS.includes(o.value))
-    : check === "enteredOnChannel" ? ROUTE_CHANNEL_OPTIONS : [];
+    : check === "enteredOnChannel" ? ENTRY_CHANNEL_OPTIONS : [];
   const pickedChannel = channelOptions.some((o) => o.value === data.channel) ? data.channel : undefined;
   const missingTrigger = !!data.triggerId && !entryTriggers.some((rule) => rule.id === data.triggerId);
 
   const selectCheck = (value: ContactCheck) => {
     const allowed = value === "senderConnected" ? SENDER_CHECK_CHANNELS
-      : value === "enteredOnChannel" ? ROUTE_CHANNEL_OPTIONS.map((o) => o.value) : null;
+      : value === "enteredOnChannel" ? ENTRY_CHANNEL_OPTIONS.map((o) => o.value) : null;
     const needsChannel = !!allowed && !allowed.includes(data.channel as RouteChannel);
     onUpdate({
       check: value,
@@ -1585,7 +1648,7 @@ function ConditionChannelAvailableConfig({
       {channelOptions.length > 0 && (
         <div className="space-y-2">
           <Label>Channel</Label>
-          <Select value={pickedChannel} onValueChange={(value) => onUpdate({ channel: value as RouteChannel })}>
+          <Select value={pickedChannel} onValueChange={(value) => onUpdate({ channel: value as EntryRouteChannel })}>
             <SelectTrigger aria-label="Channel">
               <SelectValue placeholder="Pick a channel" />
             </SelectTrigger>
@@ -2290,12 +2353,12 @@ function SendToEmailToolConfig({
 }: {
   data: SendToEmailToolNodeData;
   onUpdate: (data: Partial<SendToEmailToolNodeData>) => void;
-  toolType: "smartlead" | "instantly";
+  toolType: "smartlead" | "instantly" | "plusvibe";
 }) {
   const { data: connections, isLoading: connectionsLoading } = useToolConnections(toolType);
   const { data: campaigns, isLoading: campaignsLoading } = useToolCampaigns(data.connectionId);
 
-  const toolName = toolType === "smartlead" ? "Smartlead" : "Instantly";
+  const toolName = toolType === "smartlead" ? "Smartlead" : toolType === "plusvibe" ? "PlusVibe" : "Instantly";
   const isPrompt = data.messageMode === "prompt";
 
   return (
@@ -2404,7 +2467,7 @@ function SendToEmailToolConfig({
               className="min-h-[150px]"
             />
             <p className="text-xs text-muted-foreground">
-              This will be available as {toolType === "smartlead" ? "{{email_body}}" : "personalization field"} in {toolName}
+              This will be available as {toolType === "smartlead" || toolType === "plusvibe" ? "{{email_body}}" : "personalization field"} in {toolName}
             </p>
           </div>
         </>
@@ -3022,7 +3085,7 @@ function AnalyzeContactConfig({
         {!hasOpenRouterKey ? (
           <div className="text-xs text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-md p-2.5">
             OpenRouter API key required.{" "}
-            <Link to="/settings?tab=integrations" className="underline font-medium">
+            <Link to="/settings?tab=api-keys" className="underline font-medium">
               Add in Settings
             </Link>
           </div>
@@ -3055,7 +3118,7 @@ function AnalyzeContactConfig({
         ) : !products || products.length === 0 ? (
           <div className="text-xs text-muted-foreground border border-dashed rounded-md p-2.5">
             No products yet.{" "}
-            <Link to="/assets?tab=products" className="text-primary underline font-medium">
+            <Link to="/strategy/brand-kit?tab=products" className="text-primary underline font-medium">
               Add a product
             </Link>{" "}
             for tailored pain points.
@@ -3457,75 +3520,39 @@ function ConditionIcpScoreConfig({
   data: ConditionIcpScoreNodeData;
   onUpdate: (data: Partial<ConditionIcpScoreNodeData>) => void;
 }) {
-  const { products, isLoading } = useProducts();
-  const minScore = data.minScore ?? 50;
-  const scoreType = data.scoreType || "icp";
-  const selectedProductName = products?.find((p) => p.id === data.productId)?.name;
-  const scoreLabel = scoreType === "dm" ? "decision-maker fit" : "ICP fit";
+  const campaign = useCampaignMessagePreview();
+  const { products } = useProducts();
+  const legacyProduct = products?.find((p) => p.id === data.productId)?.name;
+  // Built before descriptions existed: still gates on a product score until
+  // someone describes who should pass.
+  const legacy = !data.fitText?.trim() && !!data.productId;
 
   return (
-    <div className="space-y-4">
-      <div className="p-3 bg-violet-50 dark:bg-violet-950/30 rounded-md text-sm text-violet-700 dark:text-violet-300 flex items-start gap-2">
-        <Target className="h-4 w-4 mt-0.5 shrink-0" />
-        Branches on the contact's {scoreLabel} score: <strong>pass</strong> (≥ threshold) or <strong>fail</strong>.
-      </div>
-
-      <div className="space-y-2">
-        <Label className="text-sm font-medium">Score</Label>
-        <Select
-          value={scoreType}
-          onValueChange={(v) => onUpdate({ scoreType: v as "icp" | "dm" })}
-        >
-          <SelectTrigger aria-label="Score" className="h-9 text-xs">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="icp" textValue="ICP fit (company)">ICP fit (company)</SelectItem>
-            <SelectItem value="dm" textValue="Decision-maker fit (person)">Decision-maker fit (person)</SelectItem>
-          </SelectContent>
-        </Select>
-      </div>
-
-      <div className="space-y-2">
-        <Label className="flex items-center gap-1.5 text-sm font-medium">
-          <Package className="h-3.5 w-3.5" /> Product
-          <span className="text-xs font-normal text-muted-foreground">(defaults to campaign product)</span>
-        </Label>
-        {isLoading ? (
-          <div className="h-9 border rounded-md bg-muted/50 flex items-center px-3">
-            <span className="text-xs text-muted-foreground">Loading products...</span>
-          </div>
-        ) : (
-          <Select
-            value={data.productId || "_campaign"}
-            onValueChange={(v) => onUpdate({ productId: v === "_campaign" ? undefined : v })}
-          >
-            <SelectTrigger aria-label="Product" className="h-9 text-xs">
-              <SelectValue>{selectedProductName || "Use campaign product"}</SelectValue>
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="_campaign" textValue="Use campaign product">Use campaign product</SelectItem>
-              {(products || []).map((p) => (
-                <SelectItem key={p.id} value={p.id} textValue={p.name}>{p.name}</SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        )}
-      </div>
-
-      <div className="space-y-2">
-        <div className="flex items-center justify-between">
-          <Label className="text-sm font-medium">Minimum {scoreType === "dm" ? "decision-maker" : "ICP"} score</Label>
-          <span className="text-sm font-semibold tabular-nums">{minScore}</span>
-        </div>
-        <Slider
-          aria-label={`Minimum ${scoreType === "dm" ? "decision-maker" : "ICP"} score`}
-          value={[minScore]}
-          onValueChange={([v]) => onUpdate({ minScore: v })}
-          max={100}
-          step={5}
-        />
-      </div>
+    <div className="space-y-3">
+      {legacy && (
+        <p className="rounded-md bg-muted/60 p-2.5 text-xs text-muted-foreground">
+          This step still uses the old product score ({legacyProduct ?? "a product"}
+          {", "}
+          {data.scoreType === "dm" ? "decision-maker" : "ICP"} score at least{" "}
+          {data.minScore ?? 50}). Describe who should pass to replace it.
+        </p>
+      )}
+      <AiFitCriteriaBox
+        context="step"
+        value={
+          data.fitText?.trim()
+            ? { text: data.fitText, icp_id: data.icpId ?? null, product_id: data.fitProductId ?? null }
+            : undefined
+        }
+        listIds={campaign?.leadListIds ?? []}
+        onChange={(next) =>
+          onUpdate({
+            fitText: next?.text ?? "",
+            icpId: next?.icp_id ?? null,
+            fitProductId: next?.product_id ?? null,
+          })
+        }
+      />
     </div>
   );
 }

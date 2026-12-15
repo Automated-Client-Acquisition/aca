@@ -2,10 +2,12 @@ import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { endOfDay, startOfDay, subDays } from "date-fns";
 import { Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { BarChart3, ArrowLeft, Loader2 } from "lucide-react";
+import { ArrowLeft, Loader2 } from "lucide-react";
 import { AppLayout } from "@/components/AppLayout";
 import { UserProfileMenu } from "@/components/UserProfileMenu";
 import { PageHeader } from "@/components/PageHeader";
+import { EmptyState } from "@/components/EmptyState";
+import { SectionHeader, StatTile, SurfaceCard } from "@/components/surfaces";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -74,7 +76,7 @@ export default function DealsReportPage() {
       <div className="flex-1 px-4 py-6 sm:p-8">
         <div className="mx-auto max-w-[1400px] space-y-6">
           <PageHeader
-            icon={BarChart3}
+            concept="pipelineReport"
             title="Pipeline report"
             description="What's in the pipeline, what will close, and where deals are won and lost."
             actions={
@@ -87,7 +89,7 @@ export default function DealsReportPage() {
           />
 
           <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center rounded-lg border bg-card p-0.5 shadow-sm" role="group" aria-label="Closed deals window">
+            <div className="flex items-center rounded-lg border border-border/70 bg-card p-0.5 shadow-[0_1px_2px_rgb(0_0_0/0.04)]" role="group" aria-label="Closed deals window">
               {RANGES.map((r) => (
                 <button
                   key={r.key}
@@ -95,7 +97,7 @@ export default function DealsReportPage() {
                   aria-pressed={rangeKey === r.key}
                   className={cn(
                     "rounded-[calc(var(--radius)-4px)] px-2.5 py-1 text-xs font-medium transition-colors",
-                    rangeKey === r.key ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground",
+                    rangeKey === r.key ? "bg-muted text-foreground" : "text-muted-foreground hover:text-foreground",
                   )}
                 >
                   {r.label}
@@ -140,15 +142,15 @@ export default function DealsReportPage() {
           ) : (
             <>
               <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
-                <Stat label="Open pipeline" value={money(s.open_value)} sub={`${s.open_count} open deals`} />
-                <Stat label="Weighted forecast" value={money(s.weighted_value)} sub="Value × confidence" />
-                <Stat label="Won" value={money(s.won_value)} sub={`${s.won_count} deals`} />
-                <Stat label="Win rate" value={s.win_rate != null ? `${s.win_rate}%` : "-"} sub={`${s.won_count} won / ${s.lost_count} lost`} />
-                <Stat label="Avg deal won" value={s.avg_won_value != null ? money(s.avg_won_value) : "-"} sub="Closed won" />
-                <Stat
+                <StatTile label="Open pipeline" value={money(s.open_value)} hint={`${s.open_count} open deals`} />
+                <StatTile label="Weighted forecast" value={money(s.weighted_value)} hint="Value × confidence" />
+                <StatTile label="Won" value={money(s.won_value)} hint={`${s.won_count} deals`} />
+                <StatTile label="Win rate" value={s.win_rate != null ? `${s.win_rate}%` : "-"} hint={`${s.won_count} won / ${s.lost_count} lost`} />
+                <StatTile label="Avg deal won" value={s.avg_won_value != null ? money(s.avg_won_value) : "-"} hint="Closed won" />
+                <StatTile
                   label="Sales cycle"
                   value={s.avg_cycle_days == null ? "-" : s.avg_cycle_days < 1 ? "<1d" : `${Math.round(s.avg_cycle_days)}d`}
-                  sub="Created to won"
+                  hint="Created to won"
                 />
               </div>
 
@@ -225,7 +227,7 @@ export default function DealsReportPage() {
 
                 <ChartCard title="Won by month" subtitle="Closed-won value in the selected window">
                   {report.won_by_month.every((m) => m.won_count === 0) ? (
-                    <Empty text="No deals won in this window." />
+                    <Empty text="No deals won in this window" />
                   ) : (
                     <ResponsiveContainer width="100%" height={240}>
                       <BarChart data={report.won_by_month} margin={{ top: 8, right: 4, left: -8, bottom: 0 }} barCategoryGap={8}>
@@ -255,7 +257,7 @@ export default function DealsReportPage() {
 
                 <ChartCard title="Lost reasons" subtitle="Why deals closed lost in the selected window">
                   {report.lost_reasons.length === 0 ? (
-                    <Empty text="No lost deals in this window." />
+                    <Empty text="No lost deals in this window" />
                   ) : (
                     <ResponsiveContainer width="100%" height={Math.max(160, report.lost_reasons.length * 40)}>
                       <BarChart data={report.lost_reasons} layout="vertical" margin={{ top: 4, right: 16, left: 8, bottom: 0 }} barCategoryGap={8}>
@@ -290,11 +292,12 @@ export default function DealsReportPage() {
                 </ChartCard>
               </div>
 
-              <div className="rounded-lg border bg-card">
-                <div className="border-b px-4 py-3">
-                  <h3 className="text-sm font-semibold">By owner</h3>
-                  <p className="text-xs text-muted-foreground">Open pipeline now, won and lost in the selected window</p>
-                </div>
+              <SurfaceCard className="overflow-hidden">
+                <SectionHeader
+                  className="border-b border-border/70 px-5 py-4"
+                  title="By owner"
+                  description="Open pipeline now, won and lost in the selected window"
+                />
                 {report.by_owner.length === 0 ? (
                   <Empty />
                 ) : (
@@ -329,7 +332,7 @@ export default function DealsReportPage() {
                     </Table>
                   </div>
                 )}
-              </div>
+              </SurfaceCard>
             </>
           )}
         </div>
@@ -338,26 +341,15 @@ export default function DealsReportPage() {
   );
 }
 
-function Stat({ label, value, sub }: { label: string; value: string; sub: string }) {
-  return (
-    <div className="rounded-lg border bg-card p-4">
-      <div className="text-xs font-medium text-muted-foreground">{label}</div>
-      <div className="mt-1 text-2xl font-semibold tabular-nums">{value}</div>
-      <div className="text-xs text-muted-foreground">{sub}</div>
-    </div>
-  );
-}
-
 function ChartCard({ title, subtitle, children }: { title: string; subtitle: string; children: React.ReactNode }) {
   return (
-    <div className="rounded-lg border bg-card p-4">
-      <h3 className="text-sm font-semibold">{title}</h3>
-      <p className="mb-3 text-xs text-muted-foreground">{subtitle}</p>
+    <SurfaceCard className="p-5">
+      <SectionHeader title={title} description={subtitle} className="mb-4" />
       {children}
-    </div>
+    </SurfaceCard>
   );
 }
 
-function Empty({ text = "No deals yet." }: { text?: string }) {
-  return <div className="py-10 text-center text-sm text-muted-foreground">{text}</div>;
+function Empty({ text = "No deals yet" }: { text?: string }) {
+  return <EmptyState size="compact" title={text} description="It fills in as deals move through your pipeline." />;
 }

@@ -66,7 +66,18 @@ export function createSMTPEmailAdapter(): ChannelAdapter {
         };
       }
 
-      if (mailbox.status !== 'ready') {
+      // A paused mailbox is out of cold-send rotation, not dead: a human answering a
+      // prospect in an existing thread must still be able to reply from it, or the
+      // conversation can only continue from a stranger's address. Sequences never
+      // reach this adapter (they pick senders from 'ready' mailboxes), and AI or
+      // automated replies stay blocked. Archived/disconnected mailboxes still fail.
+      const pausedReason = (mailbox.metadata as Record<string, unknown> | null)?.paused_reason as string | undefined;
+      const humanReplyFromPausedMailbox =
+        mailbox.status === 'paused' &&
+        message.senderType === 'user' &&
+        (pausedReason === 'manual' || pausedReason === 'domain_paused');
+
+      if (mailbox.status !== 'ready' && !humanReplyFromPausedMailbox) {
         return {
           success: false,
           error: {

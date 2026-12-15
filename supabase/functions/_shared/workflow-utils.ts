@@ -64,6 +64,7 @@ export type NodeType =
   | 'scheduleMeeting'
   | 'sendToSmartlead'
   | 'sendToInstantly'
+  | 'sendToPlusVibe'
   | 'sendToLeadConnector'
   | 'sendToZapMail'
   | 'createNotionPage'
@@ -254,6 +255,7 @@ export function isActionNode(node: WorkflowNode): boolean {
     // Email Tool Handoffs
     'sendToSmartlead',
     'sendToInstantly',
+    'sendToPlusVibe',
     'sendToLeadConnector',
     'sendToZapMail',
     // Notion

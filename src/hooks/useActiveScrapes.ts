@@ -20,14 +20,18 @@ interface UseActiveScrapsesOptions {
 
 export function useActiveScrapes(options?: UseActiveScrapsesOptions) {
   const { currentOrganization } = useAuth();
+  const organizationId = currentOrganization?.id;
   const queryClient = useQueryClient();
 
   const query = useQuery({
-    queryKey: ['active-scrapes', currentOrganization?.id, options?.targetType, options?.targetId],
+    queryKey: ['active-scrapes', organizationId, options?.targetType, options?.targetId],
     queryFn: async () => {
+      if (!organizationId) return [];
+
       let query = supabase
         .from('research_scrape_runs')
         .select('*')
+        .eq('organization_id', organizationId)
         .in('status', ['RUNNING', 'PROCESSING'])
         .order('triggered_at', { ascending: false });
 
@@ -43,13 +47,15 @@ export function useActiveScrapes(options?: UseActiveScrapsesOptions) {
       return data || [];
     },
     refetchInterval: 10000, // Fallback polling every 10s
-    enabled: !!currentOrganization,
+    enabled: !!organizationId,
   });
 
-  // Subscribe to realtime changes
   useEffect(() => {
+    if (!organizationId) return;
+
+    // The drawer and source tables can subscribe at the same time.
     const channel = supabase
-      .channel('active-scrapes-changes')
+      .channel(`active-scrapes-changes:${crypto.randomUUID()}`)
       .on(
         'postgres_changes',
         {
@@ -57,9 +63,8 @@ export function useActiveScrapes(options?: UseActiveScrapsesOptions) {
           schema: 'public',
           table: 'research_scrape_runs',
         },
-        (payload) => {
-          // Invalidate query to refetch
-          queryClient.invalidateQueries({ queryKey: ['active-scrapes'] });
+        () => {
+          queryClient.invalidateQueries({ queryKey: ['active-scrapes', organizationId] });
         }
       )
       .subscribe();
@@ -67,7 +72,7 @@ export function useActiveScrapes(options?: UseActiveScrapsesOptions) {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [queryClient, currentOrganization?.id]);
+  }, [queryClient, organizationId]);
 
   return {
     activeScrapes: query.data || [],

@@ -16,6 +16,8 @@ import { CsvParseStream } from 'jsr:@std/csv@1.0.6/parse-stream';
 import { normalizeEmployeeRange, normalizeIndustryLabel } from '../_shared/enrichment/firmographics.ts';
 import { assertOrgAccess } from '../_shared/org-access.ts';
 import { unauthorized } from '../_shared/cli-auth.ts';
+import { dispatchQueuedJobs, invokeWorker } from '../_shared/import-queue.ts';
+import { runApiImportJob } from './api-job.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -41,7 +43,8 @@ interface FieldMapping {
 interface CSVImportJob {
   id: string;
   organization_id: string;
-  target_list_id: string;
+  target_list_id: string | null;
+  source: 'csv' | 'api';
   filename: string;
   file_path: string;
   total_rows: number;
@@ -113,12 +116,19 @@ serve(async (req) => {
       );
     }
 
-    // Mark as running on first invocation
+    // A pending job is queued: only the dispatcher may start it (global cap,
+    // 1 running import per org). Start whatever it hands out, which may or may
+    // not include this job; if not, the job stays pending ("Queued") until a
+    // running import ends or the per-minute cron dispatches it.
     if (typedJob.status === 'pending') {
-      await supabase
-        .from('csv_import_jobs')
-        .update({ status: 'running', started_at: new Date().toISOString(), updated_at: new Date().toISOString() })
-        .eq('id', jobId);
+      const started = await dispatchQueuedJobs(supabase, supabaseUrl, supabaseKey, jobId);
+      if (!started.includes(jobId)) {
+        console.log(`Job ${jobId} queued (org has a running import or the global cap is reached)`);
+        return new Response(
+          JSON.stringify({ success: true, queued: true, message: 'Job queued' }),
+          { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
     }
 
     // Atomically claim the job before doing any real work. The self-invoke
@@ -156,6 +166,16 @@ serve(async (req) => {
         JSON.stringify({ success: false, error: 'Failed to get file URL' }),
         { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
+    }
+
+    // API imports (bulk-create-contacts / POST /v1/contacts over 1,000 rows):
+    // JSONL rows through bulk_import_contacts, same results as a sync call.
+    if (typedJob.source === 'api') {
+      const result = await runApiImportJob({
+        supabase, supabaseUrl, supabaseKey, job, signedUrl: signedUrlData.signedUrl, startTime,
+        timeBudgetMs: TIME_BUDGET_MS, rowsPerInvocation: ROWS_PER_INVOCATION,
+      });
+      return new Response(JSON.stringify(result), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
     }
 
     // Stream the file and keep only this invocation's window of rows. Buffering
@@ -227,6 +247,7 @@ serve(async (req) => {
 
         if (currentJob?.status === 'cancelled') {
           console.log(`Job ${jobId} was cancelled at row ${currentRow}`);
+          await dispatchQueuedJobs(supabase, supabaseUrl, supabaseKey);
           return new Response(
             JSON.stringify({ success: false, error: 'Job was cancelled' }),
             { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
@@ -293,21 +314,18 @@ serve(async (req) => {
           duplicatesUpdated += upserted.filter((r) => !r.is_new).length;
           totalImported += upserted.length;
 
-          if (upserted.length > 0) {
-            const listMembers = upserted.map((r) => ({
-              list_id: typedJob.target_list_id,
-              contact_id: r.id,
-            }));
-
-            const { error: memberError } = await supabase
-              .from('lead_list_members')
-              .upsert(listMembers, {
-                onConflict: 'list_id,contact_id',
-                ignoreDuplicates: true,
-              });
+          if (upserted.length > 0 && typedJob.target_list_id) {
+            // add_list_members skips a contact already in the list AND one whose
+            // email is already in it (lead_list_members_list_email_lower_uniq);
+            // the old (list_id, contact_id) upsert failed the whole batch on the latter.
+            const { error: memberError } = await supabase.rpc('add_list_members', {
+              p_organization_id: typedJob.organization_id,
+              p_list_id: typedJob.target_list_id,
+              p_contact_ids: upserted.map((r) => r.id),
+            });
 
             if (memberError) {
-              console.error(`Failed to add ${listMembers.length} contacts to list:`, memberError);
+              console.error(`Failed to add ${upserted.length} contacts to list:`, memberError);
             }
           }
         }
@@ -376,23 +394,9 @@ serve(async (req) => {
       console.log(`Saved progress: row ${currentRow}/${totalRows}, ${totalImported} imported, ${totalSkipped} skipped. Self-invoking...`);
 
       // Fire-and-forget self-invocation — the next invocation reads current_row from DB.
-      // NOT awaited, to avoid chaining timeouts, but registered with waitUntil so the
-      // platform doesn't tear down the isolate (e.g. on a redeploy) before the request
-      // actually goes out — without this the self-invoke chain can silently die and the
-      // job is left stuck in 'running' with nothing left to drive it forward.
-      const selfInvoke = fetch(`${supabaseUrl}/functions/v1/process-csv-import`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${supabaseKey}`,
-        },
-        body: JSON.stringify({ jobId }),
-      }).catch((err) => {
-        console.error('Self-invoke failed:', err);
-      });
-      try {
-        (globalThis as any).EdgeRuntime?.waitUntil(selfInvoke);
-      } catch (_) { /* not available in all environments */ }
+      // Not awaited, to avoid chaining timeouts; kept alive with waitUntil. If the
+      // chain dies, the per-minute queue cron re-invokes the job once it goes stale.
+      invokeWorker(supabaseUrl, supabaseKey, jobId);
 
       return new Response(
         JSON.stringify({
@@ -434,6 +438,8 @@ serve(async (req) => {
         updated_at: new Date().toISOString(),
       })
       .eq('id', jobId);
+
+    await dispatchQueuedJobs(supabase, supabaseUrl, supabaseKey);
 
     const elapsed = Math.round((Date.now() - startTime) / 1000);
     console.log(`Job ${jobId} COMPLETE in ${elapsed}s: ${totalImported} imported, ${totalSkipped} skipped, ${totalFailed} failed out of ${windowEnd} rows`);
@@ -509,7 +515,14 @@ function transformRowToContact(
 
     switch (mapping.targetField) {
       case 'linkedin_url':
-        contact.primary_linkedin_url = value;
+        // Company exports (QuickEnrich, Apollo) put the company's page in a
+        // "LinkedIn URL" column. As a person's URL it collides across every
+        // contact at that company, so store it like a company_linkedin_url mapping.
+        if (/linkedin\.com\/(company|school|showcase)\//i.test(value)) {
+          storeInEnrichment('company_linkedin_url', value.trim());
+        } else {
+          contact.primary_linkedin_url = value;
+        }
         break;
       case 'instagram_url':
         contact.instagram_url = value.trim();
@@ -599,8 +612,11 @@ async function updateJobFailed(
       status: 'failed',
       error_message: errorMessage,
       completed_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
     })
     .eq('id', jobId);
+  // A failed job frees its org's slot: start the next queued import.
+  await dispatchQueuedJobs(supabase, Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
 }
 
 /**

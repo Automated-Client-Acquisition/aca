@@ -13,9 +13,13 @@ import {
 } from "@/hooks/crm/useConversations";
 import { useUnipileAccounts, useSyncUnipileHistory } from "@/hooks/useUnipileAccounts";
 import { useFavoriteConversationIds } from "@/hooks/crm/useConversationPreferences";
-import { PriorityBadge } from "@/components/inbox/PriorityBadge";
 import { SLABadge } from "@/components/inbox/SLABadge";
-import { AlertCircle, Bot, Clock, Download, Loader2, MessageSquare, Settings, Star } from "lucide-react";
+import { PhishingBadge } from "@/components/inbox/PhishingWarning";
+import { getPhishingWarning } from "@/lib/phishing-warning";
+import { AlertCircle, Bot, CalendarClock, Clock, Download, Loader2, Settings, Star } from "lucide-react";
+import { EmptyState } from "@/components/EmptyState";
+import { useScheduledReplyConversationIds } from "@/hooks/crm/useMessageQueue";
+import { formatScheduledFor } from "@/lib/scheduled-reply-format";
 import { toast } from "sonner";
 import { Link } from "react-router-dom";
 
@@ -144,7 +148,9 @@ function stripHtmlToText(html: string): string {
   let text = cleaned
     .replace(/<(style|head|script|title)[^>]*>[\s\S]*?<\/\1>/gi, '') // remove style/head/script/title blocks
     .replace(/<br\s*\/?>/gi, ' ')                                     // <br> → space
+    .replace(/<\/?(p|div|li|tr|h[1-6]|blockquote)(\s[^>]*)?>/gi, ' ') // block tags → space
     .replace(/<[^>]*>/g, '')                                           // strip remaining tags
+    .replace(/<[a-zA-Z/][^>]*$/, '')                                   // drop a tag cut off by the 100-char preview limit
     .replace(/&#(\d+);/g, (_, code: string) => String.fromCodePoint(Number(code)))
     .replace(/&#x([0-9a-fA-F]+);/g, (_, code: string) => String.fromCodePoint(parseInt(code, 16)))
     .replace(/&amp;/g, '&')
@@ -208,7 +214,8 @@ export function ConversationList({
   errorMessage,
   onRetry,
 }: ConversationListProps) {
-  const { data: unipileData } = useUnipileAccounts();
+  const { data: unipileData, isLoading: accountsLoading } = useUnipileAccounts();
+  const { data: scheduledReplies } = useScheduledReplyConversationIds();
   const syncHistory = useSyncUnipileHistory();
   const { data: favoriteIds } = useFavoriteConversationIds();
 
@@ -294,61 +301,59 @@ export function ConversationList({
   }
 
   if (conversations.length === 0) {
+    const firstUse = !emptyTitle && !emptyDescription;
+    if (firstUse && accountsLoading) {
+      return <div className="grid h-full place-items-center bg-card"><Loader2 className="h-5 w-5 animate-spin text-muted-foreground" aria-label="Checking connected accounts" /></div>;
+    }
     return (
       <div className="h-full flex flex-col bg-card">
-        <div className="p-3 border-b">
-          <span className="text-sm font-medium text-muted-foreground">
-            0 conversations
-          </span>
-        </div>
-        <div className="flex-1 flex items-center justify-center p-4">
-          <div className="text-center space-y-4">
-            <MessageSquare className="h-10 w-10 text-muted-foreground/50 mx-auto" aria-hidden="true" />
-            <div>
-              <p className="text-sm font-medium">{emptyTitle || "No conversations yet"}</p>
-              <p className="text-sm text-muted-foreground mt-1">
-                {emptyDescription || (hasActiveAccounts
-                  ? "Import your existing conversations or wait for new messages"
-                  : "Connect an account to start receiving messages")}
-              </p>
-            </div>
-
-            {hasNextPage && onLoadMore && (
-              <Button variant="outline" size="sm" onClick={onLoadMore} disabled={isFetchingNextPage}>
-                {isFetchingNextPage ? "Loading…" : "Load more conversations"}
-              </Button>
-            )}
-            {onResetView ? (
-              <Button variant="outline" size="sm" onClick={onResetView}>Reset view</Button>
-            ) : emptyTitle || emptyDescription ? null : hasActiveAccounts ? (
-              <Button
-                variant="cta"
-                size="sm"
-                onClick={handleImportConversations}
-                disabled={syncHistory.isPending}
-                className="mt-2"
-              >
-                {syncHistory.isPending ? (
-                  <>
-                    <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                    Importing...
-                  </>
-                ) : (
-                  <>
-                    <Download className="h-4 w-4 mr-2" />
-                    Import Conversations
-                  </>
+        <div className="flex flex-1 items-center justify-center overflow-y-auto">
+          <EmptyState
+            concept="inbox"
+            size="compact"
+            title={emptyTitle || (hasActiveAccounts ? "Import your conversations" : "Set up your inbox")}
+            description={emptyDescription || (hasActiveAccounts
+              ? "Bring in message history from your connected accounts. New replies will appear as they arrive."
+              : "Connect a messaging account to see replies and conversations here.")}
+            actions={(hasNextPage && onLoadMore) || onResetView || firstUse ? (
+              <>
+                {hasNextPage && onLoadMore && (
+                  <Button variant="outline" size="sm" onClick={onLoadMore} disabled={isFetchingNextPage}>
+                    {isFetchingNextPage ? "Loading…" : "Load more conversations"}
+                  </Button>
                 )}
-              </Button>
-            ) : (
-              <Button variant="cta" size="sm" asChild className="mt-2">
-                <Link to="/settings?tab=integrations">
-                  <Settings className="h-4 w-4 mr-2" />
-                  Connect Account
-                </Link>
-              </Button>
-            )}
-          </div>
+                {onResetView ? (
+                  <Button variant="outline" size="sm" onClick={onResetView}>Reset view</Button>
+                ) : !firstUse ? null : hasActiveAccounts ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={handleImportConversations}
+                    disabled={syncHistory.isPending}
+                  >
+                    {syncHistory.isPending ? (
+                      <>
+                        <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                        Importing...
+                      </>
+                    ) : (
+                      <>
+                        <Download className="h-4 w-4 mr-2" />
+                        Import conversations
+                      </>
+                    )}
+                  </Button>
+                ) : (
+                  <Button variant="outline" size="sm" asChild>
+                    <Link to="/settings?tab=integrations">
+                      <Settings className="h-4 w-4 mr-2" />
+                      Connect account
+                    </Link>
+                  </Button>
+                )}
+              </>
+            ) : undefined}
+          />
         </div>
       </div>
     );
@@ -390,7 +395,7 @@ export function ConversationList({
         </span>
       </div>
       <ScrollArea className="min-h-0 flex-1 [&>div>div]:!block">
-        <div className="p-2 space-y-1">
+        <div>
           {deduped.map((conversation) => (
             <ConversationItem
               key={conversation.id}
@@ -400,6 +405,7 @@ export function ConversationList({
               onToggleSelect={onToggleSelect}
               onClick={() => onSelect(conversation.id)}
               favoriteIds={favoriteIds}
+              scheduledFor={scheduledReplies?.get(conversation.id)}
             />
           ))}
 
@@ -424,6 +430,8 @@ interface ConversationItemProps {
   onToggleSelect?: (id: string) => void;
   onClick: () => void;
   favoriteIds?: Set<string>;
+  /** Next pending scheduled reply in this conversation, if any. */
+  scheduledFor?: string;
 }
 
 function ConversationItem({
@@ -433,12 +441,14 @@ function ConversationItem({
   onToggleSelect,
   onClick,
   favoriteIds,
+  scheduledFor,
 }: ConversationItemProps) {
   const contact = conversation.contact;
   const hasUnread = conversation.unread_count > 0;
   const isAiHandling = conversation.ai_enabled;
   const isSnoozed = conversation.status === "snoozed";
   const isFavorite = favoriteIds?.has(conversation.id) ?? false;
+  const isPhishing = getPhishingWarning(conversation.metadata) !== null;
 
   const initials =
     contact?.display_name
@@ -467,18 +477,30 @@ function ConversationItem({
   const lastMessageDate = conversation.last_message_at ? new Date(conversation.last_message_at) : null;
   const validMessageDate = lastMessageDate && !Number.isNaN(lastMessageDate.getTime()) ? lastMessageDate : null;
 
+  const priority = conversation.priority_score ?? 0;
+  const heat = priority >= 60 ? { dot: "bg-red-500", label: "High priority" }
+    : priority >= 30 ? { dot: "bg-amber-500", label: `Priority ${priority}` } : null;
+  const notableIntent = conversation.lead_intent !== "neutral" || conversation.lead_intent_manually_set_at
+    ? conversation.lead_intent
+    : null;
+  const hasFlags = isPhishing || !!notableIntent || isAiHandling || isSnoozed || !!scheduledFor ||
+    (conversation.sla_status && conversation.sla_status !== "ok");
+
   return (
     <div
       className={cn(
-        "group flex items-start rounded-xl border border-transparent transition-colors",
-        isSelected ? "border-amber-500/30 bg-amber-500/10" : "hover:bg-muted/60",
-        isBatchSelected && "border-amber-500/40 bg-amber-500/10",
-        hasUnread && !isSelected && !isBatchSelected && "bg-muted/40"
+        "group relative flex items-start border-b border-border/60 transition-colors",
+        isSelected ? "bg-amber-500/10 shadow-[inset_3px_0_0] shadow-amber-500" : "hover:bg-muted/60",
+        isBatchSelected && "bg-amber-500/10",
       )}
     >
       {onToggleSelect && (
+        // Sits over the avatar and shows on hover, so rows stay compact.
         <label
-          className="ml-1 mt-2 flex h-9 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md hover:bg-muted"
+          className={cn(
+            "absolute left-2.5 top-2.5 z-10 flex h-9 w-9 cursor-pointer items-center justify-center rounded-full bg-background transition-opacity",
+            isBatchSelected ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus-within:opacity-100",
+          )}
           title={`Select conversation with ${displayName}`}
         >
           <Checkbox
@@ -494,23 +516,29 @@ function ConversationItem({
         onClick={onClick}
         data-inbox-conversation={conversation.id}
         aria-current={isSelected ? "true" : undefined}
-        className="flex min-w-0 flex-1 items-start gap-2.5 rounded-xl p-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+        className="flex min-w-0 flex-1 items-start gap-3 px-2.5 py-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
       >
-        <ContactAvatar
-          contactId={contact?.id}
-          avatarUrl={contact?.avatar_url}
-          initials={initials}
-          className="h-9 w-9 shrink-0"
-          fallbackClassName="text-xs"
-        />
+        <span className="relative shrink-0">
+          <ContactAvatar
+            contactId={contact?.id}
+            avatarUrl={contact?.avatar_url}
+            initials={initials}
+            className="h-9 w-9"
+            fallbackClassName="text-xs"
+          />
+          <span className="absolute -bottom-1 -right-1 flex h-[18px] w-[18px] items-center justify-center rounded-full border-2 border-background bg-background">
+            <ChannelIndicator channel={conversation.channel} className="h-3.5 w-3.5 [&>div]:h-3 [&>div]:w-3" />
+          </span>
+        </span>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
-            <span className={cn("min-w-0 flex-1 truncate text-sm font-medium", hasUnread && "font-semibold")}>
+            <span className={cn("min-w-0 truncate text-sm", hasUnread ? "font-semibold" : "font-medium")}>
               {displayName}
             </span>
-            {isFavorite && <Star className="h-3.5 w-3.5 shrink-0 fill-amber-500 text-amber-500" aria-label="Favorite" />}
+            {heat && <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", heat.dot)} title={heat.label} aria-label={heat.label} />}
+            {isFavorite && <Star className="h-3 w-3 shrink-0 fill-amber-500 text-amber-500" aria-label="Starred" />}
             <span
-              className="shrink-0 text-[11px] text-muted-foreground"
+              className="ml-auto shrink-0 pl-1 text-[11px] text-muted-foreground"
               title={validMessageDate?.toLocaleString()}
             >
               {validMessageDate ? formatDistanceToNowStrict(validMessageDate) : "New"}
@@ -522,34 +550,35 @@ function ConversationItem({
             )}
           </div>
           {subject && (
-            <p className={cn("mt-1 truncate text-xs font-medium", hasUnread ? "text-foreground" : "text-foreground/80")}>
+            <p className={cn("mt-0.5 truncate text-xs", hasUnread ? "font-semibold text-foreground" : "font-medium text-foreground/80")}>
               {subject}
             </p>
           )}
-          <p className={cn("mt-1 line-clamp-2 text-xs leading-relaxed text-muted-foreground", hasUnread && "text-foreground/80")} style={{ overflowWrap: 'anywhere' }}>
+          <p className={cn("mt-0.5 truncate text-xs text-muted-foreground", hasUnread && "text-foreground/75")}>
             {conversation.last_message_direction === "outbound" && <span>You: </span>}
             {preview}
           </p>
-          <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1">
-            <ChannelIndicator channel={conversation.channel} showLabel className="h-5 shrink-0 rounded-md px-1.5" />
-            {conversation.lead_intent && conversation.lead_intent !== "neutral" && <IntentBadge intent={conversation.lead_intent} showIcon={false} />}
-            {isAiHandling && (
-              <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
-                <Bot className="h-3 w-3" aria-hidden="true" /> AI
-              </span>
-            )}
-            {conversation.priority_score >= 30 && <PriorityBadge score={conversation.priority_score} />}
-            {conversation.sla_status && conversation.sla_status !== "ok" && <SLABadge status={conversation.sla_status} />}
-            {isSnoozed && (
-              <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
-                <Clock className="h-3 w-3" aria-hidden="true" /> {snoozeLabel || "Snoozed"}
-              </span>
-            )}
-          </div>
-          {(contact?.company || contact?.job_title) && (
-            <p className="mt-1 truncate text-[11px] text-muted-foreground" title={contact.company || contact.job_title || undefined}>
-              {contact.company || contact.job_title}
-            </p>
+          {hasFlags && (
+            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+              {isPhishing && <PhishingBadge />}
+              {notableIntent && <IntentBadge intent={notableIntent} showIcon={false} />}
+              {isAiHandling && (
+                <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+                  <Bot className="h-3 w-3" aria-hidden="true" /> AI
+                </span>
+              )}
+              {conversation.sla_status && conversation.sla_status !== "ok" && <SLABadge status={conversation.sla_status} />}
+              {isSnoozed && (
+                <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+                  <Clock className="h-3 w-3" aria-hidden="true" /> {snoozeLabel || "Snoozed"}
+                </span>
+              )}
+              {scheduledFor && (
+                <span className="inline-flex items-center gap-1 text-[11px] text-primary" title="A reply is scheduled to send">
+                  <CalendarClock className="h-3 w-3" aria-hidden="true" /> Sends {formatScheduledFor(scheduledFor)}
+                </span>
+              )}
+            </div>
           )}
         </div>
       </button>

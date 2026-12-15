@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/EmptyState";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import {
@@ -197,8 +198,14 @@ export function AccountsTable({
               </TableRow>
             ) : filteredAccounts.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={onSelectionChange ? 7 : 6} className="text-center py-8 text-muted-foreground">
-                  No accounts found
+                <TableCell colSpan={onSelectionChange ? 7 : 6}>
+                  <EmptyState size="compact" concept="automations" title="No accounts match these filters"
+                    description="Clear the filters to see all your sending accounts."
+                    actions={<Button variant="outline" onClick={() => {
+                      setSearchQuery("");
+                      setStatusFilter("all");
+                    }}>Clear filters</Button>}
+                  />
                 </TableCell>
               </TableRow>
             ) : (

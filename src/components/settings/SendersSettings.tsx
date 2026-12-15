@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/EmptyState";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Loader2, Plus, Key } from "lucide-react";
 import {
@@ -64,7 +65,7 @@ const getProviderLabel = (provider: string) => {
 export function SendersSettings() {
   const { hasFeature, showUpgradePrompts } = useFeatureAccess();
   const canUseLinkedIn = hasFeature("linkedin_campaigns");
-  const { data: accountsData, isLoading, refetch } = useAccountsWithLimits();
+  const { data: accountsData, isLoading, isError, refetch } = useAccountsWithLimits();
   const { data: unipileData, refetch: refetchUnipile } = useUnipileAccounts();
   const updateAccountOwner = useUpdateUnipileAccountOwner();
   const deleteAccount = useDeleteUnipileAccount();
@@ -300,9 +301,50 @@ export function SendersSettings() {
     );
   }
 
+  const connectAccountMenu = (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button variant="outline" className="shrink-0" disabled={!unipileData?.organizationId || isConnecting}>
+          {isConnecting ? (
+            <>
+              <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+              Connecting...
+            </>
+          ) : (
+            <>
+              <Plus className="h-4 w-4 mr-2" />
+              Connect account
+            </>
+          )}
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-60">
+        <DropdownMenuLabel>Select provider</DropdownMenuLabel>
+        <DropdownMenuSeparator />
+        {PROVIDER_OPTIONS.map((provider) => {
+          const needsV1Key = !UNIPILE_V2_PROVIDERS.has(provider.value) && !hasV1Key;
+          return (
+            <DropdownMenuItem
+              key={provider.value}
+              onClick={() => handleConnect(provider.value)}
+              disabled={needsV1Key}
+              className="gap-3 cursor-pointer"
+            >
+              <provider.Icon className="h-4 w-4 shrink-0" style={{ color: provider.color }} />
+              <span>{provider.label}</span>
+              {needsV1Key && (
+                <span className="ml-auto text-xs text-muted-foreground">Needs v1 key</span>
+              )}
+            </DropdownMenuItem>
+          );
+        })}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+
   return (
     <div className="space-y-6">
-      <div className="flex items-start justify-between gap-4">
+      <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h2 className="text-2xl font-bold">LinkedIn &amp; social accounts</h2>
           <p className="text-muted-foreground">
@@ -310,44 +352,7 @@ export function SendersSettings() {
             Each one has its own limits and schedule.
           </p>
         </div>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button variant="cta" className="shrink-0" disabled={!unipileData?.organizationId || isConnecting}>
-              {isConnecting ? (
-                <>
-                  <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                  Connecting...
-                </>
-              ) : (
-                <>
-                  <Plus className="h-4 w-4 mr-2" />
-                  Connect account
-                </>
-              )}
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-60">
-            <DropdownMenuLabel>Select provider</DropdownMenuLabel>
-            <DropdownMenuSeparator />
-            {PROVIDER_OPTIONS.map((provider) => {
-              const needsV1Key = !UNIPILE_V2_PROVIDERS.has(provider.value) && !hasV1Key;
-              return (
-                <DropdownMenuItem
-                  key={provider.value}
-                  onClick={() => handleConnect(provider.value)}
-                  disabled={needsV1Key}
-                  className="gap-3 cursor-pointer"
-                >
-                  <provider.Icon className="h-4 w-4 shrink-0" style={{ color: provider.color }} />
-                  <span>{provider.label}</span>
-                  {needsV1Key && (
-                    <span className="ml-auto text-xs text-muted-foreground">Needs v1 key</span>
-                  )}
-                </DropdownMenuItem>
-              );
-            })}
-          </DropdownMenuContent>
-        </DropdownMenu>
+        {allAccounts.length > 0 && connectAccountMenu}
       </div>
 
       {/* The org's own v2 key can't register the webhook, so replies would never arrive */}
@@ -366,7 +371,16 @@ export function SendersSettings() {
       )}
 
       <div className="rounded-xl border bg-card p-6">
-        <AccountsTable
+        {isError && allAccounts.length === 0 ? (
+          <EmptyState size="compact" concept="settings" title="Couldn't load accounts"
+            actions={<Button variant="outline" onClick={() => refetch()}>Try again</Button>}
+          />
+        ) : !isLoading && allAccounts.length === 0 ? (
+          <EmptyState concept="automations" title="Connect your first sending account"
+            description="Choose a provider to send messages from automations and see replies in your inbox."
+            actions={connectAccountMenu}
+          />
+        ) : <AccountsTable
           accounts={allAccounts}
           onConfigureLimits={handleConfigureLimits}
           onConfigureSchedule={handleConfigureSchedule}
@@ -378,7 +392,7 @@ export function SendersSettings() {
           selectedIds={selectedIds}
           onSelectionChange={setSelectedIds}
           isLoading={isLoading}
-        />
+        />}
       </div>
 
       {/* Limits Sheet */}

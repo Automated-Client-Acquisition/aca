@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { APP_HOME } from "@/components/hub/hubs";
 import { useParams, useNavigate, Link, useSearchParams } from "react-router-dom";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -56,7 +57,7 @@ export default function InvitationAccept() {
 
           // Short delay to show success message before redirecting
           setTimeout(() => {
-            navigate("/jobs", { replace: true });
+            navigate(APP_HOME, { replace: true });
           }, 1500);
         } catch (err: any) {
           // If already accepted, that's fine - redirect anyway
@@ -71,7 +72,7 @@ export default function InvitationAccept() {
             }
 
             setTimeout(() => {
-              navigate("/jobs", { replace: true });
+              navigate(APP_HOME, { replace: true });
             }, 1500);
           } else {
             setIsAutoAccepting(false);
@@ -107,7 +108,7 @@ export default function InvitationAccept() {
           await switchOrganization(invitation.organization_id);
         }
 
-        navigate("/jobs");
+        navigate(APP_HOME);
       } catch (error: any) {
         toast.error(error.message || "Failed to accept invitation");
       }
@@ -235,7 +236,7 @@ export default function InvitationAccept() {
                 : "Please log in to access your workspace."}
             </p>
             <Button asChild>
-              <Link to={user ? "/jobs" : "/auth"}>
+              <Link to={user ? APP_HOME : "/auth"}>
                 {user ? "Go to Workspace" : "Go to Login"}
               </Link>
             </Button>
@@ -312,7 +313,7 @@ export default function InvitationAccept() {
                 )}
               </Button>
               <Button variant="outline" className="w-full" asChild>
-                <Link to="/jobs">Cancel</Link>
+                <Link to={APP_HOME}>Cancel</Link>
               </Button>
             </div>
           </CardContent>

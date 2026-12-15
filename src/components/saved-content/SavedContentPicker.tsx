@@ -67,13 +67,15 @@ function getContentPreview(item: SavedContent): string {
       return (item.content as TextContentData).text?.substring(0, 150) + "..." || "";
     case "image":
       return (item.content as ImageContentData).prompt || "Image";
-    case "video":
+    case "video": {
       const videoDuration = (item.content as VideoContentData).duration;
       return videoDuration ? `Video (${videoDuration}s)` : "Video";
-    case "audio":
+    }
+    case "audio": {
       const audioContent = item.content as AudioContentData;
       return audioContent.transcript?.substring(0, 150) + "..." ||
         (audioContent.duration ? `Audio (${audioContent.duration}s)` : "Audio");
+    }
     default:
       return "";
   }

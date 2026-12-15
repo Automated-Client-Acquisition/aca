@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   Collapsible,
@@ -97,15 +97,41 @@ interface SettingsSection {
   content: React.ReactNode;
 }
 
+function HandoffKeywordsInput({ keywords, onChange, ruleNumber }: {
+  keywords: string[];
+  onChange: (keywords: string[]) => void;
+  ruleNumber: number;
+}) {
+  const savedText = keywords.join(", ");
+  const [draft, setDraft] = useState({ text: savedText, savedText });
+
+  return (
+    <Input
+      aria-label={`Keywords for handoff rule ${ruleNumber}`}
+      placeholder="cancel, refund, complaint"
+      value={draft.savedText === savedText ? draft.text : savedText}
+      onChange={(event) => {
+        const text = event.target.value;
+        const nextKeywords = text.split(",").map((keyword) => keyword.trim()).filter(Boolean);
+        setDraft({ text, savedText: nextKeywords.join(", ") });
+        onChange(nextKeywords);
+      }}
+      onBlur={() => setDraft({ text: savedText, savedText })}
+    />
+  );
+}
+
 export function AgentSettingsPanel({
   config: rawConfig,
   onChange,
   context,
   className,
 }: AgentSettingsPanelProps) {
+  const isConversation = context === "conversation";
+  const fieldId = useId();
   const config: AutopilotConfig = normalizeAgentConfig(rawConfig);
   const [openSections, setOpenSections] = useState<Set<string>>(
-    new Set(["agent_config"])
+    () => new Set(isConversation ? ["agent_config", "intent_rules"] : ["agent_config"])
   );
   const [kbSearchQuery, setKbSearchQuery] = useState("");
   const { data: knowledgeDocuments } = useCompletedKnowledgeDocuments();
@@ -127,9 +153,16 @@ export function AgentSettingsPanel({
     onChange({ ...config, ...update });
   };
 
+  const availableIntents = Object.keys(LEAD_INTENT_LABELS).filter(
+    (intent) => intent !== "auto_reply" && intent !== "do_not_contact" &&
+      !config.rules.some((rule) => rule.intent === intent)
+  );
+
   const addRule = () => {
+    const intent = isConversation ? availableIntents[0] : "interested";
+    if (!intent) return;
     updateConfig({
-      rules: [...config.rules, { intent: "interested", action: "draft_for_approval" }],
+      rules: [...config.rules, { intent, action: "draft_for_approval" }],
     });
   };
 
@@ -183,32 +216,86 @@ export function AgentSettingsPanel({
     custom_keyword: { label: "Custom Keywords", description: "Escalate when specific keywords are detected in messages" },
   };
 
+  const approvalSettings = (
+    <>
+      <div className="flex items-center justify-between gap-3">
+        <div>
+          <div className="flex items-center gap-1.5">
+            <Label htmlFor={`${fieldId}-approval`} className="text-sm">
+              {isConversation ? "Review replies before sending" : "Require Approval"}
+            </Label>
+            {!isConversation && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <HelpCircle className="h-3.5 w-3.5 text-muted-foreground shrink-0 cursor-help" />
+                </TooltipTrigger>
+                <TooltipContent side="top" className="max-w-[260px] text-xs">
+                  When enabled, AI drafts are queued for your review before being sent. When off, the agent sends replies automatically — recommended only after testing.
+                </TooltipContent>
+              </Tooltip>
+            )}
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {isConversation
+              ? config.require_approval ? "Replies go to your inbox for approval." : "Rules can send replies automatically."
+              : config.require_approval ? "All AI-generated replies go to your approval queue before sending" : "AI replies are sent automatically without human review"}
+          </p>
+        </div>
+        <Switch
+          id={`${fieldId}-approval`}
+          checked={config.require_approval}
+          onCheckedChange={(checked) => updateConfig({ require_approval: checked })}
+          className="shrink-0"
+        />
+      </div>
+
+      {!config.require_approval && (
+        <div className="flex items-start gap-2 px-3 py-2 rounded-md bg-amber-500/10 border border-amber-500/20">
+          <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" />
+          <p className="text-xs text-amber-600 dark:text-amber-400">
+            {isConversation
+              ? "Auto Reply and Send Calendly can send messages automatically. Choose Draft for Approval on a rule to review those replies in the inbox."
+              : "Auto Reply and Send Calendly actions will send messages without your review. Draft for Approval and Escalate always require review."}
+          </p>
+        </div>
+      )}
+    </>
+  );
+
   const sections: SettingsSection[] = [
     {
       id: "agent_config",
-      label: "Agent Configuration",
+      label: isConversation ? "Instructions and approval" : "Agent Configuration",
       icon: Bot,
-      badge: config.enabled ? "On" : undefined,
+      badge: isConversation ? undefined : config.enabled ? "On" : undefined,
       content: (
         <div className="space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-3">
             <div>
-              <Label className="text-sm">Enable Autopilot</Label>
+              <Label htmlFor={`${fieldId}-enabled`} className="text-sm">
+                {isConversation ? "Enable this agent" : "Enable Autopilot"}
+              </Label>
               <p className="text-xs text-muted-foreground">
-                Activate AI auto-reply for this {context === "email_sequence" ? "sequence" : context === "linkedin_campaign" ? "campaign" : "lead magnet"}
+                {isConversation
+                  ? "The agent can respond where it’s assigned."
+                  : `Activate AI auto-reply for this ${context === "email_sequence" ? "sequence" : context === "linkedin_campaign" ? "campaign" : "lead magnet"}`}
               </p>
             </div>
             <Switch
+              id={`${fieldId}-enabled`}
               checked={config.enabled}
               onCheckedChange={(checked) => updateConfig({ enabled: checked })}
+              className="shrink-0"
             />
           </div>
 
-          {config.enabled && (
+          {(config.enabled || isConversation) && (
             <>
+              {isConversation && approvalSettings}
               <div className="space-y-1.5">
-                <Label className="text-sm">Conversation Goal</Label>
+                <Label htmlFor={`${fieldId}-goal`} className="text-sm">{isConversation ? "Conversation goal" : "Conversation Goal"}</Label>
                 <Textarea
+                  id={`${fieldId}-goal`}
                   rows={2}
                   placeholder="Book a demo meeting, qualify the lead, gather requirements..."
                   value={config.conversation_goal || ""}
@@ -220,15 +307,16 @@ export function AgentSettingsPanel({
               </div>
 
               <div className="space-y-1.5">
-                <Label className="text-sm">System Instructions</Label>
+                <Label htmlFor={`${fieldId}-instructions`} className="text-sm">{isConversation ? "Reply instructions" : "System Instructions"}</Label>
                 <Textarea
+                  id={`${fieldId}-instructions`}
                   rows={3}
                   placeholder="Always mention our free trial. Never discuss pricing unless asked."
                   value={config.system_instructions || ""}
                   onChange={(e) => updateConfig({ system_instructions: e.target.value })}
                 />
                 <p className="text-xs text-muted-foreground">
-                  Custom rules and guidelines for the agent
+                  {isConversation ? "Set the tone, what to say and what to avoid." : "Custom rules and guidelines for the agent"}
                 </p>
               </div>
 
@@ -253,7 +341,7 @@ export function AgentSettingsPanel({
                   <>
                     {!knowledgeDocuments || knowledgeDocuments.length === 0 ? (
                       <p className="text-xs text-amber-600 dark:text-amber-400">
-                        No knowledge documents uploaded yet. Upload documents in <Link to="/assets" className="underline hover:text-amber-700 dark:hover:text-amber-300">Assets</Link>.
+                        No knowledge documents uploaded yet. Upload documents in <Link to="/strategy/brand-kit" className="underline hover:text-amber-700 dark:hover:text-amber-300">Assets</Link>.
                       </p>
                     ) : (
                       <div className="space-y-2 rounded-lg border p-3 bg-muted/20">
@@ -361,40 +449,7 @@ export function AgentSettingsPanel({
                 />
               </div>
 
-              <div className="flex items-center justify-between gap-3">
-                <div>
-                  <div className="flex items-center gap-1.5">
-                    <Label className="text-sm">Require Approval</Label>
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <HelpCircle className="h-3.5 w-3.5 text-muted-foreground shrink-0 cursor-help" />
-                      </TooltipTrigger>
-                      <TooltipContent side="top" className="max-w-[260px] text-xs">
-                        When enabled, AI drafts are queued for your review before being sent. When off, the agent sends replies automatically — recommended only after testing.
-                      </TooltipContent>
-                    </Tooltip>
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    {config.require_approval
-                      ? "All AI-generated replies go to your approval queue before sending"
-                      : "AI replies are sent automatically without human review"}
-                  </p>
-                </div>
-                <Switch
-                  checked={config.require_approval}
-                  onCheckedChange={(checked) => updateConfig({ require_approval: checked })}
-                  className="shrink-0"
-                />
-              </div>
-
-              {!config.require_approval && (
-                <div className="flex items-start gap-2 px-3 py-2 rounded-md bg-amber-500/10 border border-amber-500/20">
-                  <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" />
-                  <p className="text-xs text-amber-600 dark:text-amber-400">
-                    Auto Reply and Send Calendly actions will send messages without your review. Draft for Approval and Escalate always require review.
-                  </p>
-                </div>
-              )}
+              {!isConversation && approvalSettings}
 
               {ghlConnected && (
                 <div className="space-y-4 rounded-md border border-border/50 p-3">
@@ -487,13 +542,14 @@ export function AgentSettingsPanel({
     },
     {
       id: "limits",
-      label: "Conversation Limits",
+      label: isConversation ? "Reply limits" : "Conversation Limits",
       icon: Timer,
       content: (
         <div className="space-y-4">
           <div className="space-y-1.5">
-            <Label className="text-sm">Max Auto-Replies</Label>
+            <Label htmlFor={`${fieldId}-max-replies`} className="text-sm">{isConversation ? "Maximum replies" : "Max Auto-Replies"}</Label>
             <Input
+              id={`${fieldId}-max-replies`}
               type="number"
               min={1}
               max={20}
@@ -509,8 +565,9 @@ export function AgentSettingsPanel({
           </div>
 
           <div className="space-y-1.5">
-            <Label className="text-sm">Max Conversation Turns</Label>
+            <Label htmlFor={`${fieldId}-max-turns`} className="text-sm">{isConversation ? "Hand off after this many turns" : "Max Conversation Turns"}</Label>
             <Input
+              id={`${fieldId}-max-turns`}
               type="number"
               min={1}
               max={50}
@@ -529,7 +586,7 @@ export function AgentSettingsPanel({
     },
     {
       id: "intent_rules",
-      label: "Intent Rules",
+      label: isConversation ? "Reply rules" : "Intent Rules",
       icon: GitBranch,
       badge:
         config.rules.length > 0
@@ -537,16 +594,20 @@ export function AgentSettingsPanel({
           : undefined,
       content: (
         <div className="space-y-3">
-          <div className="flex items-center justify-between">
-            <Label className="text-sm">Rules</Label>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {isConversation ? (
+              <p className="text-sm text-muted-foreground">Choose what the agent does for each type of reply.</p>
+            ) : <Label className="text-sm">Rules</Label>}
             <Button
+              type="button"
               variant="outline"
               size="sm"
-              className="h-7 text-xs"
+              className={isConversation ? undefined : "h-7 text-xs"}
+              disabled={isConversation && !availableIntents.length}
               onClick={addRule}
             >
               <Plus className="h-3 w-3 mr-1" />
-              Add Rule
+              {isConversation ? "Add reply rule" : "Add Rule"}
             </Button>
           </div>
 
@@ -562,19 +623,19 @@ export function AgentSettingsPanel({
           {config.rules.map((rule, i) => (
             <div
               key={i}
-              className="flex items-start gap-2 p-2 rounded-lg border bg-muted/30"
+              className={cn("flex items-start gap-2 rounded-lg border bg-muted/30", isConversation ? "p-3" : "p-2")}
             >
-              <div className="flex-1 space-y-2">
+              <div className={cn("flex-1 min-w-0", isConversation ? "grid gap-2 sm:grid-cols-2" : "space-y-2")}>
                 <Select
                   value={rule.intent}
                   onValueChange={(v) => updateRule(i, { intent: v })}
                 >
-                  <SelectTrigger className="h-7 text-xs">
+                  <SelectTrigger aria-label={`Reply type for rule ${i + 1}`} className={isConversation ? "min-w-0" : "h-7 text-xs"}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
                     {Object.entries(LEAD_INTENT_LABELS).map(([value, label]) => (
-                      <SelectItem key={value} value={value}>
+                      <SelectItem key={value} value={value} disabled={isConversation && value !== rule.intent && !availableIntents.includes(value)}>
                         {label}
                       </SelectItem>
                     ))}
@@ -586,7 +647,7 @@ export function AgentSettingsPanel({
                     updateRule(i, { action: v as AutopilotRule["action"] })
                   }
                 >
-                  <SelectTrigger className="h-7 text-xs">
+                  <SelectTrigger aria-label={`Action for rule ${i + 1}`} className={isConversation ? "min-w-0" : "h-7 text-xs"}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -597,7 +658,7 @@ export function AgentSettingsPanel({
                     ))}
                   </SelectContent>
                 </Select>
-                <p className="text-[10px] text-muted-foreground leading-tight">
+                <p className={cn("text-muted-foreground leading-tight", isConversation ? "col-span-full text-xs" : "text-[10px]")}>
                   {actionOptions.find((o) => o.value === rule.action)?.hint}
                 </p>
                 {rule.action === "send_calendly" && (
@@ -605,11 +666,12 @@ export function AgentSettingsPanel({
                     placeholder="https://calendly.com/..."
                     value={rule.calendly_link || ""}
                     onChange={(e) => updateRule(i, { calendly_link: e.target.value })}
-                    className="h-7 text-xs"
+                    aria-label={`Calendly link for rule ${i + 1}`}
+                    className={isConversation ? "col-span-full" : "h-7 text-xs"}
                   />
                 )}
                 {rule.action === "book_ghl_appointment" && (
-                  <div className="space-y-1">
+                  <div className="col-span-full space-y-1">
                     {!ghlConnected ? (
                       <p className="text-[10px] text-amber-600 dark:text-amber-400">
                         Connect LeadConnector in{" "}
@@ -650,9 +712,11 @@ export function AgentSettingsPanel({
                 )}
               </div>
               <Button
+                type="button"
                 variant="ghost"
                 size="icon"
-                className="h-7 w-7 flex-shrink-0 text-muted-foreground hover:text-destructive"
+                aria-label={`Remove reply rule ${i + 1}`}
+                className={cn("shrink-0 text-muted-foreground hover:text-destructive", !isConversation && "h-7 w-7")}
                 onClick={() => removeRule(i)}
               >
                 <Trash2 className="h-3.5 w-3.5" />
@@ -664,7 +728,7 @@ export function AgentSettingsPanel({
     },
     {
       id: "escalation",
-      label: "Escalation Settings",
+      label: isConversation ? "Handoff rules" : "Escalation Settings",
       icon: ShieldAlert,
       badge:
         (config.escalation_rules?.length || 0) > 0
@@ -672,16 +736,19 @@ export function AgentSettingsPanel({
           : undefined,
       content: (
         <div className="space-y-3">
-          <div className="flex items-center justify-between">
-            <Label className="text-sm">Escalation Rules</Label>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {isConversation ? (
+              <p className="text-sm text-muted-foreground">Choose when a person should take over.</p>
+            ) : <Label className="text-sm">Escalation Rules</Label>}
             <Button
+              type="button"
               variant="outline"
               size="sm"
-              className="h-7 text-xs"
+              className={isConversation ? undefined : "h-7 text-xs"}
               onClick={addEscalationRule}
             >
               <Plus className="h-3 w-3 mr-1" />
-              Add Escalation Rule
+              {isConversation ? "Add handoff rule" : "Add Escalation Rule"}
             </Button>
           </div>
 
@@ -697,16 +764,21 @@ export function AgentSettingsPanel({
           {(config.escalation_rules || []).map((rule, i) => (
             <div
               key={i}
-              className="flex items-start gap-2 p-2 rounded-lg border bg-muted/30"
+              className={cn("flex items-start gap-2 rounded-lg border bg-muted/30", isConversation ? "p-3" : "p-2")}
             >
-              <div className="flex-1 space-y-2">
+              <div className="flex-1 min-w-0 space-y-2">
                 <Select
                   value={rule.condition}
-                  onValueChange={(v) =>
-                    updateEscalationRule(i, { condition: v as EscalationRule["condition"] })
-                  }
+                  onValueChange={(value) => {
+                    const condition = value as EscalationRule["condition"];
+                    const update: Partial<EscalationRule> = { condition };
+                    if (isConversation) {
+                      update.threshold = condition === "low_confidence" ? 0.4 : undefined;
+                    }
+                    updateEscalationRule(i, update);
+                  }}
                 >
-                  <SelectTrigger className="h-7 text-xs">
+                  <SelectTrigger aria-label={`Condition for handoff rule ${i + 1}`} className={isConversation ? "min-w-0" : "h-7 text-xs"}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -718,7 +790,7 @@ export function AgentSettingsPanel({
                   </SelectContent>
                 </Select>
 
-                <p className="text-[10px] text-muted-foreground leading-tight">
+                <p className={cn("text-muted-foreground leading-tight", isConversation ? "text-xs" : "text-[10px]")}>
                   {escalationConditionLabels[rule.condition]?.description}
                 </p>
 
@@ -740,7 +812,28 @@ export function AgentSettingsPanel({
                   </div>
                 )}
 
-                {rule.condition === "custom_keyword" && (
+                {isConversation && rule.condition === "max_turns" && (
+                  <div className="space-y-1">
+                    <Label htmlFor={`${fieldId}-handoff-turns-${i}`}>Turns before handoff</Label>
+                    <Input
+                      id={`${fieldId}-handoff-turns-${i}`}
+                      type="number"
+                      min={1}
+                      max={50}
+                      value={rule.threshold ?? config.max_conversation_turns ?? 10}
+                      onChange={(event) => updateEscalationRule(i, { threshold: Number(event.target.value) || undefined })}
+                      className="w-24"
+                    />
+                  </div>
+                )}
+
+                {rule.condition === "custom_keyword" && (isConversation ? (
+                  <HandoffKeywordsInput
+                    keywords={rule.keywords ?? []}
+                    onChange={(keywords) => updateEscalationRule(i, { keywords })}
+                    ruleNumber={i + 1}
+                  />
+                ) : (
                   <Input
                     placeholder="cancel, refund, lawsuit (comma-separated)"
                     value={(rule.keywords || []).join(", ")}
@@ -754,12 +847,14 @@ export function AgentSettingsPanel({
                     }
                     className="h-7 text-xs"
                   />
-                )}
+                ))}
               </div>
               <Button
+                type="button"
                 variant="ghost"
                 size="icon"
-                className="h-7 w-7 flex-shrink-0 text-muted-foreground hover:text-destructive"
+                aria-label={`Remove handoff rule ${i + 1}`}
+                className={cn("shrink-0 text-muted-foreground hover:text-destructive", !isConversation && "h-7 w-7")}
                 onClick={() => removeEscalationRule(i)}
               >
                 <Trash2 className="h-3.5 w-3.5" />
@@ -771,15 +866,21 @@ export function AgentSettingsPanel({
     },
   ];
 
+  const conversationSectionOrder = ["agent_config", "intent_rules", "escalation", "limits"];
+  const visibleSections = isConversation
+    ? [...sections].sort((a, b) => conversationSectionOrder.indexOf(a.id) - conversationSectionOrder.indexOf(b.id))
+    : sections;
+
   return (
-    <div className={cn("space-y-1", className)}>
-      {sections.map((section) => (
+    <div className={cn(isConversation ? "space-y-3" : "space-y-1", className)}>
+      {visibleSections.map((section) => (
         <Collapsible
           key={section.id}
           open={openSections.has(section.id)}
           onOpenChange={() => toggleSection(section.id)}
+          className={isConversation ? "rounded-xl border bg-card" : undefined}
         >
-          <CollapsibleTrigger className="flex items-center gap-3 w-full px-3 py-2.5 rounded-lg hover:bg-muted/50 transition-colors text-left">
+          <CollapsibleTrigger className={cn("flex items-center gap-3 w-full rounded-lg hover:bg-muted/50 transition-colors text-left", isConversation ? "px-4 py-3" : "px-3 py-2.5")}>
             <ChevronRight
               className={cn(
                 "h-4 w-4 text-muted-foreground transition-transform",
@@ -797,7 +898,7 @@ export function AgentSettingsPanel({
               </Badge>
             )}
           </CollapsibleTrigger>
-          <CollapsibleContent className="px-3 pb-4 pt-2">
+          <CollapsibleContent className={isConversation ? "px-4 pb-4 pt-2" : "px-3 pb-4 pt-2"}>
             {section.content}
           </CollapsibleContent>
         </Collapsible>

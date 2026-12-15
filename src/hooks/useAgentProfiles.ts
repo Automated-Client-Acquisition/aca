@@ -1,6 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
+import { automationHref } from "@/hooks/useAutomations";
 import { toast } from "sonner";
 import type { AutopilotConfig } from "@/types/email";
 
@@ -12,9 +13,23 @@ export interface AgentProfile {
   config: AutopilotConfig;
   is_default: boolean;
   created_by: string | null;
-  created_at: string;
-  updated_at: string;
+  created_at: string | null;
+  updated_at: string | null;
 }
+
+/** A new conversation agent: answers interested, neutral and not-interested replies, follows up after out-of-office, drafts for approval. */
+export const DEFAULT_REPLY_AGENT_CONFIG: AutopilotConfig = {
+  enabled: true,
+  rules: [
+    { intent: "interested", action: "auto_reply" },
+    { intent: "neutral", action: "auto_reply" },
+    { intent: "out_of_office", action: "auto_followup_after_return" },
+    { intent: "not_interested", action: "auto_reply" },
+  ],
+  require_approval: true,
+  max_auto_replies: 10,
+  max_conversation_turns: 10,
+};
 
 export function normalizeAgentConfig(raw: unknown): AutopilotConfig {
   const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
@@ -97,7 +112,8 @@ export function useAgentProfiles() {
         .select("*")
         .eq("organization_id", currentOrganization!.id)
         .order("is_default", { ascending: false })
-        .order("name");
+        .order("name")
+        .order("updated_at", { ascending: false, nullsFirst: false });
 
       if (error) throw error;
       return (data || []).map((row) => normalizeProfile(row as AgentProfile));
@@ -147,8 +163,8 @@ export function useCreateAgentProfile() {
       if (error) throw error;
       return normalizeProfile(data as AgentProfile);
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["agent-profiles"] });
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["agent-profiles"] });
       toast.success("Agent profile created");
     },
     onError: (error) => {
@@ -170,7 +186,7 @@ export function useUpdateAgentProfile() {
     }: {
       id: string;
       name?: string;
-      description?: string;
+      description?: string | null;
       config?: AutopilotConfig;
     }) => {
       if (!currentOrganization) throw new Error("No organization selected");
@@ -190,8 +206,8 @@ export function useUpdateAgentProfile() {
       if (error) throw error;
       return normalizeProfile(data as AgentProfile);
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["agent-profiles"] });
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["agent-profiles"] });
       toast.success("Agent profile updated");
     },
     onError: (error) => {
@@ -257,4 +273,93 @@ export function useSetDefaultAgentProfile() {
       toast.error(error instanceof Error ? error.message : "Failed to set default");
     },
   });
+}
+
+interface LinkedAgentUsage {
+  id: string;
+  name: string;
+  href: string | null;
+}
+
+export interface AgentProfileUsage {
+  campaigns: LinkedAgentUsage[];
+  sequences: LinkedAgentUsage[];
+  leadMagnets: LinkedAgentUsage[];
+}
+
+type AgentUsageTable = "linkedin_campaigns" | "email_sequences" | "unipile_campaigns";
+type AgentUsageRow = Pick<LinkedAgentUsage, "id" | "name"> & {
+  agent_profile_id: string | null;
+  workflow_id?: string | null;
+};
+
+async function fetchAgentUsageRows(table: AgentUsageTable, organizationId: string) {
+  const pageSize = 500;
+  const rows: AgentUsageRow[] = [];
+  const isLeadMagnet = table === "unipile_campaigns";
+  const columns = isLeadMagnet ? "id, name, agent_profile_id, workflow_id" : "id, name, agent_profile_id";
+
+  for (let offset = 0; ; offset += pageSize) {
+    const query = supabase.from(table)
+      .select(columns)
+      .eq("organization_id", organizationId)
+      .not("agent_profile_id", "is", null)
+      .order("name")
+      .order("id")
+      .range(offset, offset + pageSize - 1);
+
+    if (!isLeadMagnet) query.neq("status", "archived");
+
+    // The comment watcher's workflow_id is newer than the generated database types.
+    const { data, error } = await query.overrideTypes<AgentUsageRow[], { merge: false }>();
+    if (error) throw error;
+
+    rows.push(...data);
+    if (data.length < pageSize) return rows;
+  }
+}
+
+/** Where each conversation agent is assigned, grouped by source. */
+export function useAgentProfileUsage() {
+  const { currentOrganization } = useAuth();
+  return useQuery({
+    queryKey: ["agent-profile-usage", currentOrganization?.id],
+    queryFn: async () => {
+      const org = currentOrganization!.id;
+      const [campaigns, sequences, leadMagnets] = await Promise.all([
+        fetchAgentUsageRows("linkedin_campaigns", org),
+        fetchAgentUsageRows("email_sequences", org),
+        fetchAgentUsageRows("unipile_campaigns", org),
+      ]);
+
+      const usage: Record<string, AgentProfileUsage> = {};
+      for (const [group, kind, rows] of [
+        ["campaigns", "campaign", campaigns],
+        ["sequences", "sequence", sequences],
+        ["leadMagnets", "workflow", leadMagnets],
+      ] as const) {
+        for (const { id, name, agent_profile_id, workflow_id } of rows) {
+          if (!agent_profile_id) continue;
+          const targetId = kind === "workflow" ? workflow_id : id;
+          const linked = (usage[agent_profile_id] ??= { campaigns: [], sequences: [], leadMagnets: [] });
+          linked[group].push({ id, name, href: targetId ? automationHref({ kind, id: targetId }) : null });
+        }
+      }
+      return usage;
+    },
+    enabled: !!currentOrganization,
+    staleTime: 60_000,
+  });
+}
+
+/** "3 campaigns, 1 sequence": where a conversation agent is assigned, or null when nowhere. */
+export function usagePhrase(usage: AgentProfileUsage | undefined): string | null {
+  if (!usage) return null;
+  const { campaigns, sequences, leadMagnets } = usage;
+  const parts = [
+    campaigns.length && `${campaigns.length} ${campaigns.length === 1 ? "campaign" : "campaigns"}`,
+    sequences.length && `${sequences.length} ${sequences.length === 1 ? "sequence" : "sequences"}`,
+    leadMagnets.length && `${leadMagnets.length} ${leadMagnets.length === 1 ? "lead magnet" : "lead magnets"}`,
+  ].filter(Boolean);
+  return parts.length ? parts.join(", ") : null;
 }

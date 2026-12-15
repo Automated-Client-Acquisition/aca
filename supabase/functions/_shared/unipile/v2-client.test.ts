@@ -179,3 +179,13 @@ Deno.test('accountPath encodes the id and requires a leading slash', () => {
   assertEquals(accountPath('acc 1/x', '/chats'), '/acc%201%2Fx/chats');
   assertThrows(() => accountPath('acc_1', 'chats'));
 });
+
+Deno.test('sends a form as multipart and leaves the Content-Type to fetch (it adds the boundary)', async () => {
+  const { fetch, calls } = scripted([{ status: 201, body: { id: 'p1' } }]);
+  const form = new FormData();
+  form.append('text', 'Hello');
+  const res = await clientWith(fetch).post<{ id: string }>(accountPath('acc_1', '/posts'), { form });
+  assertEquals(res.id, 'p1');
+  assert(calls[0].init.body === form);
+  assertEquals((calls[0].init.headers as Record<string, string>)['Content-Type'], undefined);
+});

@@ -2,7 +2,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 
-export type ToolType = "smartlead" | "instantly" | "successai" | "notion";
+export type ToolType = "smartlead" | "instantly" | "successai" | "notion" | "plusvibe";
 
 export interface ToolConnection {
   id: string;
@@ -12,6 +12,30 @@ export interface ToolConnection {
   last_verified_at: string | null;
   default_campaign_id: string | null;
   created_at: string;
+  error_message?: string | null;
+  /** PlusVibe: the workspace this connection is pinned to */
+  external_workspace_id?: string | null;
+  external_workspace_name?: string | null;
+  /** PlusVibe: whether ACA's reply/label/bounce webhook is registered */
+  webhook_registered?: boolean;
+  webhook_last_received_at?: string | null;
+  /** PlusVibe: latest system alert (account disconnected, campaign auto-paused, ...) */
+  last_alert?: { alert: string; alert_type?: string; data?: unknown; at: string } | null;
+}
+
+export interface ExternalWorkspace {
+  id: string;
+  name: string;
+}
+
+/** POST result. PlusVibe keys with several workspaces return needsWorkspace first. */
+export interface CreateToolConnectionResult {
+  success: boolean;
+  needsWorkspace?: boolean;
+  workspaces?: ExternalWorkspace[];
+  webhookRegistered?: boolean;
+  webhookError?: string | null;
+  connection?: { id: string; name: string; workspaceName?: string };
 }
 
 export interface ToolCampaign {
@@ -147,12 +171,15 @@ export function useCreateToolConnection() {
       name,
       apiKey,
       defaultCampaignId,
+      workspaceId,
     }: {
       toolType: ToolType;
       name: string;
       apiKey: string;
       defaultCampaignId?: string;
-    }) => {
+      /** PlusVibe: the workspace to connect */
+      workspaceId?: string;
+    }): Promise<CreateToolConnectionResult> => {
       if (!currentOrganization?.id) {
         throw new Error("No organization selected");
       }
@@ -171,6 +198,7 @@ export function useCreateToolConnection() {
             name,
             apiKey,
             defaultCampaignId,
+            workspaceId,
           }),
         }
       );

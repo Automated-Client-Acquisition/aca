@@ -5,7 +5,7 @@ import { decryptApiKey } from "../_shared/unipile-client.ts";
 import { normalizeDashes } from '../_shared/sanitize-ai-output.ts';
 import { splitFollowUpComment } from '../_shared/follow-up-comment.ts';
 import { stageText } from '../_shared/stage-text.ts';
-import { isRetryableStatus, readInvokeError } from '../_shared/invoke-error.ts';
+import { isRetryableStatus, readInvokeError, retryAfterFromMessage } from '../_shared/invoke-error.ts';
 import { parseLinkedInDestination } from '../_shared/linkedin-identity.ts';
 import { parseZernioDestination } from '../_shared/zernio.ts';
 import { buildLinkedInContent, normalizeLinkedInContent } from '../_shared/linkedin-publishing.ts';
@@ -23,6 +23,19 @@ class PublishError extends Error {
     super(message);
   }
 }
+
+/**
+ * A rate limit with a known reset (Unipile: "We only allow 100 requests. Retry in 20 hours").
+ * Retrying every run until attempts ran out only spent more refused calls and failed the post,
+ * so the row waits until the reset instead, without using an attempt.
+ */
+class RateLimitedError extends PublishError {
+  constructor(message: string, readonly retryAfterSeconds: number) {
+    super(message, true);
+  }
+}
+/** Longest wait a rate-limited row is moved by; a longer one fails like any other error. */
+const MAX_RATE_LIMIT_WAIT_SECONDS = 48 * 3600;
 
 // ============================================================================
 // Types
@@ -116,6 +129,18 @@ serve(async (req) => {
       try {
         if (await processQueueItem(item, supabase)) publishedCount++;
       } catch (error) {
+        if (error instanceof RateLimitedError && error.retryAfterSeconds <= MAX_RATE_LIMIT_WAIT_SECONDS) {
+          // Two minutes past the reset, so the limiter has really let go.
+          const retryAt = new Date(Date.now() + (error.retryAfterSeconds + 120) * 1000).toISOString();
+          console.warn(`⏳ [Queue Item ${item.id}] Rate limited, rescheduled for ${retryAt}: ${error.message}`);
+          await supabase.from('publish_queue')
+            .update({ status: 'pending', scheduled_for: retryAt, last_error: `${error.message} Rescheduled for ${retryAt}.` })
+            .eq('id', item.id);
+          await logAutomation(supabase, item.autopilot_id || 'agent', item.output_id, null, 'publish_rate_limited', null, {
+            account_id: item.account_id, error: error.message, retry_at: retryAt,
+          });
+          continue;
+        }
         console.error(`❌ [Queue Item ${item.id}] Error:`, error);
         failedCount++;
         const retryable = !(error instanceof PublishError) || error.retryable;
@@ -295,7 +320,9 @@ async function processQueueItem(
       body: { account_id: item.account_id, organization_id: organizationId, output_id: output.id, content: publishContent, queue_id: item.id },
     });
     if (publishError) {
-      const { message, status } = await readInvokeError(publishError);
+      const { message, status, retryAfterSeconds } = await readInvokeError(publishError);
+      const wait = status === 429 ? retryAfterSeconds ?? retryAfterFromMessage(message) : null;
+      if (wait !== null) throw new RateLimitedError(`Publish to LinkedIn failed: ${message}`, wait);
       throw new PublishError(`Publish to LinkedIn failed: ${message}`, isRetryableStatus(status));
     }
     if (!result?.success) throw new PublishError(result?.error || 'LinkedIn rejected the post', false);

@@ -1,8 +1,10 @@
 import { useState, useMemo, useEffect } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { Layers, Plus, Search, AlertTriangle } from "lucide-react";
+import { Plus, Search, AlertTriangle } from "lucide-react";
 import { AppLayout } from "@/components/AppLayout";
 import { PageHeader } from "@/components/PageHeader";
+import { EmptyState } from "@/components/EmptyState";
+import { SurfaceCard } from "@/components/surfaces";
 import { UserProfileMenu } from "@/components/UserProfileMenu";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -36,7 +38,7 @@ export default function Blueprints() {
   const [formatFilter, setFormatFilter] = useState<FormatFilter>("all");
   const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
 
-  const { data: blueprints, isLoading } = useBlueprints();
+  const { data: blueprints, isLoading, isError, refetch } = useBlueprints();
   const { data: autopilots } = useAutopilots();
   const { health, stats } = useBlueprintsHealth(blueprints);
   const { data: samples } = useBlueprintSamples();
@@ -118,14 +120,16 @@ export default function Blueprints() {
       <div className="flex-1 p-6 lg:p-8">
         <div className="max-w-[1600px] mx-auto space-y-6">
           <PageHeader
-            icon={Layers}
+            concept="blueprints"
             title="Blueprints"
             description="Reusable formats. Each one turns a topic into a finished piece."
             actions={
-              <Button variant="cta" onClick={() => setNewOpen(true)}>
-                <Plus className="w-4 h-4 mr-2" />
-                New blueprint
-              </Button>
+              blueprints?.length ? (
+                <Button variant="outline" onClick={() => setNewOpen(true)}>
+                  <Plus className="w-4 h-4 mr-2" />
+                  New blueprint
+                </Button>
+              ) : undefined
             }
           />
 
@@ -135,17 +139,28 @@ export default function Blueprints() {
             <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
               {[...Array(6)].map((_, i) => <BlueprintCardSkeleton key={i} />)}
             </div>
+          ) : isError ? (
+            <SurfaceCard>
+              <EmptyState
+                concept="blueprints"
+                title="Couldn't load your blueprints"
+                actions={<Button variant="outline" onClick={() => void refetch()}>Try again</Button>}
+              />
+            </SurfaceCard>
           ) : (blueprints?.length ?? 0) === 0 ? (
-            <div className="rounded-xl border border-dashed p-12 text-center space-y-3">
-              <h2 className="text-xl font-semibold">No blueprints yet</h2>
-              <p className="text-muted-foreground max-w-md mx-auto">
-                A blueprint is a reusable format, like "founder story post" or "weekly newsletter". Make one, then run it on any topic or put it on autopilot.
-              </p>
-              <Button variant="cta" onClick={() => setNewOpen(true)}>
-                <Plus className="w-4 h-4 mr-2" />
-                Make your first blueprint
-              </Button>
-            </div>
+            <SurfaceCard>
+              <EmptyState
+                concept="blueprints"
+                title="Make your first blueprint"
+                description={'A blueprint is a reusable format, like "founder story post" or "weekly newsletter". Make one, then run it on any topic or put it on autopilot.'}
+                actions={
+                  <Button variant="outline" onClick={() => setNewOpen(true)}>
+                    <Plus className="w-4 h-4 mr-2" />
+                    New blueprint
+                  </Button>
+                }
+              />
+            </SurfaceCard>
           ) : (
             <>
               {/* Two deliberate rows: search + sort are 40px controls and share a
@@ -239,7 +254,21 @@ export default function Blueprints() {
                       ))}
                     </div>
                   ) : (
-                    <p className="py-12 text-center text-muted-foreground">No blueprints match. Try another search or filter.</p>
+                    <EmptyState
+                      concept="blueprints"
+                      size="compact"
+                      title="No blueprints match"
+                      description="Clear your search, format, and folder filters to see all blueprints."
+                      actions={
+                        <Button variant="outline" size="sm" onClick={() => {
+                          setSearchQuery("");
+                          setFormatFilter("all");
+                          setSelectedFolder(null);
+                        }}>
+                          Clear filters
+                        </Button>
+                      }
+                    />
                   )}
                 </div>
               </div>

@@ -2,7 +2,8 @@
  * Publishing destinations for the Scheduler (/scheduler) that don't go through GHL. Read only.
  * - Every active LinkedIn account the org connected through Unipile, as its member profile and
  *   each company page it manages ("unipile:<unipile_accounts.id>:profile|<page id>", published by
- *   publish-to-linkedin, which re-checks page access before posting).
+ *   publish-to-linkedin, which checks page access before posting). The page list is cached on the
+ *   account row for a day (../_shared/linkedin-page-cache.ts): Unipile rate-limits that route.
  * - Every healthy account in the org's own Zernio workspace when it saved a Zernio API key
  *   ("zernio:<Zernio account id>", published by publish-to-zernio).
  *
@@ -24,6 +25,7 @@ import { listCompanyPagesV2 } from '../_shared/unipile/posts-v2.ts';
 import { resolveApiKey } from '../_shared/resolve-api-key.ts';
 import { decryptApiKey } from '../_shared/unipile-client.ts';
 import { createZernioDestination, listZernioAccounts } from '../_shared/zernio.ts';
+import { type CachedPage, pageCachePatch, patchAccountMetadata, readPageCache } from '../_shared/linkedin-page-cache.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -45,6 +47,24 @@ interface Destination {
   account_name: string;
 }
 
+/**
+ * Company page logos, cached on the account row (metadata.page_logos) for a week: the pages list has
+ * no picture, so each logo costs one company-profile call, and nine of them made the Scheduler wait ~10s.
+ */
+const PAGE_LOGO_TTL_MS = 7 * 24 * 3600 * 1000;
+function pageLogoCache(metadata: unknown): Record<string, string> | undefined {
+  const m = (metadata && typeof metadata === 'object' ? metadata : {}) as Record<string, unknown>;
+  const at = typeof m.page_logos_at === 'string' ? Date.parse(m.page_logos_at) : NaN;
+  if (!Number.isFinite(at) || Date.now() - at > PAGE_LOGO_TTL_MS) return undefined;
+  return m.page_logos && typeof m.page_logos === 'object' ? m.page_logos as Record<string, string> : undefined;
+}
+/** The metadata keys for the logos `pages` carry, or nothing when they add no new logo. */
+function pageLogosPatch(cached: Record<string, string> | undefined, pages: Array<{ id: string; avatar_url?: string }>): Record<string, unknown> {
+  const logos = Object.fromEntries(pages.filter((p) => p.avatar_url).map((p) => [p.id, p.avatar_url as string]));
+  if (!Object.keys(logos).length || (cached && pages.every((p) => !p.avatar_url || cached[p.id] === p.avatar_url))) return {};
+  return { page_logos: logos, page_logos_at: new Date().toISOString() };
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
   if (req.method !== 'POST') return json({ success: false, error: 'Method not allowed' }, 405);
@@ -59,7 +79,7 @@ Deno.serve(async (req) => {
   }
 
   const { data: accounts, error } = await supabase.from('unipile_accounts')
-    .select('id, unipile_account_id, display_name, first_name, last_name, avatar_url, api_version, access_token_encrypted, dsn_url')
+    .select('id, unipile_account_id, display_name, first_name, last_name, avatar_url, api_version, access_token_encrypted, dsn_url, metadata')
     .eq('organization_id', orgId).eq('provider', 'LINKEDIN').eq('status', 'active');
   if (error) return json({ success: false, error: 'Could not load LinkedIn accounts' }, 500);
 
@@ -104,9 +124,26 @@ Deno.serve(async (req) => {
     }
     destinations.push({ id: profileId, provider: 'unipile', platform: 'linkedin', name: accountName, ...(acc.avatar_url ? { avatar_url: acc.avatar_url } : {}), kind: 'profile', account_name: accountName });
     try {
-      const pages = acc.api_version === 'v2'
-        ? await listCompanyPagesV2(new UnipileV2Client({ apiKey: await v2ApiKeyForAccount(acc, encryptionKey) }), acc.unipile_account_id)
-        : await getLinkedInManagedPages(await createUnipileClientFromAccount({ accessTokenEncrypted: acc.access_token_encrypted, dsnUrl: acc.dsn_url }, encryptionKey), acc.unipile_account_id);
+      const cached = pageLogoCache(acc.metadata);
+      const pageCache = readPageCache(acc.metadata);
+      const withCachedLogos = (list: CachedPage[]) => list.map((p) => (cached?.[p.id] ? { ...p, avatar_url: cached[p.id] } : p));
+      // Every Scheduler load and every post create lands here: a fresh cached list costs no LinkedIn call.
+      let pages: Array<{ id: string; name: string; avatar_url?: string }>;
+      if (pageCache?.fresh) {
+        pages = withCachedLogos(pageCache.pages);
+      } else {
+        try {
+          pages = acc.api_version === 'v2'
+            ? await listCompanyPagesV2(new UnipileV2Client({ apiKey: await v2ApiKeyForAccount(acc, encryptionKey) }), acc.unipile_account_id, { withLogos: true, knownLogos: cached })
+            : await getLinkedInManagedPages(await createUnipileClientFromAccount({ accessTokenEncrypted: acc.access_token_encrypted, dsnUrl: acc.dsn_url }, encryptionKey), acc.unipile_account_id);
+          await patchAccountMetadata(supabase, acc.id, { ...pageCachePatch(pages), ...pageLogosPatch(cached, pages) });
+        } catch (err) {
+          // LinkedIn refused (often the rate limit): yesterday's list beats no pages at all.
+          if (!pageCache) throw err;
+          console.warn(`[scheduler-destinations] company pages refresh failed, using the cached list: ${err instanceof Error ? err.message.slice(0, 200) : 'unknown error'}`);
+          pages = withCachedLogos(pageCache.pages);
+        }
+      }
       for (const page of pages) {
         try {
           destinations.push({

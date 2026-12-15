@@ -16,6 +16,7 @@ import type { DiscoveryRecord } from './pack-modules/types.ts';
 import { scoreCompanyForListBuilding, type ICPDefinition } from '../icp-scorer.ts';
 import { decryptApiKey } from '../apify-leads-utils.ts';
 import { isPlausibleHumanName } from './name-validator.ts';
+import { dropKnownEngagements, writeSignalPeople } from './signal-table-people.ts';
 
 export interface PackSubscriptionRow {
   id: string;
@@ -345,12 +346,24 @@ export async function processDiscoveryRecords(
   // produce funding, hiring, and leadership events in one refresh and each
   // must reach the activity log and downstream ACA/public views.
   const seen = new Set<string>();
-  const deduped = records.filter((rec) => {
+  const unique = records.filter((rec) => {
     const key = discoveryEventKey(rec);
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
   });
+
+  // People signals re-scan posts for late engagement; drop the engagements this watcher
+  // already handled so nobody is scored or enrolled twice.
+  const deduped = await dropKnownEngagements(supabase, sub, unique);
+
+  // People signals (competitor audience, topic intent, your audience): every person goes into the
+  // watcher's table now, before ICP scoring and the company pipeline filter anything.
+  try {
+    await writeSignalPeople(supabase, sub, deduped);
+  } catch (e) {
+    console.error('[discovery-pipeline] writing people to the signal table failed', e);
+  }
 
   // ICP context.
   const icpCtx: IcpContext | null =

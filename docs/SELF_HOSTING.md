@@ -177,7 +177,7 @@ folder, with its variables set as Fly secrets.
 
 ## ACA Network
 
-The warmup network, the shared lead pool and Microsoft 365 tenants depend on shared
+The warmup network and Microsoft 365 tenants depend on shared
 infrastructure, so they can't be self-hosted. A self-hosted install can use them through the
 [ACA Network API](https://www.automatedclientacquisition.com/developers) with an approved account.
 

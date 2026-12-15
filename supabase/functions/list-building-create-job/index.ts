@@ -7,6 +7,10 @@ interface CreateJobBody {
   query: { niche: string; geo: string; sources?: string[]; employee_range?: string; limit?: number };
   target_list_id?: string;
   worker_config?: Record<string, unknown>;
+  /** ICP match threshold (0-100). Companies below it skip the DM lookup. */
+  min_icp_score?: number | null;
+  /** Decision-maker filter, same shape as pack_subscriptions.config.dm_filter. */
+  dm_filter?: Record<string, unknown> | null;
 }
 
 async function resolveOrgId(supabase: SupabaseClient<any>, userId: string): Promise<string | null> {
@@ -51,6 +55,14 @@ Deno.serve(async (req) => {
       return new Response(JSON.stringify({ error: 'name and query.niche required' }), { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
     }
 
+    const minScore =
+      typeof body.min_icp_score === 'number' && body.icp_id
+        ? Math.max(0, Math.min(100, Math.round(body.min_icp_score)))
+        : null;
+    const metadata: Record<string, unknown> = {};
+    if (minScore != null) metadata.min_icp_score = minScore;
+    if (body.dm_filter && typeof body.dm_filter === 'object') metadata.dm_filter = body.dm_filter;
+
     const { data: job, error: insErr } = await supabase
       .from('list_building_jobs')
       .insert({
@@ -60,6 +72,7 @@ Deno.serve(async (req) => {
         query: body.query,
         target_list_id: body.target_list_id ?? null,
         worker_config: body.worker_config ?? {},
+        metadata,
         status: 'pending',
       })
       .select('id')

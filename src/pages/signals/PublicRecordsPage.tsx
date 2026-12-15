@@ -109,7 +109,7 @@ export default function PublicRecordsPage() {
         <div className="flex items-start justify-between gap-4">
           <div>
             <Button variant="ghost" size="sm" className="-ml-2 mb-2" asChild>
-              <Link to="/signals/dashboard"><ArrowLeft className="h-4 w-4 mr-2" /> Signals</Link>
+              <Link to="/tables"><ArrowLeft className="h-4 w-4 mr-2" /> Tables</Link>
             </Button>
             <div className="flex items-center gap-2">
               <ShieldCheck className="h-6 w-6 text-primary" />

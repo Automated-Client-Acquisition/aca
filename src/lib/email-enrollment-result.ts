@@ -10,6 +10,8 @@ export interface EmailEnrollmentResult {
   missingContent: number;
   leadsWithoutContact: number;
   moved: number;
+  /** Enrolled, but the first send waits until a mailbox is ready. */
+  awaitingMailbox: number;
 }
 
 export interface EmailEnrollmentOutcome {
@@ -23,6 +25,28 @@ export interface EmailEnrollmentPreview extends EmailEnrollmentResult {
   totalContacts: number;
   eligible: number;
   conflictingSequences: Array<{ id: string; name: string; count: number }>;
+}
+
+const ENROLLMENT_RETRY_MESSAGE = "The server couldn't complete the request. Please retry.";
+
+/**
+ * supabase.functions.invoke wraps every non-2xx in an error whose message is
+ * "Edge Function returned a non-2xx status code". enroll-leads puts the real
+ * reason in the JSON body, so read it from there. Anything without one (a
+ * gateway timeout, a killed worker) is transient, so ask for a retry.
+ */
+export async function readEnrollmentFunctionError(error: unknown): Promise<Error> {
+  const context = (error as { context?: unknown } | null)?.context;
+  if (context instanceof Response) {
+    try {
+      const payload = await context.clone().json();
+      if (typeof payload?.error === "string" && payload.error.trim()) return new Error(payload.error);
+    } catch {
+      // Not JSON: fall through to the retry message.
+    }
+    return new Error(ENROLLMENT_RETRY_MESSAGE);
+  }
+  return error instanceof Error ? error : new Error(ENROLLMENT_RETRY_MESSAGE);
 }
 
 export function normalizeEmailEnrollmentPreview(data: unknown): EmailEnrollmentPreview {
@@ -78,6 +102,7 @@ export function normalizeEmailEnrollmentResult(data: unknown): EmailEnrollmentRe
     missingContent: count("missingContent"),
     leadsWithoutContact: count("leadsWithoutContact"),
     moved: count("moved"),
+    awaitingMailbox: count("awaitingMailbox"),
   };
 }
 
@@ -105,11 +130,14 @@ export function describeEmailEnrollmentResult(result: EmailEnrollmentResult): Em
 
   const details = reasons.length > 0 ? `Not enrolled: ${reasons.join("; ")}.` : "";
   const moved = result.moved > 0 ? `${result.moved.toLocaleString()} moved from the source sequence.` : "";
+  const waiting = result.awaitingMailbox > 0
+    ? "Sending starts automatically once a mailbox is ready. Your mailboxes are still warming up or not connected."
+    : "";
   if (result.enrolled > 0) {
     return {
       tone: "success",
       title: `${result.enrolled.toLocaleString()} lead${result.enrolled === 1 ? "" : "s"} enrolled in sequence`,
-      description: [details, moved].filter(Boolean).join(" "),
+      description: [waiting, details, moved].filter(Boolean).join(" "),
     };
   }
   if (reasons.length > 0) {

@@ -9,7 +9,7 @@ import { LibraryImageDetailsDialog } from "./LibraryImageDetailsDialog";
 import { BulkActionsToolbar } from "./BulkActionsToolbar";
 import { TablePagination } from "./TablePagination";
 import { useTablePagination } from "@/hooks/useTablePagination";
-import { AssetEmptyState } from "./assets/AssetEmptyState";
+import { AssetAddButton, AssetEmptyState, AssetLoadError } from "./assets/AssetEmptyState";
 import { formatDate } from "@/lib/tableUtils";
 import type { ExportColumn } from "@/lib/exportUtils";
 
@@ -19,7 +19,7 @@ interface LibraryImagesTableProps {
 
 /** Reference images as a grid: you pick these by how they look, so the picture leads. */
 export function LibraryImagesTable({ onAdd }: LibraryImagesTableProps) {
-  const { libraryImages, isLoading, updateLibraryImage, deleteLibraryImage, isUpdating, deleteBulkLibraryImages, isDeletingBulk } = useLibraryImages();
+  const { libraryImages, isLoading, error, updateLibraryImage, deleteLibraryImage, isUpdating, deleteBulkLibraryImages, isDeletingBulk } = useLibraryImages();
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedLibraryImage, setSelectedLibraryImage] = useState<LibraryImage | null>(null);
   const [detailsDialogOpen, setDetailsDialogOpen] = useState(false);
@@ -68,11 +68,14 @@ export function LibraryImagesTable({ onAdd }: LibraryImagesTableProps) {
     );
   }
 
+  if (error && !libraryImages.length) return <AssetLoadError />;
   if (libraryImages.length === 0 && onAdd) return <AssetEmptyState type="images" onAdd={onAdd} />;
 
   return (
     <div className="space-y-4">
       <ContentToolbar
+        responsive
+        actions={onAdd && <AssetAddButton type="images" onAdd={onAdd} />}
         searchValue={searchQuery}
         onSearchChange={setSearchQuery}
         exportData={filteredData}

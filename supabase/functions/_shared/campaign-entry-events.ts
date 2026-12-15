@@ -29,8 +29,11 @@ export async function enqueueCampaignEntryEvent(supabase: any, event: CampaignEn
       const { data, error: insertError } = await supabase.from('campaign_trigger_events').insert({
         organization_id: event.organizationId, campaign_id: campaign.id, trigger_id: trigger.id, trigger_snapshot: trigger,
         source_event_id: event.eventId.slice(0, 512), event_type: event.type, contact_id: event.contactId,
-        account_id: event.accountId || null, channel: event.channel || null,
-        context: { ...safeEntryContext(event.context), text: (event.text || '').slice(0, 10000), postId: event.postId || null, signalType: event.signalType || null, eventName: event.eventName || null },
+        // A reply trigger hands the contact to another automation; it must not bind
+        // that automation to the account the reply arrived on (kept in context).
+        account_id: event.type === 'reply_intent' ? null : event.accountId || null, channel: event.channel || null,
+        context: { ...safeEntryContext(event.context), text: (event.text || '').slice(0, 10000), postId: event.postId || null, signalType: event.signalType || null, eventName: event.eventName || null,
+          ...(event.type === 'reply_intent' ? { intent: event.intent, confidence: event.confidence, receivingAccountId: event.accountId || null, sourceCampaignIds: event.sourceCampaignIds || [] } : {}) },
       }).select('id').single();
       if (insertError?.code === '23505') { result.duplicate++; continue; }
       if (insertError) throw new Error(insertError.message);

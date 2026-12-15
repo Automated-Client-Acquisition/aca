@@ -5845,6 +5845,7 @@ export type Database = {
           last_message_preview: string | null
           last_message_subject: string | null
           lead_intent: string | null
+          lead_intent_manually_set_at: string | null
           mailbox_id: string | null
           message_count: number | null
           metadata: Json | null
@@ -5886,6 +5887,7 @@ export type Database = {
           last_message_preview?: string | null
           last_message_subject?: string | null
           lead_intent?: string | null
+          lead_intent_manually_set_at?: string | null
           mailbox_id?: string | null
           message_count?: number | null
           metadata?: Json | null
@@ -5927,6 +5929,7 @@ export type Database = {
           last_message_preview?: string | null
           last_message_subject?: string | null
           lead_intent?: string | null
+          lead_intent_manually_set_at?: string | null
           mailbox_id?: string | null
           message_count?: number | null
           metadata?: Json | null
@@ -14503,7 +14506,7 @@ export type Database = {
       }
       linkedin_import_jobs: {
         Row: {
-          account_id: string
+          account_id: string | null
           completed_at: string | null
           created_at: string | null
           error_message: string | null
@@ -14521,7 +14524,7 @@ export type Database = {
           type: string
         }
         Insert: {
-          account_id: string
+          account_id?: string | null
           completed_at?: string | null
           created_at?: string | null
           error_message?: string | null
@@ -14539,7 +14542,7 @@ export type Database = {
           type: string
         }
         Update: {
-          account_id?: string
+          account_id?: string | null
           completed_at?: string | null
           created_at?: string | null
           error_message?: string | null
@@ -24336,6 +24339,10 @@ export type Database = {
       determine_contact_type: {
         Args: { p_is_linkedin_connection: boolean; p_source: string }
         Returns: string
+      }
+      dismiss_phishing_warning: {
+        Args: { p_conversation_id: string }
+        Returns: Json
       }
       dpc_record_hard_bounce: {
         Args: { p_domain: string; p_org_id: string }

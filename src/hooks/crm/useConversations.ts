@@ -4,6 +4,7 @@ import type { InfiniteData } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { toast } from "sonner";
+import type { LeadIntent } from "@/types/classification";
 import type { CrmContact } from "./useContacts";
 import { chunkedMutate } from "./useContacts";
 
@@ -43,8 +44,9 @@ export interface CrmConversation {
   updated_at: string;
   // SMTP email mailbox (for outreach email conversations)
   mailbox_id: string | null;
-  // AI-classified lead intent (interested, not_interested, etc.)
+  // Reply intent, either classified automatically or corrected in the inbox.
   lead_intent: string | null;
+  lead_intent_manually_set_at: string | null;
   // Smart inbox triage priority (computed by DB trigger)
   priority_score: number;
   // Deal momentum signals
@@ -843,8 +845,45 @@ export function useUpdateConversation() {
 }
 
 /**
- * Mark conversation as read
+ * Save a manual reply intent for the current conversation.
  */
+export function useSetConversationIntent() {
+  const { currentOrganization } = useAuth();
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: async ({ id, intent }: { id: string; intent: LeadIntent }) => {
+      if (!currentOrganization) throw new Error('No organization selected');
+
+      const { data, error } = await supabase
+        .from('crm_conversations')
+        .update({ lead_intent: intent, lead_intent_manually_set_at: new Date().toISOString() })
+        .eq('organization_id', currentOrganization.id)
+        .eq('id', id)
+        .select('id, contact_id')
+        .single();
+
+      if (error) throw error;
+      return data;
+    },
+    onSuccess: async (data) => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['crm-conversations'] }),
+        queryClient.invalidateQueries({ queryKey: ['crm-conversations-infinite'] }),
+        queryClient.invalidateQueries({ queryKey: ['crm-conversations-favorites'] }),
+        queryClient.invalidateQueries({ queryKey: ['crm-conversation', data.id] }),
+        queryClient.invalidateQueries({ queryKey: ['crm-contact-conversations', data.contact_id] }),
+        queryClient.invalidateQueries({ queryKey: ['search-conversations'] }),
+        queryClient.invalidateQueries({ queryKey: ['crm-conversation-ids-all'] }),
+        queryClient.invalidateQueries({ queryKey: ['autopilot-queue'] }),
+      ]);
+      toast.success('Reply intent updated');
+    },
+    onError: () => toast.error('Could not update reply intent. Try again.'),
+  });
+}
+
+/** Mark conversation as read. */
 export function useMarkConversationRead() {
   const { user } = useAuth();
   const queryClient = useQueryClient();

@@ -3,6 +3,7 @@ import { createChannelRouter } from '../_shared/channels/index.ts';
 import type { OutboundMessage } from '../_shared/channels/types.ts';
 import { plainTextToHtml } from '../_shared/email-tracking.ts';
 import { isServiceRoleRequest } from '../_shared/org-access.ts';
+import { isPlusVibeConversation, sendPlusVibeReply } from '../_shared/plusvibe-send.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -72,7 +73,7 @@ Deno.serve(async (req) => {
         // 1. Get conversation details
         const { data: conversation, error: convError } = await supabase
           .from('crm_conversations')
-          .select('id, channel, mailbox_id, external_participant_id, channel_account_id, organization_id')
+          .select('id, channel, mailbox_id, external_participant_id, channel_account_id, organization_id, provider, messaging_sender_id')
           .eq('id', item.conversation_id)
           .single();
 
@@ -175,7 +176,41 @@ Deno.serve(async (req) => {
           .eq('id', item.conversation_id);
 
         // 6. Send directly via channel router (crm-send-message requires user auth, not available here)
-        if (conversation.channel_account_id || mailboxId) {
+        // Twilio threads (SMS / WhatsApp Business) have no Unipile account or mailbox:
+        // the router resolves their sender from the conversation itself.
+        const isTwilio = conversation.provider === 'twilio' && !!conversation.messaging_sender_id;
+        if (isPlusVibeConversation({ ...conversation, mailbox_id: mailboxId })) {
+          // PlusVibe threads reply through PlusVibe's Unibox.
+          await supabase.from('crm_messages').update({ status: 'sending' }).eq('id', message.id);
+          const pv = await sendPlusVibeReply(supabase, {
+            organizationId: item.organization_id,
+            conversationId: item.conversation_id,
+            messageId: message.id,
+            html: plainTextToHtml(draftContent),
+            subject: item.draft_subject || undefined,
+          });
+          const now = new Date().toISOString();
+          if (pv.success) {
+            const { data: sentMsg } = await supabase.from('crm_messages').select('metadata').eq('id', message.id).maybeSingle();
+            await supabase.from('crm_messages').update({
+              status: 'sent',
+              status_updated_at: now,
+              metadata: {
+                ...((sentMsg?.metadata as Record<string, unknown>) || {}),
+                autopilot_queue_id: item.id,
+                trigger_intent: item.trigger_intent,
+                auto_sent: true,
+              },
+            }).eq('id', message.id);
+            console.log(`[AutoSend] Message sent via PlusVibe for item ${item.id}`);
+          } else {
+            await supabase.from('crm_messages').update({
+              status: 'failed',
+              error_message: pv.error?.message,
+              status_updated_at: now,
+            }).eq('id', message.id);
+          }
+        } else if (conversation.channel_account_id || mailboxId || isTwilio) {
           try {
             await supabase.from('crm_messages').update({ status: 'sending' }).eq('id', message.id);
 
@@ -225,7 +260,7 @@ Deno.serve(async (req) => {
             const router = createChannelRouter();
             const sendResult = isSmtpEmail
               ? await router.sendViaSMTP(outboundMessage)
-              : await router.sendMessage(conversation.channel_account_id!, outboundMessage);
+              : await router.sendMessage(conversation.channel_account_id ?? '', outboundMessage);
 
             if (!sendResult.success) {
               console.error(`[AutoSend] Send failed for item ${item.id}:`, sendResult.error);
@@ -261,7 +296,7 @@ Deno.serve(async (req) => {
             }).eq('id', message.id);
           }
         } else {
-          console.warn(`[AutoSend] No channel_account_id or mailbox_id for conversation ${item.conversation_id}, message created but not sent`);
+          console.warn(`[AutoSend] No channel account, mailbox or Twilio sender for conversation ${item.conversation_id}, message created but not sent`);
         }
 
         processed++;

@@ -22,7 +22,7 @@ export function useSearchTerms() {
   const queryClient = useQueryClient();
   const { currentOrganization } = useAuth();
 
-  const { data: searchTerms, isLoading, error } = useQuery({
+  const { data: searchTerms, isLoading, error, refetch } = useQuery({
     queryKey: ["research-search-terms", currentOrganization?.id],
     queryFn: async () => {
       const { data, error } = await supabase
@@ -77,6 +77,7 @@ export function useSearchTerms() {
     searchTerms: searchTerms || [],
     isLoading,
     error,
+    refetch,
     deleteSearchTerm: (id: string) => deleteSearchTerm.mutate(id),
     deleteBulkSearchTerms: (ids: string[]) => deleteBulkSearchTerms.mutate(ids),
     isDeleting: deleteSearchTerm.isPending,

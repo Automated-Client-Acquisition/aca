@@ -23,7 +23,7 @@
 import { createClient, SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2.81.1';
 import { corsHeaders } from '../_shared/cors.ts';
 import { decryptApiKey } from '../_shared/apify-leads-utils.ts';
-import { getPackDefinition } from '../_shared/list-building/pack-modules/registry.ts';
+import { findPackModule, getPackDefinition } from '../_shared/list-building/pack-modules/registry.ts';
 import {
   processDiscoveryRecords,
   type PackSubscriptionRow,
@@ -238,7 +238,7 @@ async function processOneRefreshJob(
     }
 
     // Find the pack module that produced this run so we can translate items.
-    const mod = pack.modules.find((m) => m.key === run.module_key);
+    const mod = findPackModule(pack, run.module_key);
     if (!mod || !mod.mapRecord) {
       console.warn(`[apify-poller] module ${run.module_key} not found or has no mapRecord`);
       const failed: ApifyRunEntry = {

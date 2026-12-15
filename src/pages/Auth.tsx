@@ -4,12 +4,12 @@ import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useAuth } from "@/contexts/AuthContext";
 import { toast } from "@/hooks/use-toast";
-import { Loader2, AlertCircle, Check } from "lucide-react";
+import { Loader2, AlertCircle, ArrowLeft, ArrowRight, Check } from "lucide-react";
 import { loginSchema, signupSchema, type LoginFormData, type SignupFormData } from "@/lib/auth-validation";
 import { GoogleSignInButton } from "@/components/auth/GoogleSignInButton";
 import "@/styles/aca-home.css";
-import { Logo } from "@/components/marketing/Logo";
 import { connectingAppName, safeNextPath } from "@/lib/safe-next";
+import { APP_HOME } from "@/components/hub/hubs";
 import { SELF_HOSTED } from "@/config/site";
 
 /** Shown in-form, not just as a toast: a toast auto-dismisses and is easy to
@@ -27,7 +27,7 @@ export default function Auth() {
   // Where to land after auth. An MCP consent request must resume, not drop
   // the user on the dashboard or onboarding.
   const next = safeNextPath(searchParams.get("next"));
-  const afterLogin = next ?? "/jobs";
+  const afterLogin = next ?? APP_HOME;
   const connectingApp = connectingAppName(next);
   const googleSignInEnabled = Boolean(import.meta.env.VITE_GOOGLE_CLIENT_ID);
 
@@ -99,7 +99,7 @@ export default function Auth() {
       const { error } = await signUp(data.email, data.password, data.fullName, next ?? undefined);
       if (error) {
         if (error.message.includes("User already registered")) {
-          raise({ title: "Account already exists", detail: "Sign in instead — or reset your password.", action: "reset" });
+          raise({ title: "Account already exists", detail: "Sign in instead, or reset your password.", action: "reset" });
           setMode("login");
           loginForm.setValue("email", data.email);
         } else if (error.message.includes("pwned") || error.message.includes("leaked") || error.message.includes("compromised") || error.message.includes("data breach")) {
@@ -113,7 +113,7 @@ export default function Auth() {
         if (connectingApp) {
           toast({ title: "Account created!", description: `Finish connecting ${connectingApp}.` });
         } else {
-          toast({ title: "Account created!", description: "Let's set up your content engine." });
+          toast({ title: "Account created!", description: "Let's set up your acquisition workspace." });
         }
         navigate(next ?? "/onboarding");
       }
@@ -125,170 +125,304 @@ export default function Auth() {
   };
 
   return (
-    <div className="aca-marketing aca-auth-shell aca-auth-shell--split">
+    <div className="aca-marketing aca-auth-shell aca-auth-shell--unified">
       <style>{`
-        .aca-auth-shell--split {
-          display: grid;
-          grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-          align-items: stretch;
-          min-height: 100vh;
-          gap: 0;
-          padding: 0; /* base .aca-auth-shell pads 80px for the centered card */
-        }
-        /* Same world as the homepage hero: cream paper, upright Inter headline
-           with the coral second line, the $67 offer, and Ember the fox. */
-        .aca-auth-hero {
-          /* Sticky + viewport-capped so the offer stays in view while the
-             signup form (taller than the screen on laptops) scrolls. */
-          position: sticky;
-          top: 0;
-          height: 100vh;
-          align-self: start;
-          overflow: hidden;
-          background: #f6efe2;
-          border-right: 1px solid var(--auth-line);
+        .aca-auth-shell--unified {
           display: flex;
           flex-direction: column;
+          align-items: stretch;
+          justify-content: flex-start;
+          min-height: 100vh;
+          padding: 0;
+        }
+        .aca-auth-nav-wrap {
+          position: sticky;
+          top: 14px;
+          z-index: 80;
+          padding: 0 20px;
+          margin-top: 14px;
+        }
+        .aca-auth-nav {
+          max-width: 1220px;
+          margin: 0 auto;
+          border-radius: 16px;
+          background: rgba(255, 255, 255, 0.88);
+          backdrop-filter: blur(18px);
+          -webkit-backdrop-filter: blur(18px);
+          border: 1px solid rgba(21, 22, 25, 0.1);
+          box-shadow: 0 2px 6px rgba(21, 22, 25, 0.04), 0 14px 32px -12px rgba(21, 22, 25, 0.1);
+        }
+        .aca-auth-nav__inner {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          height: 60px;
+          padding: 0 14px 0 20px;
+          gap: 16px;
+        }
+        .aca-auth-nav__brand img { display: block; width: 76px; height: 28px; }
+        .aca-auth-nav__right { display: inline-flex; align-items: center; gap: 8px; }
+        .aca-auth-nav__btn {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          height: 38px;
+          padding: 0 15px;
+          border-radius: 10px;
+          font-size: 13px;
+          font-weight: 600;
+          text-decoration: none;
+          transition: background-color 0.15s ease, border-color 0.15s ease;
+        }
+        .aca-auth-nav__btn--ghost {
+          background: #ffffff;
+          border: 1px solid rgba(21, 22, 25, 0.15);
+          color: #151619;
+        }
+        .aca-auth-nav__btn--ghost:hover {
+          background: #efece4;
+          border-color: #121316;
+        }
+        .aca-auth-shell .aca-auth-nav__btn--dark {
+          background: #121316;
+          border: 1px solid #121316;
+          color: #ffffff !important;
+          box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 4px 12px -2px rgba(18, 19, 22, 0.22);
+        }
+        .aca-auth-shell .aca-auth-nav__btn--dark:hover { background: #25272c; color: #ffffff !important; }
+
+        .aca-auth-main {
+          flex: 1;
+          display: flex;
+          align-items: center;
           justify-content: center;
-          padding: clamp(32px, 5vw, 72px);
+          width: min(1120px, calc(100% - 56px));
+          margin: 0 auto;
+          padding: 36px 0 56px;
         }
-        .aca-auth-hero__logo { position: absolute; top: clamp(24px, 3vw, 40px); left: clamp(32px, 5vw, 72px); }
-        .aca-auth-hero__body { position: relative; z-index: 1; max-width: 480px; }
-        .aca-auth-hero h2 {
-          font-family: var(--font-sans);
+        .aca-auth-grid {
+          width: 100%;
+          display: grid;
+          grid-template-columns: minmax(0, 1fr) minmax(0, 460px);
+          gap: 56px;
+          align-items: center;
+        }
+        .aca-auth-echo {
+          position: relative;
+          display: inline-flex;
+          align-items: center;
+          margin-bottom: 16px;
+          color: #d9462f;
+        }
+        .aca-auth-echo::before, .aca-auth-echo::after {
+          content: "";
+          position: absolute;
+          inset: 0;
+          border-radius: 999px;
+          pointer-events: none;
+        }
+        .aca-auth-echo::before { transform: translateX(6px); background: currentColor; opacity: 0.14; }
+        .aca-auth-echo::after { transform: translateX(12px); background: currentColor; opacity: 0.07; }
+        .aca-auth-echo__pill {
+          position: relative;
+          z-index: 1;
+          display: inline-flex;
+          align-items: center;
+          gap: 7px;
+          padding: 5px 13px;
+          border-radius: 999px;
+          background: #ffffff;
+          border: 1px solid rgba(21, 22, 25, 0.12);
+          font-family: "JetBrains Mono", ui-monospace, monospace;
+          font-size: 11px;
+          font-weight: 600;
+          letter-spacing: 0.07em;
+          text-transform: uppercase;
+          color: #151619;
+          box-shadow: 0 1px 2px rgba(21, 22, 25, 0.05);
+        }
+        .aca-auth-echo__dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+
+        .aca-auth-pitch h2 {
+          font-family: "Bricolage Grotesque", "Inter", sans-serif;
           font-style: normal;
-          font-size: clamp(34px, 3.6vw, 52px);
+          font-size: clamp(34px, 3.6vw, 48px);
           line-height: 1.04;
-          letter-spacing: -0.04em;
-          font-weight: 720;
+          letter-spacing: -0.038em;
+          font-weight: 750;
           text-wrap: balance;
-          color: var(--auth-ink);
-          margin: 0 0 28px;
+          color: #151619;
+          margin: 0 0 22px;
         }
-        .aca-auth-hero h2 em { font-style: normal; color: var(--auth-coral); }
-        .aca-auth-hero__offer {
+        .aca-auth-pitch h2 em { font-style: normal; color: #d9462f; }
+        .aca-auth-offer {
           display: flex;
           align-items: center;
           gap: 16px;
-          margin: 0 0 24px;
+          margin: 0 0 22px;
+          padding: 16px 18px;
+          border-radius: 15px;
+          background: rgba(255, 255, 255, 0.8);
+          border: 1px solid rgba(21, 22, 25, 0.085);
         }
-        .aca-auth-hero__offer strong {
-          font-size: 40px;
-          font-weight: 720;
+        .aca-auth-offer strong {
+          font-family: "Bricolage Grotesque", "Inter", sans-serif;
+          font-size: 38px;
+          font-weight: 750;
           letter-spacing: -0.04em;
           line-height: 1;
-          color: var(--auth-ink);
+          color: #151619;
         }
-        .aca-auth-hero__offer strong span { font-size: 15px; font-weight: 500; letter-spacing: 0; color: var(--auth-muted); }
-        .aca-auth-hero__offer > span {
+        .aca-auth-offer strong span { font-size: 14px; font-weight: 500; letter-spacing: 0; color: #71716c; }
+        .aca-auth-offer > span {
           padding-left: 16px;
-          border-left: 1px solid #d9d2c2;
-          font-size: 14px;
-          line-height: 1.5;
-          color: var(--auth-muted);
+          border-left: 1px solid rgba(21, 22, 25, 0.12);
+          font-size: 13.5px;
+          line-height: 1.48;
+          color: #4a4b4e;
         }
-        .aca-auth-hero ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
-        .aca-auth-hero li {
+        .aca-auth-pitch ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 11px; }
+        .aca-auth-pitch li {
           display: flex;
           gap: 10px;
           align-items: flex-start;
-          font-size: 15px;
+          font-size: 14.5px;
           line-height: 1.5;
-          color: var(--auth-muted);
+          color: #4a4b4e;
         }
-        .aca-auth-hero li svg { flex: none; margin-top: 3px; color: #578668; }
-        .aca-auth-hero__fox {
-          position: absolute;
-          right: clamp(16px, 3vw, 48px);
-          bottom: -18px;
-          width: clamp(110px, 11vw, 160px);
-          height: auto;
-          pointer-events: none;
+        .aca-auth-pitch li svg { flex: none; margin-top: 3px; color: #157347; }
+
+        .aca-auth-bezel {
+          padding: 7px;
+          border-radius: 24px;
+          background: rgba(255, 255, 255, 0.62);
+          border: 1px solid rgba(255, 255, 255, 0.92);
+          box-shadow: 0 1px 2px rgba(21, 22, 25, 0.04), 0 24px 60px -22px rgba(21, 22, 25, 0.16);
         }
-        .aca-auth-formcol { display: flex; align-items: center; justify-content: center; padding: 48px 24px; }
-        /* The panel carries the logo on wide screens. */
-        .aca-auth-shell--split .aca-auth-logo { display: none; }
+        .aca-auth-shell--unified .aca-auth-card {
+          max-width: none;
+          box-shadow: 0 1px 3px rgba(21, 22, 25, 0.04);
+        }
+        .aca-auth-shell--unified .aca-auth-logo { display: none; }
         .aca-auth-alert {
           display: flex;
           gap: 10px;
           align-items: flex-start;
-          background: #fdf1ec;
-          border: 1px solid #efc4b4;
+          background: #fff4ef;
+          border: 1px solid rgba(217, 70, 47, 0.3);
           border-radius: 12px;
           padding: 12px 14px;
           margin-bottom: 16px;
           text-align: left;
         }
         .aca-auth-alert svg { flex: none; margin-top: 1px; color: var(--auth-error); }
-        .aca-auth-alert strong { display: block; font-size: 14px; font-weight: 600; color: var(--auth-ink); }
+        .aca-auth-alert strong { display: block; font-size: 13.5px; font-weight: 640; color: var(--auth-ink); }
         .aca-auth-alert p { margin: 3px 0 0; font-size: 13px; line-height: 1.5; color: var(--auth-muted); }
-        .aca-auth-alert a { color: var(--auth-link); font-weight: 600; }
+        .aca-auth-alert a { color: var(--auth-ink); font-weight: 640; text-decoration: underline; }
         .aca-auth-connect {
-          background: #fff9ef;
+          background: #f6f4ef;
           border: 1px solid var(--auth-line);
           border-radius: 12px;
           padding: 12px 14px;
           margin-bottom: 16px;
           text-align: left;
         }
-        .aca-auth-connect strong { display: block; font-size: 14px; font-weight: 600; color: var(--auth-ink); }
+        .aca-auth-connect strong { display: block; font-size: 13.5px; font-weight: 640; color: var(--auth-ink); }
         .aca-auth-connect p { margin: 3px 0 0; font-size: 13px; line-height: 1.5; color: var(--auth-muted); }
         .aca-auth-inline-link {
           background: none;
           border: none;
           padding: 0;
-          color: var(--auth-link);
+          color: var(--auth-ink);
           font: inherit;
-          font-weight: 600;
+          font-weight: 640;
+          text-decoration: underline;
+          text-underline-offset: 3px;
           cursor: pointer;
         }
-        .aca-auth-inline-link:hover { text-decoration: underline; text-underline-offset: 3px; }
-        @media (max-width: 900px) {
-          /* One column: the form leads, the card carries the logo again. */
-          .aca-auth-shell--split { grid-template-columns: 1fr; }
-          .aca-auth-hero { display: none; }
-          .aca-auth-shell--split .aca-auth-logo { display: flex; }
-          .aca-auth-formcol { padding: 32px 18px 48px; }
-          .aca-auth-card { padding: 32px 24px; }
+        .aca-auth-guided {
+          margin-top: 14px;
+          padding: 10px 12px;
+          border-radius: 10px;
+          background: #f6f4ef;
+          border: 1px solid rgba(21, 22, 25, 0.08);
+          font-size: 12.5px;
+          color: #71716c;
+          text-align: center;
         }
-        @media (max-width: 380px) {
-          .aca-auth-formcol { padding: 24px 14px 40px; }
-          .aca-auth-card { padding: 28px 18px; }
-          .aca-auth-card h1 { font-size: 30px; }
-          .aca-auth-toggle button { font-size: 13px; }
+        .aca-auth-guided a {
+          color: #151619;
+          font-weight: 640;
+          text-decoration: underline;
+          text-underline-offset: 3px;
+          white-space: nowrap;
+        }
+        @media (max-width: 920px) {
+          .aca-auth-grid { grid-template-columns: 1fr; max-width: 460px; }
+          .aca-auth-pitch { display: none; }
+        }
+        @media (max-width: 600px) {
+          .aca-auth-nav-wrap { padding: 0 12px; }
+          .aca-auth-main { width: calc(100% - 28px); padding: 24px 0 40px; }
+          .aca-auth-card { padding: 24px 20px; }
         }
       `}</style>
-      <aside className="aca-auth-hero" aria-hidden="true">
-        <div className="aca-auth-hero__logo"><Logo size={40} /></div>
-        <div className="aca-auth-hero__body">
-          <h2>Outbound and inbound on every channel, <em>run from one place.</em></h2>
-          <div className="aca-auth-hero__offer">
-            {SELF_HOSTED ? (
-              <>
-                <strong>Self-hosted</strong>
-                <span>Running on your own servers.<br />Your whole team included.</span>
-              </>
-            ) : (
-              <>
-                <strong>$67<span>/month</span></strong>
-                <span>One flat platform subscription.<br />Your whole team included.</span>
-              </>
-            )}
+
+      <div className="aca-auth-nav-wrap">
+        <header className="aca-auth-nav">
+          <div className="aca-auth-nav__inner">
+            <Link to="/" className="aca-auth-nav__brand" aria-label="ACA home">
+              <img src="/logo.svg" alt="ACA" width="76" height="28" />
+            </Link>
+            <div className="aca-auth-nav__right">
+              {!SELF_HOSTED && (
+                <Link to="/get-started" className="aca-auth-nav__btn aca-auth-nav__btn--dark">
+                  Start Free Trial <ArrowRight size={14} />
+                </Link>
+              )}
+              <Link to="/" className="aca-auth-nav__btn aca-auth-nav__btn--ghost">
+                <ArrowLeft size={14} />
+                <span>Home</span>
+              </Link>
+            </div>
           </div>
-          <ul>
-            <li><Check size={17} />Unlimited leads, seats and inboxes</li>
-            <li><Check size={17} />Bring your own keys. No seat or AI credit tax</li>
-            <li><Check size={17} />Runs itself, or let Claude, Codex, Hermes and OpenClaw run it</li>
-          </ul>
-        </div>
-        <svg className="aca-auth-hero__fox" viewBox="182 279 721 947" focusable="false">
-          <image href="/media/mascot/fox-wave-cut.png" width="1024" height="1536" />
-        </svg>
-      </aside>
-      <div className="aca-auth-formcol">
-      <div className="aca-auth-card">
+        </header>
+      </div>
+
+      <div className="aca-auth-main">
+        <div className="aca-auth-grid">
+          <aside className="aca-auth-pitch" aria-hidden="true">
+            <div className="aca-auth-echo">
+              <span className="aca-auth-echo__pill">
+                <span className="aca-auth-echo__dot" />
+                {SELF_HOSTED ? "Self-hosted workspace" : "Operator workspace · $67/mo flat"}
+              </span>
+            </div>
+            <h2>Outbound and inbound, <em>run from one place.</em></h2>
+            <div className="aca-auth-offer">
+              {SELF_HOSTED ? (
+                <>
+                  <strong>Self-hosted</strong>
+                  <span>Running on your own servers.<br />Your whole team included.</span>
+                </>
+              ) : (
+                <>
+                  <strong>$67<span>/month</span></strong>
+                  <span>One flat platform subscription.<br />3-day free trial, no credit card.</span>
+                </>
+              )}
+            </div>
+            <ul>
+              <li><Check size={17} />Unlimited leads, seats, and sending inboxes</li>
+              <li><Check size={17} />Bring your own keys with zero token or credit markup</li>
+              <li><Check size={17} />Full UI plus native MCP &amp; CLI for Claude and Codex</li>
+            </ul>
+          </aside>
+
+          <div className="aca-auth-bezel">
+            <div className="aca-auth-card">
         <div className="aca-auth-logo">
-          <Link to="/"><Logo size={36} /></Link>
+          <Link to="/"><img src="/logo.svg" alt="ACA" width="76" height="28" /></Link>
         </div>
 
         <div className="aca-auth-toggle">
@@ -378,6 +512,13 @@ export default function Auth() {
               </button>
             </form>
 
+            {!connectingApp && !SELF_HOSTED && (
+              <div className="aca-auth-guided">
+                Pre-build drafts from your site?{" "}
+                <Link to="/get-started">Start guided trial →</Link>
+              </div>
+            )}
+
             <div className="aca-auth-foot">
               By signing up you agree to our{" "}
               <Link to="/terms">Terms</Link> and{" "}
@@ -430,7 +571,9 @@ export default function Auth() {
             </div>
           </>
         )}
-      </div>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   );

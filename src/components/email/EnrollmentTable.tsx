@@ -30,6 +30,7 @@ import {
   useBulkRemoveEnrollments,
   useBulkUpdateEnrollmentStatus,
   useFetchAllEnrollmentIds,
+  useWaitingSenderAction,
 } from "@/hooks/useEmailEnrollments";
 import { TablePagination } from "@/components/TablePagination";
 import {
@@ -43,13 +44,14 @@ import {
   X,
   ChevronDown,
   Loader2,
+  ArrowRightLeft,
 } from "lucide-react";
 import { EnrollFromListDialog } from "@/components/email/EnrollFromListDialog";
 import { EnrollmentDetailSheet } from "@/components/email/EnrollmentDetailSheet";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 import { format, formatDistanceToNow, isPast } from "date-fns";
-import type { EmailSequenceStep, EmailSequenceEnrollment, EnrollmentStatus } from "@/types/email";
+import type { EmailSequenceStep, EmailSequenceEnrollment, EnrollmentStatus, SequenceSenderWaitReason } from "@/types/email";
 
 interface EnrollmentTableProps {
   sequenceId: string;
@@ -72,6 +74,17 @@ const STATUS_BADGES: Record<
   sender_disconnected: { label: "Sender Disconnected", color: "bg-orange-500/10 text-orange-600 border-orange-500/20" },
 };
 
+const SENDER_WAIT_LABELS: Record<SequenceSenderWaitReason, string> = {
+  paused: "Original inbox paused",
+  disconnected: "Original inbox disconnected",
+  removed: "Original inbox removed from this campaign",
+  domain_hold: "Original inbox’s domain is on hold",
+  unavailable: "Original inbox can’t send yet",
+  daily_limit: "Original inbox at its daily limit",
+  missing_thread: "Original sender could not be verified",
+  replacement_unavailable: "Waiting for a replacement inbox",
+};
+
 export function EnrollmentTable({ sequenceId, steps, onStepChange, mailboxIds }: EnrollmentTableProps) {
   const navigate = useNavigate();
   const updateStatusMutation = useUpdateEnrollmentStatus();
@@ -79,6 +92,7 @@ export function EnrollmentTable({ sequenceId, steps, onStepChange, mailboxIds }:
   const bulkRemoveMutation = useBulkRemoveEnrollments();
   const bulkUpdateStatusMutation = useBulkUpdateEnrollmentStatus();
   const fetchAllIds = useFetchAllEnrollmentIds();
+  const senderAction = useWaitingSenderAction();
 
   // Pagination + search state
   const [page, setPage] = useState(1);
@@ -91,6 +105,7 @@ export function EnrollmentTable({ sequenceId, steps, onStepChange, mailboxIds }:
   const [detailSheetOpen, setDetailSheetOpen] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [removeDialogOpen, setRemoveDialogOpen] = useState(false);
+  const [moveEnrollment, setMoveEnrollment] = useState<EmailSequenceEnrollment | null>(null);
 
   // Debounce search input
   useEffect(() => {
@@ -105,6 +120,7 @@ export function EnrollmentTable({ sequenceId, steps, onStepChange, mailboxIds }:
     page,
     pageSize,
     search: debouncedSearch || undefined,
+    includeSenderWait: true,
   });
 
   const enrollments = result?.data || [];
@@ -433,7 +449,10 @@ export function EnrollmentTable({ sequenceId, steps, onStepChange, mailboxIds }:
             </thead>
             <tbody className="[&_tr:last-child]:border-0">
               {enrollments.map((enrollment) => {
-                const statusConfig = STATUS_BADGES[enrollment.status];
+                const waitingForSender = enrollment.status === "active" && !!enrollment.sender_wait;
+                const statusConfig = waitingForSender
+                  ? { label: "Waiting for sender", color: "bg-amber-500/10 text-amber-700 border-amber-500/20 dark:text-amber-400" }
+                  : STATUS_BADGES[enrollment.status];
                 const isSelected = selectedIds.has(enrollment.id);
                 return (
                   <tr
@@ -520,7 +539,9 @@ export function EnrollmentTable({ sequenceId, steps, onStepChange, mailboxIds }:
                           <p className="text-xs font-medium">
                             {format(new Date(enrollment.next_send_at), "MMM d, h:mm a")}
                           </p>
-                          {isPast(new Date(enrollment.next_send_at)) ? (
+                          {enrollment.status === "active" && enrollment.sender_wait ? (
+                            <p className="text-[11px] text-muted-foreground">Next sender check</p>
+                          ) : isPast(new Date(enrollment.next_send_at)) ? (
                             <p className="text-[11px] text-amber-600">
                               In queue
                             </p>
@@ -535,9 +556,14 @@ export function EnrollmentTable({ sequenceId, steps, onStepChange, mailboxIds }:
                       )}
                     </td>
                     <td className="p-4 align-middle overflow-hidden" style={{ width: columnWidths[4] }}>
-                      <span className="text-xs text-muted-foreground truncate block">
+                      <span className="text-xs text-muted-foreground truncate block" title={enrollment.mailbox_email}>
                         {enrollment.mailbox_email || "--"}
                       </span>
+                      {enrollment.status === "active" && enrollment.sender_wait && (
+                        <span className="mt-1 block text-xs text-amber-700 dark:text-amber-400">
+                          {SENDER_WAIT_LABELS[enrollment.sender_wait.reason] ?? "Waiting for sender"}
+                        </span>
+                      )}
                     </td>
                     <td className="p-4 align-middle w-10" style={{ width: 40 }} onClick={(e) => e.stopPropagation()}>
                       <DropdownMenu>
@@ -551,6 +577,18 @@ export function EnrollmentTable({ sequenceId, steps, onStepChange, mailboxIds }:
                           </Button>
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end">
+                          {enrollment.status === "sender_disconnected" && (
+                            <DropdownMenuItem onSelect={() => senderAction.mutate({ id: enrollment.id, sequenceId, action: "retry" })}>
+                              <Play className="mr-2 h-4 w-4" /> Retry original sender
+                            </DropdownMenuItem>
+                          )}
+                          {/* A waiting marker confirms that the updated dispatcher is handling this lead. */}
+                          {enrollment.status === "active" && enrollment.sender_wait &&
+                            !["daily_limit", "replacement_unavailable"].includes(enrollment.sender_wait.reason) && (
+                            <DropdownMenuItem onSelect={() => setMoveEnrollment(enrollment)}>
+                              <ArrowRightLeft className="mr-2 h-4 w-4" /> Move to another inbox…
+                            </DropdownMenuItem>
+                          )}
                           {enrollment.status === "active" && (
                             <DropdownMenuItem
                               onClick={() =>
@@ -668,6 +706,30 @@ export function EnrollmentTable({ sequenceId, steps, onStepChange, mailboxIds }:
           </div>
         </div>
       )}
+
+      <AlertDialog open={!!moveEnrollment} onOpenChange={(open) => {
+        if (!open && !senderAction.isPending) setMoveEnrollment(null);
+      }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Move this lead to another inbox?</AlertDialogTitle>
+            <AlertDialogDescription>
+              The next follow-up will start a new thread from another eligible inbox in this campaign. It stays queued if no replacement is ready and still follows the campaign schedule.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={senderAction.isPending}>Cancel</AlertDialogCancel>
+            <Button type="button" disabled={senderAction.isPending || !moveEnrollment} onClick={() => {
+              if (!moveEnrollment) return;
+              senderAction.mutate({ id: moveEnrollment.id, sequenceId, action: "move" }, {
+                onSuccess: () => setMoveEnrollment(null),
+              });
+            }}>
+              {senderAction.isPending ? "Queueing…" : "Move sender"}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* Remove confirmation dialog */}
       <AlertDialog open={removeDialogOpen} onOpenChange={setRemoveDialogOpen}>

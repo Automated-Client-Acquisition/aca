@@ -31,10 +31,11 @@ import {
   localAcquisitionModule,
 } from './local/index.ts';
 import { unipileInboundModule } from './unipile-inbound/index.ts';
-import { unipileProfileMonitorModule } from './unipile-profile-monitor/index.ts';
 import {
   linkedinPostReactionsModule,
   linkedinPostCommentsModule,
+  linkedinPostProfileMonitorModule,
+  unipileInboundPostReactorsModule,
 } from './apify-post-engagement/index.ts';
 import { linkedinPostIntentModule } from './apify-post-intent/index.ts';
 
@@ -61,9 +62,11 @@ export interface PackDefinition {
   description: string;
   defaultCadence: 'daily' | 'weekly' | 'monthly';
   /**
-   * Modules for the default provider. Retained so existing callers that read
-   * `pack.modules` keep working; prefer getPackModules() for provider-aware
-   * dispatch.
+   * Legacy module list. For the signal packs this holds the aca_engine modules,
+   * NOT the DEFAULT_PACK_PROVIDER ones (the default went back to signalbase on
+   * 2026-09-08 and this list was not changed). Never dispatch or look a module
+   * up from here: use getPackModules() to dispatch and findPackModule() to
+   * resolve a module key.
    */
   modules: PackModule[];
   /** Per-provider module sets. A pack need not offer every provider. */
@@ -116,30 +119,31 @@ export const PACK_REGISTRY: Record<string, PackDefinition> = {
     tier: 'signal',
     label: 'LinkedIn Inbound',
     description:
-      'New followers, fresh connections, post engagers, and pending invites who aren\'t in your CRM yet — pulled live from your LinkedIn account. Real-time via webhook, no credits used.',
+      'New followers, fresh connections, and pending invites who aren\'t in your CRM yet — pulled live from your LinkedIn account, real-time via webhook, no credits used. Reactors on posts you list are scraped with Apify (about $0.002 per reactor, on your Apify key).',
     defaultCadence: 'daily',
-    modules: [unipileInboundModule],
-    providers: { aca_engine: [unipileInboundModule] },
+    // Followers/connections/invites via Unipile; post reactors via Apify (async).
+    modules: [unipileInboundModule, unipileInboundPostReactorsModule],
+    providers: { aca_engine: [unipileInboundModule, unipileInboundPostReactorsModule] },
   },
   linkedin_post_engagement: {
     key: 'linkedin_post_engagement',
     tier: 'signal',
     label: 'Competitor & Creator Monitor',
     description:
-      'List the LinkedIn profiles you want to watch — competitors, thought leaders, customers, your own. Each refresh we auto-scan their recent posts and surface every reactor and commenter. Powered by your connected LinkedIn account — no per-result fees. Specific post URLs are also supported as a secondary mode for one-off captures.',
+      'List the LinkedIn profiles or company pages you want to watch — competitors, thought leaders, customers, your own. Each refresh we scan their recent posts and surface every reactor and commenter. Scraped with Apify on your Apify key (about $0.002 per post and per engager); no LinkedIn account used. Specific post URLs are also supported as a secondary mode for one-off captures.',
     defaultCadence: 'weekly',
+    // All Apify (async). The Unipile profile monitor was retired on 2026-11-13:
+    // Unipile is reserved for connections and messaging.
     modules: [
-      // Primary — profile monitor via Unipile ($0/refresh, your already-connected account does the scraping)
-      unipileProfileMonitorModule,
-      // Secondary — specific post URL mode via Apify (paid per result; useful when no Unipile account is connected
-      // or for one-off captures of a single viral post you want to scrape once without burning your account's
-      // LinkedIn rate-limit budget)
+      // Primary — profile/company-page monitor.
+      linkedinPostProfileMonitorModule,
+      // Secondary — specific post URLs.
       linkedinPostReactionsModule,
       linkedinPostCommentsModule,
     ],
     providers: {
       aca_engine: [
-        unipileProfileMonitorModule,
+        linkedinPostProfileMonitorModule,
         linkedinPostReactionsModule,
         linkedinPostCommentsModule,
       ],
@@ -178,6 +182,22 @@ export function getPackModules(pack: PackDefinition, provider?: string | null): 
     ?? pack.modules
     ?? []
   );
+}
+
+/**
+ * Resolve a module by key across every provider of a pack.
+ *
+ * Async runs store the key of the module that kicked them off; the poller has
+ * to find that same module again to map the dataset, whatever provider the
+ * subscription used. Looking only in `pack.modules` failed every SignalBase
+ * run that returned rows with `module_mapping_missing`.
+ */
+export function findPackModule(pack: PackDefinition, moduleKey: string): PackModule | null {
+  for (const mods of [...Object.values(pack.providers ?? {}), pack.modules ?? []]) {
+    const found = mods?.find((m) => m.key === moduleKey);
+    if (found) return found;
+  }
+  return null;
 }
 
 /** Providers actually available for a pack — drives the subscription UI. */

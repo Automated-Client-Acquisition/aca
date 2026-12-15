@@ -7,6 +7,15 @@ verify_jwt = false
 [functions.m365-consent-callback]
 verify_jwt = false
 
+# Workflows engine. The public webhook trigger (?token=) is called without a JWT;
+# user actions check the caller with assertOrgAccess, the worker needs the service role.
+[functions.workflow-runner]
+verify_jwt = false
+
+# Zapier -> Skool new member. Gated by SKOOL_WEBHOOK_SECRET, not a user JWT.
+[functions.skool-member-webhook]
+verify_jwt = false
+
 # Internal/admin task: enriches the public /signals decision-maker teaser.
 # Gated by the optional SIGNAL_ENRICH_SECRET header rather than a user JWT.
 [functions.enrich-signal-people]
@@ -37,6 +46,28 @@ verify_jwt = false
 [functions.execute-schedules]
 verify_jwt = false
 
+# PlusVibe webhooks: PlusVibe can't send a Supabase JWT. Authenticated in-function
+# by the per-connection URL token + the Signature header (HMAC-SHA256 of the body).
+[functions.plusvibe-webhook]
+verify_jwt = false
+
+# PlusVibe campaign management: accepts user JWTs and aca_ CLI tokens; access is
+# checked in-function (assertOrgAccess on the connection's org).
+[functions.plusvibe-campaigns]
+verify_jwt = false
+
+# PlusVibe sending accounts (push ACA mailboxes, warmup): same auth as plusvibe-campaigns.
+[functions.plusvibe-mailboxes]
+verify_jwt = false
+
+# PlusVibe lead push/delete: also called by the aca CLI, MCP and n8n with aca_ tokens
+# (not JWTs); access is checked in-function (assertOrgAccess on the connection's org).
+[functions.push-to-plusvibe]
+verify_jwt = false
+
+[functions.delete-from-plusvibe]
+verify_jwt = false
+
 [functions.fetch-youtube-channel]
 verify_jwt = true
 
@@ -50,9 +81,6 @@ verify_jwt = true
 verify_jwt = true
 
 [functions.scrape-and-analyze-product]
-verify_jwt = true
-
-[functions.generate-content-angles]
 verify_jwt = true
 
 [functions.test-blueprint]
@@ -293,6 +321,13 @@ verify_jwt = false
 [functions.api-lists]
 verify_jwt = false
 
+[functions.api-tables]
+verify_jwt = false
+
+# Public table deliveries authenticate with the table secret. Setup uses workspace auth.
+[functions.table-webhook]
+verify_jwt = false
+
 [functions.api-network]
 verify_jwt = false
 
@@ -352,27 +387,6 @@ verify_jwt = false
 # not a signed-in user. The function authenticates it with the shared secret in
 # SITE_LEAD_SHARED_SECRET and refuses to run at all if that secret is unset.
 [functions.submit-site-lead]
-verify_jwt = false
-
-[functions.classify-company]
-verify_jwt = false
-
-# Read-only pool vitals. Authenticated in-function via cli-auth (user JWT or
-# aca_ token), so the gateway JWT gate must be off for token callers.
-[functions.pool-stats]
-verify_jwt = false
-
-# Writes verified attributes into the pool DuckDB projection. cli-auth in-function.
-[functions.pool-apply-verified]
-verify_jwt = false
-
-# Demand-driven MoltSets enrichment drain. Cron-invoked; authenticates
-# in-function via x-cron-secret or service role, so the gateway JWT gate is off.
-[functions.pool-enrich-tick]
-verify_jwt = false
-
-# Bulk website-classification drain. Cron-invoked; in-function auth.
-[functions.pool-classify-tick]
 verify_jwt = false
 
 # Stripe calls this with a signature header, never a Supabase JWT. Deploying it
@@ -488,9 +502,6 @@ verify_jwt = false
 verify_jwt = false
 
 [functions.cli-auth-revoke]
-verify_jwt = false
-
-[functions.community-signup]
 verify_jwt = false
 
 [functions.create-client-organization]
@@ -740,4 +751,52 @@ verify_jwt = false
 verify_jwt = false
 
 [functions.api-scheduler]
+verify_jwt = false
+
+[functions.api-context]
+verify_jwt = false
+
+# /v1/agent: the agent task queue + media uploads. Auth in-function (rest-api: session or aca_ token).
+[functions.api-agent-tasks]
+verify_jwt = false
+
+[functions.api-creative]
+verify_jwt = false
+
+[functions.linkedin-creative-scan]
+verify_jwt = false
+
+# Meta Ads: Facebook's OAuth redirect (no JWT) and the 6-hourly cron (service role, checked in-function).
+[functions.meta-ads]
+verify_jwt = false
+
+# Finishes running competitor-ad / review scrapes (cron, service role checked in-function).
+[functions.creative-scrapes]
+verify_jwt = false
+
+[functions.unipile-v2-backfill-chat-contacts]
+verify_jwt = false
+
+[functions.twilio-onboarding]
+# Own auth: org members via assertOrgAccess, cron via the service key
+verify_jwt = false
+
+[functions.lead-fit-check]
+verify_jwt = false
+
+[functions.detect-compromised-senders]
+verify_jwt = false
+
+# Linkorva -> blog posts (POST /api/linkorva via Vercel rewrite). Gated in-function
+# by Linkorva's Ed25519 signature, not a user JWT.
+[functions.linkorva-publish]
+verify_jwt = false
+
+# This handler validates the user JWT, workspace membership and RLS internally.
+[functions.contact-reply-topics]
+verify_jwt = false
+
+
+# Requires a real user JWT and RLS-visible contact IDs; disabled unless the recipient network flag is explicitly set.
+[functions.contact-network-signals]
 verify_jwt = false

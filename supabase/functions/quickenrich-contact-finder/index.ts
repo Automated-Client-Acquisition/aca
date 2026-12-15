@@ -23,6 +23,8 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.81.1';
 import { decryptApiKey } from '../_shared/unipile-client.ts';
+import { assertOrgAccess } from '../_shared/org-access.ts';
+import { unauthorized } from '../_shared/cli-auth.ts';
 import { QuickenrichAdapter } from '../_shared/enrichment/quickenrich.ts';
 
 const corsHeaders = {
@@ -59,6 +61,10 @@ serve(async (req) => {
     if (!organizationId) {
       return new Response(JSON.stringify({ success: false, error: 'organizationId required (or valid JWT)' }), { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
     }
+    // The org may come from the body, so the caller must be able to act on it
+    // (signed-in member, aca_ token of that org, or the service key).
+    try { await assertOrgAccess(req, supabase, organizationId); }
+    catch (authErr) { return unauthorized(authErr, corsHeaders); }
 
     const filters = body.filters ?? body;
     if (!filters || typeof filters !== 'object') {
@@ -97,6 +103,10 @@ serve(async (req) => {
       industry_linkedin: filters.industry_linkedin,
       bio_li: filters.bio_li,
       services: filters.services,
+      region_code: filters.region_code,
+      technology: filters.technology,
+      press: filters.press,
+      hiring_for: filters.hiring_for,
       has_email: filters.has_email,
       has_phone: filters.has_phone,
       page: filters.page ?? 1,

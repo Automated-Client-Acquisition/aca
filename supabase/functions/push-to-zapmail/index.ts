@@ -13,6 +13,7 @@
 
 import { serve } from 'https://deno.land/std@0.208.0/http/server.ts';
 import { createClient } from 'npm:@supabase/supabase-js@^2.39.0';
+import { isServiceRoleRequest } from '../_shared/org-access.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -158,6 +159,13 @@ serve(async (req) => {
     return new Response('ok', { status: 200, headers: corsHeaders });
   }
 
+  // Internal only: cron, workers and other functions send the service key.
+  if (!isServiceRoleRequest(req)) {
+    return new Response(JSON.stringify({ error: 'Unauthorized' }), {
+      status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    });
+  }
+
   try {
     // Initialize Supabase client
     const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
@@ -203,6 +211,7 @@ serve(async (req) => {
         .from('email_sequences')
         .select('id, steps, settings')
         .eq('id', existingSequenceId)
+        .eq('organization_id', organizationId)
         .single();
 
       if (existingSeqError || !existingSeq) {
@@ -458,6 +467,7 @@ serve(async (req) => {
       .from('crm_contacts')
       .update({ outreach_status: 'reached' })
       .eq('id', contact.id)
+      .eq('organization_id', organizationId)
       .eq('outreach_status', 'unreached');
 
     // Record the handoff

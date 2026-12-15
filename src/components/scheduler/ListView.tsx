@@ -1,8 +1,9 @@
 import { useMemo, useState } from "react";
 import { format, isToday, isTomorrow, isYesterday } from "date-fns";
-import { CheckCheck, Inbox, RotateCcw, Sparkles, Trash2, Zap } from "lucide-react";
+import { CheckCheck, Plus, RotateCcw, Sparkles, Trash2, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { EmptyState } from "@/components/EmptyState";
 import { cn } from "@/lib/utils";
 import { ruleFor, shortError, statusLabel, type SchedulerPost } from "@/lib/scheduler";
 import type { ConnectedAccount } from "@/hooks/useConnectedAccounts";
@@ -31,13 +32,14 @@ interface ListViewProps {
   lists: Record<ListTab, SchedulerPost[]>;
   accountsById: Map<string, ConnectedAccount>;
   onOpen: (post: SchedulerPost) => void;
+  onCreate?: () => void;
   onApprove: (posts: SchedulerPost[]) => void;
   onRetry: (posts: SchedulerPost[]) => void;
   onDelete: (posts: SchedulerPost[]) => void;
   busy?: boolean;
 }
 
-export function ListView({ tab, onTabChange, lists, accountsById, onOpen, onApprove, onRetry, onDelete, busy }: ListViewProps) {
+export function ListView({ tab, onTabChange, lists, accountsById, onOpen, onCreate, onApprove, onRetry, onDelete, busy }: ListViewProps) {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const posts = lists[tab];
   const ordered = tab === "published" || tab === "failed" ? [...posts].sort((a, b) => b.at.getTime() - a.at.getTime()) : posts;
@@ -81,7 +83,7 @@ export function ListView({ tab, onTabChange, lists, accountsById, onOpen, onAppr
             <span className={cn("rounded-full px-1.5 text-[11px] tabular-nums", tab === t.id ? "bg-background/20" : "bg-muted")}>{lists[t.id].length}</span>
           </button>
         ))}
-        {selectedPosts.length > 0 && (
+        {selectedPosts.length > 0 ? (
           <div className="ml-auto flex items-center gap-2">
             <span className="text-sm text-muted-foreground">{selectedPosts.length} selected</span>
             {tab === "approval" && (
@@ -100,20 +102,45 @@ export function ListView({ tab, onTabChange, lists, accountsById, onOpen, onAppr
               </Button>
             )}
           </div>
-        )}
+        ) : onCreate && (tab !== "upcoming" || posts.length > 0) ? (
+          <Button
+            size="sm"
+            variant="outline"
+            className="ml-auto h-8 w-8 p-0"
+            onClick={onCreate}
+            aria-label="Create post"
+            title="Create post"
+          >
+            <Plus className="h-4 w-4" />
+          </Button>
+        ) : null}
       </div>
 
       <div className="flex-1 overflow-auto">
         {groups.length === 0 ? (
-          <div className="flex h-full flex-col items-center justify-center gap-2 py-20 text-center text-muted-foreground">
-            <Inbox className="h-8 w-8" />
-            <p className="text-sm">
-              {tab === "upcoming" && "Nothing scheduled in this window."}
-              {tab === "approval" && "No drafts or proposals. Ask the agent to plan your week."}
-              {tab === "published" && "Nothing published in this window yet."}
-              {tab === "failed" && "No failures in the last two weeks."}
-            </p>
-          </div>
+          <EmptyState
+            concept="calendar"
+            className="h-full justify-center py-16"
+            title={{
+              upcoming: "Schedule a post",
+              approval: "Ask your agent to plan your week",
+              published: "Your published posts land here",
+              failed: "No failures in the last two weeks",
+            }[tab]}
+            description={{
+              upcoming: "Write a post, choose a channel, and decide when it should go out.",
+              approval: "Drafts and proposals wait here for your approval.",
+              published: "Nothing has gone out in this window yet.",
+              failed: "Posts that fail to publish will appear here so you can retry them.",
+            }[tab]}
+            actions={
+              tab === "upcoming" && onCreate ? (
+                <Button variant="outline" onClick={onCreate}>
+                  <Plus className="mr-1.5 h-4 w-4" /> Create post
+                </Button>
+              ) : undefined
+            }
+          />
         ) : (
           groups.map((g) => (
             <section key={g.label}>

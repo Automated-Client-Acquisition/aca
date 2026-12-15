@@ -18,6 +18,39 @@ import { retrieveOrgChunks, retrieveChunksByDocIds, formatKnowledgeContext } fro
 import { loadOrCreateToneProfile, buildContactContext, buildChatMessages } from './ai-reply-drafter.ts';
 import { DEFAULT_FAST_TEXT_MODEL } from './default-models.ts';
 import { getGHLAccessToken, getGHLFreeSlots, upsertGHLContact, createGHLAppointment } from './ghl-calendar-client.ts';
+import { extractReplyText } from './signature-phone.ts';
+
+const LINKED_HISTORY_LIMIT = 12;
+
+/**
+ * Messages of this conversation plus those of its linked conversations
+ * (metadata.linked_conversation_ids, set by the campaign handoffToAgent step),
+ * oldest first. Linked email bodies are reduced to the reply text, without
+ * the quoted thread, and labelled with their channel.
+ */
+// deno-lint-ignore no-explicit-any
+export async function loadThreadWithLinked(supabase: any, conversationId: string): Promise<any[]> {
+  const [{ data: messages }, { data: conv }] = await Promise.all([
+    supabase.from('crm_messages').select('content, content_type, sender_type, created_at, email_subject')
+      .eq('conversation_id', conversationId).order('created_at', { ascending: false }),
+    supabase.from('crm_conversations').select('metadata').eq('id', conversationId).maybeSingle(),
+  ]);
+  const own = (messages || []).reverse();
+  const linkedIds = ((conv?.metadata as Record<string, unknown> | null)?.linked_conversation_ids as string[] | undefined || [])
+    .filter((id) => typeof id === 'string' && id !== conversationId).slice(0, 3);
+  if (!linkedIds.length) return own;
+  const { data: linked } = await supabase.from('crm_messages')
+    .select('content, content_type, sender_type, created_at, email_subject, conversation_id, crm_conversations!inner(channel)')
+    .in('conversation_id', linkedIds).order('created_at', { ascending: false }).limit(LINKED_HISTORY_LIMIT);
+  // deno-lint-ignore no-explicit-any
+  const earlier = (linked || []).reverse().map((m: any) => {
+    const channel = m.crm_conversations?.channel || 'another channel';
+    const text = channel === 'email' ? extractReplyText(m.content || '', m.content_type) : (m.content || '');
+    return { ...m, content_type: 'text', content: `[Earlier, on ${channel}] ${text.slice(0, 2000)}` };
+  });
+  // deno-lint-ignore no-explicit-any
+  return [...earlier, ...own].sort((a: any, b: any) => Date.parse(a.created_at) - Date.parse(b.created_at));
+}
 
 // ============================================================================
 // Types
@@ -1506,14 +1539,9 @@ async function generateAgentDraft(
 ): Promise<string | null> {
   const effectiveModel = model || DEFAULT_DRAFTER_MODEL;
 
-  // Fetch full conversation history for context
-  const { data: messages } = await supabase
-    .from('crm_messages')
-    .select('content, sender_type, created_at, email_subject')
-    .eq('conversation_id', input.conversationId)
-    .order('created_at', { ascending: false });
-
-  const threadMessages = (messages || []).reverse();
+  // Full conversation history, plus linked threads on other channels (e.g. the
+  // email they replied "interested" to before a campaign moved them to SMS)
+  const threadMessages = await loadThreadWithLinked(supabase, input.conversationId);
 
   // Fetch full contact context via buildContactContext
   const { data: contact } = await supabase
@@ -1693,14 +1721,9 @@ async function generateCalendlyDraft(
 ): Promise<string | null> {
   const effectiveModel = model || DEFAULT_DRAFTER_MODEL;
 
-  // Fetch full conversation history for context
-  const { data: messages } = await supabase
-    .from('crm_messages')
-    .select('content, sender_type, created_at, email_subject')
-    .eq('conversation_id', input.conversationId)
-    .order('created_at', { ascending: false });
-
-  const threadMessages = (messages || []).reverse();
+  // Full conversation history, plus linked threads on other channels (e.g. the
+  // email they replied "interested" to before a campaign moved them to SMS)
+  const threadMessages = await loadThreadWithLinked(supabase, input.conversationId);
 
   // Fetch full contact context
   const { data: contact } = await supabase

@@ -21,7 +21,7 @@ export interface InternalEmailSettings {
 }
 
 export interface PushConfig {
-  toolType: 'smartlead' | 'instantly' | 'successai' | 'internal';
+  toolType: 'smartlead' | 'instantly' | 'successai' | 'plusvibe' | 'internal';
   connectionId?: string;
   externalCampaignId?: string;
   sequenceName?: string;
@@ -213,6 +213,7 @@ export function useWatchEmailSequenceJobCompletion(jobId: string | null) {
           const toolName = job.generation_config?.pushConfig?.toolType === 'smartlead' ? 'SmartLead'
             : job.generation_config?.pushConfig?.toolType === 'instantly' ? 'Instantly'
             : job.generation_config?.pushConfig?.toolType === 'successai' ? 'Success.ai'
+            : job.generation_config?.pushConfig?.toolType === 'plusvibe' ? 'PlusVibe'
             : job.generation_config?.pushConfig?.toolType === 'internal' ? 'Internal Email Engine'
             : null;
 

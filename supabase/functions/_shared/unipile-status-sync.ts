@@ -2,6 +2,7 @@ import { SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2.81.1';
 import { decryptApiKey, encryptApiKey, isPersistableProvider, normalizeDsnUrl } from './unipile-client.ts';
 import { resolveApiKey } from './resolve-api-key.ts';
 import { unipileWebhookHeaders } from './unipile-webhook-auth.ts';
+import { persistSenderAvatar, pickProfilePictureUrl } from './sender-avatar.ts';
 
 export interface SyncResult {
   checked: number;
@@ -241,18 +242,13 @@ export async function syncUnipileStatusesForOrg(
           );
           if (profileRes.ok) {
             const profile = await profileRes.json() as Record<string, unknown>;
-            avatarUrl = (
-              profile?.profile_picture_url ||
-              profile?.avatar_url ||
-              profile?.picture_url ||
-              profile?.image_url ||
-              null
-            ) as string | null;
+            avatarUrl = pickProfilePictureUrl(profile);
           }
         } catch (e) {
           console.warn(`[Status Sync] avatar fetch for ${unipileId}:`, e);
         }
       }
+      avatarUrl = await persistSenderAvatar(supabase, organizationId, unipileId, avatarUrl);
 
       const webhookIds = await registerWebhooks(unipileId, provider, unipileApiKey, dsnUrl, webhookUrl);
 

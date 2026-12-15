@@ -88,7 +88,7 @@ export function useSaveResearchAsIdeas() {
       const what = created === 1 ? "Saved as an idea" : created > 1 ? `Saved ${created} ideas` : "Already in your ideas";
       toast.success(target ? `${what} for ${target.autopilotName}` : what, {
         description: alreadySaved > 0 && created > 0 ? `${alreadySaved} were already saved.` : undefined,
-        action: { label: "Open Ideas", onClick: () => navigate("/ideas") },
+        action: { label: "Open Ideas", onClick: () => navigate("/strategy/ideas") },
       });
     },
     onError: (error: Error) => toast.error(`Couldn't save: ${error.message}`),

@@ -54,7 +54,7 @@ const CHECKLIST: ChecklistItem[] = [
     how: "Open Senders and click \"Connect account\" - without this, campaigns can't send or receive on your behalf." },
   { key: "hasOpenRouter", label: "Connect your AI key", path: "/settings?tab=integrations", done: (c) => c.hasOpenRouter,
     how: "Open Settings > Integrations and add an OpenRouter API key - this powers every AI-written message and audit." },
-  { key: "icp", label: "Build your ideal customer profile", path: "/assets", done: (c) => c.icp != null,
+  { key: "icp", label: "Build your ideal customer profile", path: "/strategy/brand-kit?tab=icps", done: (c) => c.icp != null,
     how: "Open Assets > ICPs to review or refine the buyer profile ACA already built for you from your website." },
   { key: "audit", label: "Run your LinkedIn audit", path: "/library/audits", done: (c) => c.audit?.overall != null,
     how: "Open your audit to see your score and grab the paste-ready headline and About section rewrites." },
@@ -64,11 +64,11 @@ const CHECKLIST: ChecklistItem[] = [
     how: "Open Sequences to review the outreach steps already written for you and turn it on when ready." },
   { key: "blueprint", label: "Build your content plan", path: "/blueprints", done: (c) => c.blueprint != null,
     how: "Open Assets > Blueprints to see the post angles written for your ICP - queue them into Generate." },
-  { key: "agent", label: "Train your AI agent", path: "/assets", done: (c) => c.agent != null,
+  { key: "agent", label: "Train your AI agent", path: "/strategy/brand-kit", done: (c) => c.agent != null,
     how: "Open Assets to check your agent's tone and let it start handling replies in your inbox." },
-  { key: "knowledge", label: "Add a knowledge document", path: "/assets", done: (c) => c.knowledge != null,
+  { key: "knowledge", label: "Add a knowledge document", path: "/strategy/brand-kit?tab=knowledge", done: (c) => c.knowledge != null,
     how: "Open Assets > Knowledge and upload anything (a deck, FAQ, docs) your agent should draw on when it writes." },
-  { key: "strategy", label: "Add a strategy document", path: "/assets", done: (c) => c.strategy != null,
+  { key: "strategy", label: "Add a strategy document", path: "/strategy/brand-kit?tab=strategies", done: (c) => c.strategy != null,
     how: "Open Assets > Strategies to see the plan ACA generated for how you'll actually win this ICP." },
 ];
 

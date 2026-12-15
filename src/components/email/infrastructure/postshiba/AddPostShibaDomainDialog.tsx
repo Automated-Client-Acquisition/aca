@@ -12,6 +12,14 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { usePostShibaConnection } from "@/hooks/usePostShiba";
 import { AlertCircle, Check, CheckCircle2, ChevronDown, Cloud, FileText, Globe, Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
@@ -41,6 +49,7 @@ const ERROR_TITLES: Partial<Record<PostShibaProvisionErrorCode, string>> = {
   rate_limited: "Too many requests",
   rejected: "PostShiba refused the domain",
   feature_disabled: "PostShiba is not enabled",
+  cluster_not_added: "Cluster not added",
 };
 
 const DOMAIN_RE = /^(?=.{4,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
@@ -85,6 +94,11 @@ export function AddPostShibaDomainDialog({ open, onOpenChange, cloudflareConnect
   const [showExcluded, setShowExcluded] = useState(false);
   const submitRef = useRef<HTMLButtonElement>(null);
   const add = useAddPostShibaDomain();
+  const connectionQuery = usePostShibaConnection();
+  const connection = connectionQuery.data?.connected ? connectionQuery.data.connection : null;
+  const clusters = (connection?.clusters ?? []).filter((c) => c.status === "active");
+  // Empty: the default cluster.
+  const [clusterId, setClusterId] = useState("");
   const candidates = usePostShibaDomainCandidates(open && cloudflareConnected);
 
   const domain = normalizeDomain(value);
@@ -101,6 +115,7 @@ export function AddPostShibaDomainDialog({ open, onOpenChange, cloudflareConnect
       setValue("");
       setError(null);
       setShowExcluded(false);
+      setClusterId("");
       add.reset();
     }
     onOpenChange(next);
@@ -110,7 +125,7 @@ export function AddPostShibaDomainDialog({ open, onOpenChange, cloudflareConnect
     if (!valid || add.isPending) return;
     setError(null);
     try {
-      const created = await add.mutateAsync(domain);
+      const created = await add.mutateAsync({ domain, clusterId: clusterId || undefined });
       toast.success(`${created.domain} added`, {
         description: inCloudflare !== false && cloudflareConnected
           ? "Publishing its DNS records to Cloudflare."
@@ -274,6 +289,34 @@ export function AddPostShibaDomainDialog({ open, onOpenChange, cloudflareConnect
               )}
             </div>
           </div>
+
+          {clusters.length > 1 && (
+            <div className="space-y-2">
+              <Label>Cluster</Label>
+              <Select
+                value={clusterId || connection?.cluster_id || ""}
+                onValueChange={setClusterId}
+                disabled={add.isPending}
+              >
+                <SelectTrigger className="h-9">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {clusters.map((c) => (
+                    <SelectItem key={c.id} value={c.id}>
+                      {c.name || c.id}
+                      {c.emails_per_day != null && ` · ${c.emails_per_day.toLocaleString()} a day`}
+                      {` · ${c.domain_count} domain${c.domain_count === 1 ? "" : "s"}`}
+                      {c.is_default && " (default)"}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <p className="text-xs text-muted-foreground">
+                Its senders send through this cluster, within its daily limit.
+              </p>
+            </div>
+          )}
 
           <ul className="space-y-2 rounded-lg bg-muted/40 p-3">
             {REQUIREMENTS.map((r) => (

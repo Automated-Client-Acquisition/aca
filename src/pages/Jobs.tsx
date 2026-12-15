@@ -1,7 +1,10 @@
 import { useState, useMemo, useRef, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { AppLayout } from "@/components/AppLayout";
+import { HubNav } from "@/components/hub/HubNav";
 import { ContentTabs } from "@/components/ContentTabs";
+import { EmptyState } from "@/components/EmptyState";
+import { SurfaceCard } from "@/components/surfaces";
 import { UserProfileMenu } from "@/components/UserProfileMenu";
 import { useGenerationJobs, useGenerationJobStats, useRetryJobDispatch } from "@/hooks/useGenerationJobs";
 import { useDeleteGenerationJob, useBulkDeleteGenerationJobs } from "@/hooks/useDeleteGenerationJob";
@@ -665,6 +668,11 @@ export default function Jobs() {
   }
   const publicationCountsReady = !(content.isLoading || content.isPublicationLoading || content.outputsError || content.publicationError);
 
+  const runsFiltered = !!searchQuery.trim() || statusFilter !== "all" || publicationFilter !== "all"
+    || !!(advancedFilters.blueprint || advancedFilters.pipeline || advancedFilters.brandVoice
+      || advancedFilters.product || advancedFilters.character || advancedFilters.dateRange);
+  const firstRun = !!jobsData && !isLoading && !jobsError && totalCount === 0 && !runsFiltered;
+
   const allSelected = filteredJobs.length > 0 && filteredJobs.every(job => selectedJobs.has(job.id));
   const someSelected = selectedJobs.size > 0 && !allSelected;
 
@@ -679,7 +687,11 @@ export default function Jobs() {
       <div className="min-w-0 flex-1 p-4 sm:p-6 lg:p-8">
         <div className="max-w-[1600px] mx-auto space-y-4">
           <ContentTabs />
-          <JobsHeader onAddClick={() => navigate("/create")} />
+          <JobsHeader
+            onAddClick={() => navigate("/create")}
+            hideAdd={firstRun || (!isLoading && filteredJobs.length === 0)}
+          />
+          <HubNav />
 
           {/* Pro upgrade banner for free users */}
           {quota?.planTier === "free" && (
@@ -696,7 +708,7 @@ export default function Jobs() {
           )}
 
           {/* Search, Status Filters, and Advanced Filters */}
-          <div className="flex flex-col gap-3">
+          {!firstRun && <div className="flex flex-col gap-3">
             {/* Top row: Search and Filters */}
             <div className="flex flex-wrap gap-3 items-start sm:items-center">
               {/* Search */}
@@ -797,7 +809,7 @@ export default function Jobs() {
                 </Button>
               </div>
             )}
-          </div>
+          </div>}
 
           {/* Video Projects */}
           <VideoProjectsSection searchQuery={searchQuery} />
@@ -884,26 +896,26 @@ export default function Jobs() {
 
             </>
           ) : (
-            <div className="text-center py-20 bg-gradient-to-b from-muted/30 to-muted/10 rounded-2xl border border-dashed">
-              <div className="w-16 h-16 mx-auto mb-6 rounded-2xl bg-muted/50 flex items-center justify-center">
-                <LayoutGrid className="h-8 w-8 text-muted-foreground/50" />
-              </div>
-              <h3 className="text-xl font-semibold mb-2">No runs to show</h3>
-              <p className="text-muted-foreground text-sm mb-6 max-w-sm mx-auto">
-                {totalCount > 0 || searchQuery || statusFilter !== "all" || publicationFilter !== "all"
-                  ? "Nothing on this page matches these filters. Clear filters or browse another page."
-                  : "Create your first run to see generated content and track publication here."}
-              </p>
-              <Button
-                variant="cta"
-                onClick={() => totalCount > 0 || searchQuery || statusFilter !== "all" || publicationFilter !== "all" ? resetFilters() : navigate("/create")}
-                size="lg"
-                className="shadow-lg"
-              >
-                <Plus className="h-4 w-4 mr-2" />
-                {totalCount > 0 || searchQuery || statusFilter !== "all" || publicationFilter !== "all" ? "Clear filters" : "Create content"}
-              </Button>
-            </div>
+            <SurfaceCard>
+              <EmptyState
+                concept="calendar"
+                title={firstRun ? "Start your first run" : runsFiltered ? "No runs match these filters" : "No runs on this page"}
+                description={firstRun
+                  ? "Choose a blueprint and give it a topic. Your generated content and publishing results will appear here."
+                  : runsFiltered
+                    ? "Clear filters or browse another page to find a run."
+                    : "Go back to the first page to see your most recent runs."}
+                actions={firstRun ? (
+                  <Button variant="outline" onClick={() => navigate("/create")}>
+                    <Plus className="h-4 w-4" /> Create content
+                  </Button>
+                ) : (
+                  <Button variant="outline" onClick={runsFiltered ? resetFilters : () => setCurrentPage(1)}>
+                    {runsFiltered ? "Clear filters" : "Go to first page"}
+                  </Button>
+                )}
+              />
+            </SurfaceCard>
             )}
               {/* Pagination */}
               {totalPages > 1 && (

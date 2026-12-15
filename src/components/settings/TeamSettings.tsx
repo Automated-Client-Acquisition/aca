@@ -9,32 +9,35 @@ import { InviteUserDialog } from "@/components/team/InviteUserDialog";
 import { useAuth } from "@/contexts/AuthContext";
 import { useOrganizationMembers } from "@/hooks/useOrganizationMembers";
 import { useInvitations } from "@/hooks/useInvitations";
-import { hasRolePrivilege } from "@/types/organization";
+import { EmptyState } from "@/components/EmptyState";
 
 export function TeamSettings() {
-  const { currentOrganization, userRole } = useAuth();
+  const { currentOrganization } = useAuth();
   const { data: members } = useOrganizationMembers();
   const { data: invitations } = useInvitations();
   const [inviteDialogOpen, setInviteDialogOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState("members");
 
-  // Allow invite if user has admin role or higher, or if role not set (likely owner)
-  const canInvite = !userRole || userRole === "owner" || userRole === "admin" || userRole === "super_admin";
   const pendingCount = invitations?.filter((i) => i.status === "pending").length || 0;
+  const firstInvite = !!invitations && invitations.length === 0;
+  const inviteAction = (
+    <Button variant="outline" onClick={() => setInviteDialogOpen(true)}>
+      <UserPlus className="w-4 h-4 mr-2" />
+      Invite member
+    </Button>
+  );
 
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold">Team Members</h2>
           <p className="text-sm text-muted-foreground">
             Manage who has access to {currentOrganization?.name}
           </p>
         </div>
-        <Button onClick={() => setInviteDialogOpen(true)}>
-          <UserPlus className="w-4 h-4 mr-2" />
-          Invite Member
-        </Button>
+        {(activeTab !== "invitations" || !firstInvite) && inviteAction}
       </div>
 
       {/* Stats */}
@@ -60,7 +63,7 @@ export function TeamSettings() {
       </div>
 
       {/* Tabs */}
-      <Tabs defaultValue="members" className="space-y-4">
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
         <TabsList>
           <TabsTrigger value="members">
             Members ({members?.length || 0})
@@ -93,7 +96,12 @@ export function TeamSettings() {
               </CardDescription>
             </CardHeader>
             <CardContent>
-              <PendingInvitationsTable />
+              {firstInvite ? (
+                <EmptyState size="compact" concept="people" title="Invite someone to your workspace"
+                  description="Enter their email and choose a role. Their invitation status will appear here."
+                  actions={inviteAction}
+                />
+              ) : <PendingInvitationsTable />}
             </CardContent>
           </Card>
         </TabsContent>

@@ -1,4 +1,4 @@
-import { warmupCeilingFor } from './warmup-engine.ts';
+import { warmupCeilingFor, warmupMailboxCannotSend } from './warmup-engine.ts';
 
 /** Only provider-accepted warmup traffic counts as activity (including replies). */
 export const ACCEPTED_WARMUP_STATUSES = ['sent', 'delivered', 'bounced'];
@@ -54,10 +54,7 @@ export type WarmupAlertClassification =
   | 'stalled' | 'capacity_waiting' | 'transport_blocked' | 'observing' | 'participating';
 
 export function isWarmupTransportBlocked(mailbox: WarmupAlertMailbox): boolean {
-  const probe = mailbox.metadata?.capability_probe as Record<string, unknown> | undefined;
-  return probe?.mail_send === false ||
-    mailbox.metadata?.paused_reason === 'tenant_outbound_blocked' ||
-    mailbox.metadata?.paused_reason === 'tenant_mail_send_missing';
+  return warmupMailboxCannotSend(mailbox.metadata);
 }
 
 export function classifyWarmupMailbox(

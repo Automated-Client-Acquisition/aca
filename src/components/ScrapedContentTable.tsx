@@ -2,6 +2,7 @@ import { useState, useMemo, useEffect } from "react";
 import { useScrapedContent, type ScrapedContentListParams } from "@/hooks/useScrapedContent";
 import { useCreators } from "@/hooks/useCreators";
 import { useSearchTerms } from "@/hooks/useSearchTerms";
+import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Badge } from "@/components/ui/badge";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
@@ -34,6 +35,7 @@ const PLATFORMS = ["youtube", "tiktok", "instagram", "linkedin", "twitter", "oth
 const EXPORT_COLUMNS = "id, title, author_name, platform, engagement, duration_seconds, published_at, converted_to_idea, analyzed_at, created_at";
 
 interface ScrapedContentTableProps {
+  onImport?: () => void;
   initialCreatorFilter?: string | null;
   onClearCreatorFilter?: () => void;
   initialSearchTermFilter?: string | null;
@@ -41,6 +43,7 @@ interface ScrapedContentTableProps {
 }
 
 export function ScrapedContentTable({
+  onImport,
   initialCreatorFilter,
   onClearCreatorFilter,
   initialSearchTermFilter,
@@ -234,7 +237,7 @@ export function ScrapedContentTable({
   };
 
   if (isLoading) return <div className="space-y-3">{[...Array(5)].map((_, i) => <Skeleton key={i} className="h-16 w-full rounded-lg" />)}</div>;
-  if (!error && !totalCount && !isFiltered) return <IdeasEmptyState type="scraped" />;
+  if (!error && !totalCount && !isFiltered) return <IdeasEmptyState type="scraped" onAdd={onImport} />;
 
   return (
     <>
@@ -243,7 +246,10 @@ export function ScrapedContentTable({
           <h2 className="text-lg font-semibold tracking-tight">Collected posts</h2>
           <p className="mt-1 text-sm text-muted-foreground">Browse your sources, open a post, and save what inspires you.</p>
         </div>
-        <span className="rounded-full border bg-card px-3 py-1 text-xs font-medium text-muted-foreground">{totalCount.toLocaleString()} {totalCount === 1 ? "post" : "posts"}{isFiltered ? " matching filters" : " collected"}</span>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="rounded-full border bg-card px-3 py-1 text-xs font-medium text-muted-foreground">{totalCount.toLocaleString()} {totalCount === 1 ? "post" : "posts"}{isFiltered ? " matching filters" : " collected"}</span>
+          {onImport && <Button variant="outline" size="sm" onClick={onImport}>Import a post</Button>}
+        </div>
       </div>
       <ContentToolbar
         searchValue={searchQuery}

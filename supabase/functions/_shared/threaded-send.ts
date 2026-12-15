@@ -17,6 +17,7 @@ import { createChannelRouter } from './channels/index.ts';
 import type { OutboundMessage } from './channels/types.ts';
 import { plainTextToHtml } from './email-tracking.ts';
 import { flattenReplyParagraphs } from './email-paragraphs.ts';
+import { isPlusVibeConversation, sendPlusVibeReply } from './plusvibe-send.ts';
 
 export interface ThreadedReplyInput {
   organizationId: string;
@@ -61,9 +62,11 @@ export async function sendThreadedReply(
   }
 
   const isSmtpEmail = conv.channel === 'email' && !!conv.mailbox_id;
+  // PlusVibe threads reply through PlusVibe's Unibox (sender lives in conversation metadata).
+  const isPlusVibe = isPlusVibeConversation(conv);
   // Twilio threads keep their sender in messaging_sender_id; the router resolves it.
   const isTwilio = conv.provider === 'twilio';
-  if (!isSmtpEmail && !conv.channel_account_id && !(isTwilio && conv.messaging_sender_id)) {
+  if (!isSmtpEmail && !isPlusVibe && !conv.channel_account_id && !(isTwilio && conv.messaging_sender_id)) {
     return { success: false, error: 'Conversation has no sending account', errorCode: 'ACCOUNT_DISCONNECTED' };
   }
   if (!conv.external_participant_id) {
@@ -170,6 +173,38 @@ export async function sendThreadedReply(
     }
   }
 
+  // 4a. PlusVibe threads: send through PlusVibe and stop here.
+  if (isPlusVibe) {
+    const html = contentType === 'html' ? content : plainTextToHtml(content);
+    const pv = await sendPlusVibeReply(supabase, {
+      organizationId: input.organizationId,
+      conversationId: conv.id,
+      messageId: messageId!,
+      html,
+      subject,
+      cc: input.cc,
+      bcc: input.bcc,
+      attachments: input.attachments,
+    });
+    const now = new Date().toISOString();
+    if (!pv.success) {
+      await supabase.from('crm_messages')
+        .update({ status: 'failed', error_message: pv.error?.message, status_updated_at: now })
+        .eq('id', messageId);
+      return { success: false, messageId, error: pv.error?.message || 'Failed to send via PlusVibe', errorCode: pv.error?.code };
+    }
+    // external_message_id stays empty until PlusVibe's UNIBOX_EMAIL_SENT webhook
+    // brings the RFC Message-ID (see plusvibe-send.ts).
+    await supabase.from('crm_messages').update({ status: 'sent', status_updated_at: now }).eq('id', messageId);
+    if (input.messageId) {
+      await supabase.from('crm_conversations')
+        .update({ last_message_at: now, last_message_direction: 'outbound' })
+        .eq('id', conv.id)
+        .eq('organization_id', input.organizationId);
+    }
+    return { success: true, messageId };
+  }
+
   // 4. Send via the channel router (SMTP for email-with-mailbox, Unipile otherwise)
   const outbound: OutboundMessage = {
     id: messageId!,
@@ -238,13 +273,19 @@ export async function sendThreadedReply(
     })
     .eq('id', messageId);
 
-  // 6. Bump the conversation's last-message + counters (same RPC crm-send-message uses)
-  await supabase.rpc('update_conversation_on_message', {
-    p_conversation_id: conv.id,
-    p_organization_id: input.organizationId,
-    p_last_message_preview: (input.content || '').substring(0, 100) || '[Attachment]',
-    p_direction: 'outbound',
-  });
+  // 6. The AFTER INSERT trigger on crm_messages (update_conversation_on_message) already
+  //    set the conversation's preview (HTML stripped), direction and message_count when the
+  //    row was created. Calling the update_conversation_on_message RPC here used to overwrite
+  //    that preview with the first 100 chars of raw HTML (the inbox showed `<p style="margin: 0`)
+  //    and counted the message twice. A reused row (input.messageId) was inserted earlier,
+  //    so only move its conversation's last_message_at up to the actual send time.
+  if (input.messageId) {
+    await supabase
+      .from('crm_conversations')
+      .update({ last_message_at: new Date().toISOString(), last_message_direction: 'outbound' })
+      .eq('id', conv.id)
+      .eq('organization_id', input.organizationId);
+  }
 
   return { success: true, messageId, externalMessageId: result.externalMessageId };
 }

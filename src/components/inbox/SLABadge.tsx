@@ -25,10 +25,9 @@ function formatResponseTime(ms: number): string {
 }
 
 export function SLABadge({ status, conversationId, responseTimeMs, className }: SLABadgeProps) {
-  // Don't show anything when status is OK
-  if (status === "ok") return null;
-
   const queryClient = useQueryClient();
+
+  if (status === "ok") return null;
 
   const isBreached = status === "breached";
   const Icon = isBreached ? AlertTriangle : Clock;

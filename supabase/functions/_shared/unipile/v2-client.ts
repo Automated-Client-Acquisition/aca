@@ -42,6 +42,11 @@ export interface UnipileV2ClientOptions {
 export interface UnipileRequestOptions {
   query?: Record<string, UnipileQueryValue>;
   body?: unknown;
+  /**
+   * Sent as multipart/form-data instead of `body` (Unipile recommends it for files over 1 MB).
+   * fetch sets the Content-Type with its boundary, so none is set here.
+   */
+  form?: FormData;
   /** Adds `Cache-Control: no-cache`. GETs are cached for 1 hour by default, so pollers must set this. */
   noCache?: boolean;
   signal?: AbortSignal;
@@ -93,7 +98,7 @@ export class UnipileV2Client {
   ): Promise<T> {
     const url = buildUrl(path, options.query);
     const headers = this.buildHeaders(options);
-    const body = options.body === undefined ? undefined : JSON.stringify(options.body);
+    const body = options.form ?? (options.body === undefined ? undefined : JSON.stringify(options.body));
 
     for (let attempt = 0; ; attempt++) {
       const retriesLeft = attempt < this.maxRetries;
@@ -132,7 +137,7 @@ export class UnipileV2Client {
       'X-API-KEY': this.apiKey,
       Accept: 'application/json',
     };
-    if (options.body !== undefined) headers['Content-Type'] = 'application/json';
+    if (options.body !== undefined && !options.form) headers['Content-Type'] = 'application/json';
     if (options.noCache) headers['Cache-Control'] = 'no-cache';
     return headers;
   }
