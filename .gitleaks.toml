@@ -16,4 +16,6 @@ regexes = [
   '''(?i)linkedin[A-Za-z]*Id,''',                # destructured names (linkedInAccountId,), even when the match spans lines
   '''(?i)(use|fetch|has)LinkedIn''',            # hook and function names
   '''selected\.linkedin\s*=''',                 # a form field
+  '''blitzapi:\s*"bg-''',                       # Tailwind badge class for BlitzAPI provider
+  '''(?i)linkedinSizing:\s*LinkedInSizing''',   # TypeScript type annotation in Setup.tsx
 ]
