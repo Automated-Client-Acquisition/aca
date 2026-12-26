@@ -134,6 +134,19 @@ QuickEnrich, Oxylabs) and the provider that connects LinkedIn, WhatsApp and Tele
 
 <p align="center"><sub>Screens from an example workspace with sample data.</sub></p>
 
+## Test a migration with sample data
+
+Use [Stack Check](https://aca-stack.cedric-a4c.workers.dev/?via=github) to compare both setups, including any
+subscriptions you keep, API costs and one-time migration work. The figures stay in your browser.
+
+1. Download the [fictional CSV](https://aca-stack.cedric-a4c.workers.dev/sample.csv). The ten rows include a duplicate ID,
+   an excluded company and a missing domain. Use an isolated test table with automations off.
+2. Ask your assistant to flag those exceptions and return a review table without sending anything.
+   Expect seven remaining unique rows with domains. All domains are examples.
+3. Check one workflow before switching. Try the [enrichment checklist](https://aca-stack.cedric-a4c.workers.dev/from/clay?via=github),
+   [email stop rules](https://aca-stack.cedric-a4c.workers.dev/from/instantly?via=github) or
+   [LinkedIn handoff](https://aca-stack.cedric-a4c.workers.dev/from/heyreach?via=github).
+
 ## Self-hosted or hosted
 
 Same product, same code. Pick who runs the servers.
