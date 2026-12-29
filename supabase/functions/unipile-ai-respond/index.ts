@@ -1,3 +1,4 @@
+import { isMagnetPilot } from '../_shared/magnet-pilot.ts';
 /**
  * Edge Function: AI Chatbot Respond
  *
@@ -78,6 +79,18 @@ serve(async (req) => {
         JSON.stringify({ success: false, error: 'Conversation not found' }),
         { status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
+    }
+
+    // The pilot owns the matched thread after a confirmed kit send.
+    if (isMagnetPilot(conversation.organization_id, conversation.campaign_id)) {
+      const { data: managed, error: policyError } = await supabase.rpc('aca_magnet_followup_manages_lead', {
+        p_lead_id:conversation.lead_id,p_organization_id:conversation.organization_id,
+      });
+      if (managed || policyError) {
+        return new Response(JSON.stringify({success:true,handledBy:'lead_magnet_followup'}), {
+          headers:{...corsHeaders,'Content-Type':'application/json'},
+        });
+      }
     }
 
     // Guard: conversation must be active

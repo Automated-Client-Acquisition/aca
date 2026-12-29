@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -16,6 +16,7 @@ import { Progress } from "@/components/ui/progress";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { ConnectMailboxDialog } from "@/components/email/ConnectMailboxDialog";
 import { AddApiKeyDialog } from "@/components/settings/AddApiKeyDialog";
+import { LiveSenderTrialModal } from "@/components/billing/LiveSenderTrialModal";
 import { useAuth } from "@/contexts/AuthContext";
 import { supabase } from "@/integrations/supabase/client";
 import { useApiKeys } from "@/hooks/useApiKeys";
@@ -418,8 +419,55 @@ function InboxesStep({ sizing, email }: { sizing: EmailSizing; email: Email }) {
 
 function SendersStep({ sizing, meetings, active, hasOwnKey }: { sizing: LinkedinSizing; meetings: number; active: number; hasOwnKey: boolean }) {
   const target = Math.max(1, sizing.senders);
-  const { connect, connecting } = useConnectUnipileAccount();
+  const { currentOrganization, refreshOrganizationContext } = useAuth();
+  const [params, setParams] = useSearchParams();
+  const [liveTrialOpen, setLiveTrialOpen] = useState(false);
+  const { connect, connecting } = useConnectUnipileAccount({
+    onLiveTrialRequired: () => setLiveTrialOpen(true),
+  });
   const [keyOpen, setKeyOpen] = useState(false);
+
+  const liveTrialConfirmed = useRef(false);
+  useEffect(() => {
+    const liveTrial = params.get("live_trial");
+    const sessionId = params.get("session_id");
+    const orgId = currentOrganization?.id;
+    if (!liveTrial || !orgId || liveTrialConfirmed.current) return;
+    liveTrialConfirmed.current = true;
+
+    const clearParams = () => {
+      const next = new URLSearchParams(params);
+      next.delete("live_trial");
+      next.delete("session_id");
+      setParams(next, { replace: true });
+    };
+
+    if (liveTrial === "canceled") {
+      toast("Live Sender Trial checkout was canceled.");
+      clearParams();
+      return;
+    }
+
+    if (liveTrial === "success" && sessionId) {
+      void (async () => {
+        try {
+          const { data, error } = await supabase.functions.invoke("create-trial-checkout", {
+            body: { action: "confirm", organizationId: orgId, sessionId },
+          });
+          if (error) throw error;
+          await refreshOrganizationContext();
+          if (data?.confirmed) {
+            toast.success("Live Sender Trial active! Connect your LinkedIn account now.");
+          }
+        } catch (err) {
+          console.error("Failed to confirm live sender trial:", err);
+          await refreshOrganizationContext();
+        } finally {
+          clearParams();
+        }
+      })();
+    }
+  }, [params, setParams, currentOrganization?.id, refreshOrganizationContext]);
   return (
     <>
       <StepTitle title="LinkedIn senders">
@@ -463,6 +511,12 @@ function SendersStep({ sizing, meetings, active, hasOwnKey }: { sizing: Linkedin
         </div>
       </div>
       <AddApiKeyDialog open={keyOpen} onOpenChange={setKeyOpen} defaultProvider="unipile" />
+      <LiveSenderTrialModal
+        open={liveTrialOpen}
+        onOpenChange={setLiveTrialOpen}
+        providerLabel="LinkedIn"
+        returnPath="/setup?step=senders"
+      />
     </>
   );
 }

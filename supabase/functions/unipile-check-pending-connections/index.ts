@@ -6,6 +6,9 @@ import { UnipileV2Client } from '../_shared/unipile/v2-client.ts';
 import { isUnipileApiError } from '../_shared/unipile/errors.ts';
 import { v2ApiKeyForAccount } from '../_shared/unipile/v2-accounts.ts';
 import { acceptRelationRequest, getProfile, listReceivedRelationRequests } from '../_shared/unipile/linkedin-v2.ts';
+import { patchAccountMetadata } from '../_shared/linkedin-page-cache.ts';
+import { retryAfterFromMessage } from '../_shared/invoke-error.ts';
+import { verifiedConnectionRecipient, v2ProfileCooldownUntil, v2ProfileRetryAt } from '../_shared/lead-magnet-linkedin-recovery.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -58,7 +61,8 @@ serve(async (req) => {
   // Unipile v2 accounts (ACA's platform key) go through the v2 routes, rate-limited per account and
   // per route: one invitation listing per account per run, a capped number of profile checks, and
   // nothing more for an account once it answers 429.
-  const V2_PROFILE_CHECKS_PER_RUN = 20;
+  const V2_PROFILE_CHECKS_PER_RUN = 2;
+  const V2_PROFILE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
   const v2Clients = new Map<string, UnipileV2Client>();
   const v2ProfileChecks = new Map<string, number>();
   const v2RateLimited = new Set<string>();
@@ -84,17 +88,21 @@ serve(async (req) => {
       duration_ms: 0,
     });
 
-    // Get all leads awaiting connection, with campaign info
+    // Get recent leads awaiting connection (last 60 days), with campaign info
+    const recentAwaitingCutoff = new Date(Date.now() - 60 * 24 * 60 * 60 * 1000).toISOString();
     const { data: pendingLeads, error: leadsError } = await supabase
       .from('unipile_leads')
       .select(`
         *,
+        original_sender:unipile_accounts!sender_account_id(*),
+        post:unipile_monitored_posts(linkedin_page_id, source_account_id),
         campaign:unipile_campaigns(
           *,
           account:unipile_accounts(*)
         )
       `)
-      .eq('status', 'awaiting_connection')
+      .or('status.eq.awaiting_connection,and(status.eq.pending,connection_source.eq.poll,comment_replied_at.not.is.null,dm_sent_at.is.null,replied_at.is.null)')
+      .gte('created_at', recentAwaitingCutoff)
       .order('created_at', { ascending: true })
       .limit(100);
 
@@ -114,7 +122,43 @@ serve(async (req) => {
 
     // Group leads by organization for efficient processing
     const leadsByOrg: Map<string, typeof pendingLeads> = new Map();
-    for (const lead of pendingLeads) {
+    // Old poll rows were queued from a CRM identity, not a confirmed relationship.
+    // Keep monitoring invitations for the original sender until real connection evidence exists.
+    const queuedPollIds = pendingLeads.filter(lead => lead.status === 'pending').map(lead => lead.id);
+    const queuedPollByLead = new Map<string, Record<string, unknown>>();
+    if (queuedPollIds.length) {
+      const { data: queuedPollRows, error: queuedPollError } = await supabase.from('unipile_message_queue')
+        .select('id,lead_id,organization_id,account_id,campaign_id,recipient_platform_id,status,attempts,message_id,chat_id,sent_at')
+        .in('lead_id', queuedPollIds);
+      if (queuedPollError) throw queuedPollError;
+      for (const q of queuedPollRows ?? []) {
+        // Any second queue history disqualifies this recovery path.
+        if (queuedPollByLead.has(q.lead_id)) queuedPollByLead.set(q.lead_id, {});
+        else queuedPollByLead.set(q.lead_id, q);
+      }
+    }
+    const routableLeads = pendingLeads.filter(lead => {
+      if (!lead.post || !lead.campaign?.is_active) return false;
+      if (lead.status === 'pending') {
+        const q = queuedPollByLead.get(lead.id);
+        if (!lead.sender_account_id || lead.original_sender?.api_version !== 'v2' ||
+            !lead.campaign.auto_send_on_connection ||
+            !q || q.id !== lead.id || q.organization_id !== lead.organization_id ||
+            q.account_id !== lead.sender_account_id || q.campaign_id !== lead.campaign_id ||
+            q.recipient_platform_id !== lead.commenter_id || q.status !== 'pending' ||
+            q.message_id || q.chat_id || q.sent_at) return false;
+      }
+      if (lead.post.linkedin_page_id) {
+        return lead.original_sender?.status === 'active' && lead.original_sender.api_version === 'v2' &&
+          lead.original_sender.organization_id === lead.organization_id &&
+          lead.sender_account_id === lead.post.source_account_id;
+      }
+      return !lead.sender_account_id || (lead.original_sender?.status === 'active'
+        && lead.original_sender.organization_id === lead.organization_id);
+    });
+    for (const lead of routableLeads) {
+      // Auto-accept and deliver through the member that actually handled this post.
+      if (lead.campaign && lead.original_sender) lead.campaign.account = lead.original_sender;
       const orgId = lead.campaign?.organization_id;
       if (orgId) {
         const orgLeads = leadsByOrg.get(orgId) || [];
@@ -129,7 +173,7 @@ serve(async (req) => {
 
     // Group leads by account for invitation fetching
     const leadsByAccount: Map<string, typeof pendingLeads> = new Map();
-    for (const lead of pendingLeads) {
+    for (const lead of routableLeads) {
       const account = lead.campaign?.account;
       if (account && account.status === 'active' && lead.campaign?.auto_accept_connections !== false) {
         const accountId = account.unipile_account_id;
@@ -145,21 +189,17 @@ serve(async (req) => {
         const account = accountLeads[0].campaign.account;
         const encryptionKey = Deno.env.get('ENCRYPTION_KEY')!;
         const v2Client = account.api_version === 'v2' ? await v2ClientFor(account) : null;
-        const unipileApiKey = v2Client ? '' : await decryptApiKey(account.access_token_encrypted, encryptionKey);
-        const unipileDsn = v2Client ? '' : normalizeDsnUrl(account.dsn_url);
-
-        // Build lookup sets for matching invitations to leads.
-        // LinkedIn uses two ID formats: URN (ACoAA...) from comment API and numeric from invitation API.
-        // We match on both commenter_id AND commenter_public_identifier to bridge this gap.
-        const awaitingCommenterIds = new Set(accountLeads.map(l => l.commenter_id));
-        const awaitingByPublicId = new Map<string, typeof accountLeads[0][]>();
-        for (const lead of accountLeads) {
-          if (lead.commenter_public_identifier) {
-            const existing = awaitingByPublicId.get(lead.commenter_public_identifier) || [];
-            existing.push(lead);
-            awaitingByPublicId.set(lead.commenter_public_identifier, existing);
+        if (v2Client) {
+          const pausedUntilStr = (account.metadata as Record<string, unknown> | null)?.v2_invitations_paused_until;
+          const pausedUntil = typeof pausedUntilStr === 'string' ? Date.parse(pausedUntilStr) : 0;
+          if (pausedUntil > Date.now()) {
+            console.log(`[Check Pending Connections] Skipping v2 invitations for ${unipileAccountId} (paused until ${pausedUntilStr})`);
+            v2RateLimited.add(account.id);
+            continue;
           }
         }
+        const unipileApiKey = v2Client ? '' : await decryptApiKey(account.access_token_encrypted, encryptionKey);
+        const unipileDsn = v2Client ? '' : normalizeDsnUrl(account.dsn_url);
 
         // Fetch received invitations from Unipile
         console.log(`[Check Pending Connections] Fetching received invitations for account ${unipileAccountId}`);
@@ -193,9 +233,16 @@ serve(async (req) => {
           console.log(`[Check Pending Connections] Found ${invitations.length} received invitations`);
           }
         } catch (invErr) {
-          if (v2Client && isUnipileApiError(invErr) && invErr.code === 'RATE_LIMITED') v2RateLimited.add(account.id);
+          const errMsg = invErr instanceof Error ? invErr.message : String(invErr);
+          if (v2Client && isUnipileApiError(invErr) && invErr.code === 'RATE_LIMITED') {
+            v2RateLimited.add(account.id);
+            const waitSeconds = invErr.retryAfterSeconds ?? retryAfterFromMessage(errMsg) ?? 60 * 60;
+            await patchAccountMetadata(supabase, account.id, {
+              v2_invitations_paused_until: new Date(Date.now() + waitSeconds * 1000).toISOString(),
+            });
+          }
           console.error(`[Check Pending Connections] Failed to fetch invitations:`, invErr);
-          errors.push(`Account ${unipileAccountId}: Failed to fetch invitations — ${invErr instanceof Error ? invErr.message : String(invErr)}`);
+          errors.push(`Account ${unipileAccountId}: Failed to fetch invitations — ${errMsg}`);
           continue;
         }
 
@@ -204,9 +251,17 @@ serve(async (req) => {
         for (const invitation of invitations) {
           const inviterId = invitation.inviter?.inviter_id;
           const inviterPublicId = invitation.inviter?.inviter_public_identifier;
-          const matchesById = inviterId && awaitingCommenterIds.has(inviterId);
-          const matchesByPublicId = inviterPublicId && awaitingByPublicId.has(inviterPublicId);
-          if (!matchesById && !matchesByPublicId) {
+          const matchesLead = (l: typeof accountLeads[number]) => {
+            if (inviterId && l.commenter_id === inviterId) return true;
+            if (l.status === 'pending' || l.dm_error === 'Awaiting verified LinkedIn connection (preflight only)') return false; // queued recovery requires exact member ID
+            if (!inviterPublicId || l.commenter_public_identifier !== inviterPublicId) return false;
+            if (!l.post?.linkedin_page_id) return true;
+            // LinkedIn lists some invitations with a numeric ID. Use the same
+            // admin's exact recent slug to accept, but require profile proof to DM.
+            return /^\d+$/.test(inviterId ?? '') &&
+              Date.now() - Date.parse(l.captured_at ?? '') < 24 * 60 * 60 * 1000;
+          };
+          if (!accountLeads.some(matchesLead)) {
             continue;
           }
 
@@ -256,14 +311,43 @@ serve(async (req) => {
             // Multiple leads can exist for the same commenter (commented on different posts),
             // but we should only send one DM per person per acceptance event.
             // Match by commenter_id (numeric) OR commenter_public_identifier (slug) to bridge ID format differences.
-            const matchingLeads = accountLeads.filter(l =>
-              (inviterId && l.commenter_id === inviterId) ||
-              (inviterPublicId && l.commenter_public_identifier === inviterPublicId)
-            );
+            const matchingLeads = accountLeads.filter(matchesLead);
             let dmQueuedForInviter = false;
             for (const lead of matchingLeads) {
+              if ((v2Client || lead.post?.linkedin_page_id) && lead.commenter_id !== inviterId) continue;
               const campaign = lead.campaign;
               if (!campaign || !campaign.is_active || !campaign.auto_send_on_connection) {
+                continue;
+              }
+
+              if (lead.status === 'pending') {
+                // Existing queue stays the sole kit send. Renew proof only on exact successful acceptance.
+                // This does not undo a provider-imposed delay for an already attempted send.
+                const { data: recorded, error: recordError } = await supabase.from('unipile_leads')
+                  .update({ is_connected: true, connection_detected_at: new Date().toISOString(), connection_source: 'auto_accept' })
+                  .eq('id', lead.id).eq('organization_id', lead.organization_id)
+                  .eq('sender_account_id', account.id).eq('commenter_id', inviterId)
+                  .eq('status', 'pending').eq('connection_source', 'poll')
+                  .is('dm_sent_at', null).is('replied_at', null).select('id').maybeSingle();
+                if (recordError) throw recordError;
+                if (recorded) {
+                  // Only accelerate a provably never-attempted existing queue, now with actual
+                  // first-degree evidence. Existing attempted rows keep their provider retry time.
+                  const due = new Date(Date.now() + ((campaign.dm_delay_seconds as number) || 10) * 1000).toISOString();
+                  if (!dmQueuedForInviter) {
+                  const { error: accelerateError } = await supabase.from('unipile_message_queue')
+                    .update({ scheduled_for: due })
+                    .eq('id', lead.id).eq('lead_id', lead.id).eq('organization_id', lead.organization_id)
+                    .eq('account_id', account.id).eq('campaign_id', campaign.id)
+                    .eq('recipient_platform_id', inviterId).eq('status', 'pending').eq('attempts', 0)
+                    .is('message_id', null).is('chat_id', null).is('sent_at', null).gt('scheduled_for', due);
+                  if (accelerateError) throw accelerateError;
+                  }
+                  connectionsFound++;
+                  dmQueuedForInviter = true;
+                  console.log('[Check Pending Connections] Confirmed actual acceptance for existing queued lead; no duplicate queued.');
+                }
+                (lead as Record<string, unknown>)._processed = true;
                 continue;
               }
 
@@ -334,9 +418,13 @@ serve(async (req) => {
         leadsChecked++;
 
         // Skip leads already handled in Phase 1
-        if (lead._processed) continue;
+        if (lead._processed || lead.status === 'pending') continue; // queued poll rows only need invitation observation
 
-        let isConnected = connectedSet.has(lead.commenter_id);
+        const isPageLead = Boolean(lead.post?.linkedin_page_id);
+        // An organization-wide CRM identity is not a LinkedIn relation for this sender.
+        const v2Sender = lead.campaign?.account?.api_version === 'v2';
+        let isConnected = !v2Sender && !isPageLead && connectedSet.has(lead.commenter_id);
+        let connectionSource = 'poll';
 
         // Fallback: live Unipile API check if DB doesn't have the connection
         // The DB only has connections that were synced; this catches connections
@@ -347,17 +435,27 @@ serve(async (req) => {
             const account = campaign?.account;
             if (account && account.status === 'active' && account.api_version === 'v2') {
               const checks = v2ProfileChecks.get(account.id) ?? 0;
-              if (!v2RateLimited.has(account.id) && checks < V2_PROFILE_CHECKS_PER_RUN) {
+              const lastChecked = Date.parse(lead.connection_checked_at ?? '') || 0;
+              if (lead.sender_account_id === account.id && !v2RateLimited.has(account.id) &&
+                  !v2ProfileCooldownUntil(account.metadata) && checks < V2_PROFILE_CHECKS_PER_RUN &&
+                  Date.now() - lastChecked >= V2_PROFILE_CHECK_INTERVAL_MS) {
                 v2ProfileChecks.set(account.id, checks + 1);
                 try {
-                  const profile = await getProfile(await v2ClientFor(account), account.unipile_account_id, lead.commenter_id, true);
-                  const distance = profile?.specifics?.network_distance;
-                  if (distance === 'DISTANCE_1' || distance === 'FIRST_DEGREE') {
+                  const profile = await getProfile(await v2ClientFor(account), account.unipile_account_id, lead.commenter_id);
+                  const checkedAt = new Date().toISOString();
+                  await supabase.from('unipile_leads').update({ connection_checked_at: checkedAt })
+                    .eq('id', lead.id).eq('status', 'awaiting_connection');
+                  if (verifiedConnectionRecipient(profile, '', lead.commenter_id)) {
                     isConnected = true;
+                    connectionSource = 'v2_profile';
                     console.log(`[Check Pending Connections] Unipile v2 confirmed first degree for ${lead.commenter_name}`);
                   }
                 } catch (v2Err) {
-                  if (isUnipileApiError(v2Err) && v2Err.code === 'RATE_LIMITED') v2RateLimited.add(account.id);
+                  const retryAt = v2ProfileRetryAt(v2Err);
+                  if (retryAt !== null) {
+                    v2RateLimited.add(account.id);
+                    await patchAccountMetadata(supabase, account.id, { v2_profile_reads_paused_until: new Date(retryAt).toISOString() });
+                  }
                   throw v2Err;
                 }
               }
@@ -409,7 +507,7 @@ serve(async (req) => {
           }
 
           const queueResult = await queueDmAndUpdateLead(
-            supabase, lead, campaign, 'poll'
+            supabase, lead, campaign, connectionSource
           );
 
           if (queueResult.success) {
@@ -490,9 +588,35 @@ async function queueDmAndUpdateLead(
       return { success: false, error: 'Empty DM message (no template or lead magnet URL configured)' };
     }
 
+    const { count: prior, error: historyError } = await supabase.from('unipile_message_queue')
+      .select('id', { count: 'exact', head: true })
+      .eq('organization_id', campaign.organization_id).eq('lead_id', lead.id);
+    if (historyError) return { success: false, error: historyError.message };
+    if (prior !== 0) {
+      // Only a preflight-only hold can reuse its existing row, and only from this worker's
+      // confirmed acceptance or exact v2 profile observation. RPC serializes with the webhook.
+      if (account.api_version === 'v2' && (connectionSource === 'auto_accept' || connectionSource === 'v2_profile') &&
+          lead.sender_account_id === account.id && lead.dm_error === 'Awaiting verified LinkedIn connection (preflight only)') {
+        const { data: resumed, error: resumeError } = await supabase.rpc('aca_v2_magnet_connection_transition', {
+          p_action: 'resume', p_org: campaign.organization_id, p_lead: lead.id,
+          p_sender: account.id, p_member: lead.commenter_id, p_source: connectionSource,
+          p_evidence_at: new Date().toISOString(),
+        });
+        if (resumeError) return { success: false, error: resumeError.message };
+        if (resumed === true) {
+          (lead as Record<string, unknown>)._processed = true;
+          return { success: true };
+        }
+      }
+      (lead as Record<string, unknown>)._processed = true;
+      return { success: false };
+    }
+
+    // Same id as the webhook path: a concurrent connection event cannot queue it twice.
     const { error: queueError } = await supabase
       .from('unipile_message_queue')
       .insert({
+        id: lead.id,
         campaign_id: campaign.id,
         lead_id: lead.id,
         account_id: account.id,
@@ -504,21 +628,27 @@ async function queueDmAndUpdateLead(
         status: 'pending',
       });
 
+    if (queueError?.code === '23505') {
+      (lead as Record<string, unknown>)._processed = true;
+      return { success: false };
+    }
     if (queueError) {
       console.error(`[Check Pending Connections] Failed to queue DM for lead ${lead.id}:`, queueError);
       return { success: false, error: queueError.message };
     }
 
     // Update lead status
-    await supabase
+    const { error: connectionWriteError } = await supabase
       .from('unipile_leads')
       .update({
         status: 'pending',
         is_connected: true,
         connection_detected_at: new Date().toISOString(),
         connection_source: connectionSource,
+        ...(connectionSource === 'v2_profile' ? { connection_checked_at: new Date().toISOString() } : {}),
       })
       .eq('id', lead.id);
+    if (connectionWriteError) console.error('[Check Pending Connections] Queued DM but could not record connection evidence:', connectionWriteError.message);
 
     // Mark as processed so Phase 2 skips it
     (lead as Record<string, unknown>)._processed = true;
@@ -572,7 +702,7 @@ async function logJob(
     job_type: 'check_pending_connections',
     status,
     items_processed: (result.leadsChecked as number) || 0,
-    items_created: (result.connectionsConfirmed as number) || 0,
+    items_created: (result.connectionsFound as number) || 0,
     items_failed: 0,
     error_message: (result.error as string) || null,
     error_details: result.errors ? { errors: result.errors } : null,

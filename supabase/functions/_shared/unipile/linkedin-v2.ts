@@ -200,7 +200,14 @@ export async function listPendingSentRequests(
 
 export interface ReceivedRelationRequest {
   id: string;
-  user: { id: string | null; public_identifier: string | null; display_name: string | null };
+  message?: string | null;
+  user: {
+    id: string | null;
+    public_identifier: string | null;
+    display_name: string | null;
+    headline?: string | null;
+    profile_url?: string | null;
+  };
 }
 
 /** Invitations other members sent this account, newest first, up to `maxPages` x 100. */
@@ -212,7 +219,7 @@ export async function listReceivedRelationRequests(
   const out: ReceivedRelationRequest[] = [];
   const limit = 100;
   for (let page = 0, offset = 0; page < maxPages; page++, offset += limit) {
-    const res = await client.get<{ data?: Array<{ id?: string; user?: Record<string, unknown> }> }>(
+    const res = await client.get<{ data?: Array<{ id?: string; message?: unknown; invitation_text?: unknown; user?: Record<string, unknown> }> }>(
       accountPath(accountId, '/users/me/relation-requests'),
       { noCache: true, query: { type: 'received', offset, limit } },
     );
@@ -221,7 +228,17 @@ export async function listReceivedRelationRequests(
       if (!item.id) continue;
       const u = item.user ?? {};
       const s = (v: unknown) => (typeof v === 'string' && v ? v : null);
-      out.push({ id: item.id, user: { id: s(u.id), public_identifier: s(u.public_identifier), display_name: s(u.display_name) } });
+      out.push({
+        id: item.id,
+        message: s(item.message) ?? s(item.invitation_text),
+        user: {
+          id: s(u.id),
+          public_identifier: s(u.public_identifier),
+          display_name: s(u.display_name),
+          headline: s(u.description) ?? s(u.headline),
+          profile_url: s(u.profile_url),
+        },
+      });
     }
     if (items.length < limit) break;
   }
@@ -253,6 +270,89 @@ export async function cancelRelationRequest(
       accountPath(accountId, `/users/me/relation-requests/${encodeURIComponent(requestId)}/cancel`),
     );
     return { success: true };
+  } catch (error) {
+    return { success: false, error: v2ErrorString(error) };
+  }
+}
+
+export async function declineRelationRequest(
+  client: UnipileV2Client,
+  accountId: string,
+  requestId: string,
+): Promise<V2ActionResult> {
+  try {
+    await client.post(
+      accountPath(accountId, `/users/me/relation-requests/${encodeURIComponent(requestId)}/decline`),
+    );
+    return { success: true };
+  } catch (error) {
+    // Fallback to cancel if decline endpoint isn't supported on this account/provider
+    if (isUnipileApiError(error) && (error.status === 404 || error.status === 405)) {
+      return cancelRelationRequest(client, accountId, requestId);
+    }
+    return { success: false, error: v2ErrorString(error) };
+  }
+}
+
+export interface V2UserPost {
+  id: string;
+  text: string;
+  url: string | null;
+  created_at: string | null;
+}
+
+/** Most recent posts authored by a LinkedIn user (by ACo… id or public identifier). */
+export async function listUserPosts(
+  client: UnipileV2Client,
+  accountId: string,
+  userId: string,
+  limit = 5,
+): Promise<V2UserPost[]> {
+  const res = await client.get<{ data?: Array<Record<string, unknown>> }>(
+    accountPath(accountId, `/users/${encodeURIComponent(userId)}/posts`),
+    { query: { limit }, noCache: true },
+  );
+  const items = res?.data ?? [];
+  const s = (v: unknown) => (typeof v === 'string' && v ? v : null);
+  return items
+    .map((p) => ({
+      id: s(p.id) ?? s(p.social_id) ?? '',
+      text: s(p.text) ?? '',
+      url: s(p.share_url) ?? s(p.url),
+      created_at: s(p.created_at) ?? s(p.date),
+    }))
+    .filter((p) => !!p.id);
+}
+
+export async function reactToPost(
+  client: UnipileV2Client,
+  accountId: string,
+  postId: string,
+  reactionType: 'like' | 'celebrate' | 'support' | 'love' | 'insightful' | 'funny' = 'like',
+): Promise<V2ActionResult> {
+  try {
+    await client.post(
+      accountPath(accountId, `/posts/${encodeURIComponent(postId)}/reactions`),
+      { body: { reaction_type: reactionType } },
+    );
+    return { success: true, externalId: postId };
+  } catch (error) {
+    return { success: false, error: v2ErrorString(error) };
+  }
+}
+
+export async function commentOnPost(
+  client: UnipileV2Client,
+  accountId: string,
+  postId: string,
+  text: string,
+): Promise<V2ActionResult> {
+  try {
+    const res = await client.post<{ id?: string }>(
+      accountPath(accountId, `/posts/${encodeURIComponent(postId)}/comments`),
+      { body: { text } },
+    );
+    return { success: true, externalId: res?.id ?? postId };
   } catch (error) {
     return { success: false, error: v2ErrorString(error) };
   }

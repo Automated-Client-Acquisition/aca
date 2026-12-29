@@ -40,7 +40,7 @@ type Task = Record<string, any>;
 
 /**
  * Who is working, from the request (never from the model): the X-ACA-Runner header the
- * CLI sends ("Claude Code · cedric-mbp"), else the client's User-Agent, else the surface.
+ * CLI sends ("Claude Code · demo-laptop"), else the client's User-Agent, else the surface.
  */
 export function runnerLabel(headers: Headers, fallback: string): string {
   // Header values are ASCII: the CLI sends the label URI-encoded ("Claude Code · mbp" has a middle dot).

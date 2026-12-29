@@ -27,6 +27,7 @@ Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   try {
     const body = await req.json().catch(() => ({}));
+    const summaryOnly = body.summaryOnly === true;
     const supabase = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
 
     // Which job: from the token, or the signed-in user's workspace.
@@ -53,6 +54,7 @@ Deno.serve(async (req) => {
     if (tableId) {
       const { data: list } = await supabase.from("lead_lists").select("lead_count").eq("id", tableId).eq("organization_id", orgId).maybeSingle();
       rowCount = Number(list?.lead_count) || 0;
+      if (!summaryOnly) {
       const { data: r } = await supabase.from("list_rows").select("id, data, cell_meta").eq("list_id", tableId)
         .order("id", { ascending: true }).limit(ONBOARDING_MESSAGE_ROWS);
       rows = (r ?? []).map((x: any) => {
@@ -67,6 +69,7 @@ Deno.serve(async (req) => {
         out.message_status = x.cell_meta?.[MESSAGE_COLS.why]?.status ?? null;
         return out;
       });
+      }
     }
 
     // Once the build is over (job done, not rewriting), the target is what was
@@ -75,7 +78,7 @@ Deno.serve(async (req) => {
     const written = rows.filter((r) => r.message_status === "found").length;
     const planned = Math.min(ONBOARDING_MESSAGE_ROWS, rowCount || rows.length);
     const buildOver = job?.status === "done" && state.phase !== "writing";
-    const messagesTarget = buildOver ? written : planned;
+    const messagesTarget = summaryOnly ? 0 : buildOver ? written : planned;
 
     return json({
       ok: true,
@@ -112,8 +115,11 @@ Deno.serve(async (req) => {
       // A finished job with no table means the starter list was used, whatever the phase says.
       fallback: state.phase === "fallback" || (job?.status === "done" && !tableId),
       workflow_id: state.workflow_id ?? null,
+      gtm_plan: state.gtm_plan ? { ...state.gtm_plan, campaigns: (state.gtm_plan.campaigns || []).map(({ subject, opening, followup, ...c }: Record<string, unknown>) => c) } : null,
+      gtm_plan_id: state.gtm_plan_id ?? null,
+      gtm_status: state.gtm_status ?? null,
       // The strongest messages (ranked once all 25 are written), and what's left of the preview's rewrites.
-      featured: Array.isArray(state.featured) ? state.featured : [],
+      featured: !summaryOnly && Array.isArray(state.featured) ? state.featured : [],
       rewrites_left: Math.max(0, 20 - (Number(state.rewrites) || 0)),
       offer_fixes_left: Math.max(0, 2 - (Number(state.offer_fixes) || 0)),
       done: job?.status === "done",

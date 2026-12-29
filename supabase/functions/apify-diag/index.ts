@@ -2,8 +2,6 @@
  * Throwaway diagnostic function.
  * POST { organization_id, actor_id, input } -> calls the Apify actor synchronously
  * and returns the raw response + status, so we can see what shape it accepts.
- *
- * Used once to figure out the SignalBase actor's input contract. Delete after.
  */
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.81.1';
@@ -18,6 +16,9 @@ Deno.serve(async (req) => {
   if (!isServiceRoleRequest(req)) return unauthorized(new AuthError('Forbidden', 403), corsHeaders);
   try {
     const { organization_id, actor_id, input } = await req.json();
+    if (/^(?:fzywn8Ow4rvDK6VPc|signalbase[~/]signalbase-api)$/i.test(String(actor_id).trim())) {
+      return Response.json({ error: 'Actor retired' }, { status: 410, headers: corsHeaders });
+    }
     if (!organization_id || !actor_id) {
       return new Response(JSON.stringify({ error: 'organization_id and actor_id required' }), {
         status: 400,

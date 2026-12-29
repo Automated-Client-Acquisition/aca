@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
-import { Loader2 } from "lucide-react";
+import { Loader2, Plus } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { NewSequenceDialog, type NewSequenceChoice } from "@/components/email/NewSequenceDialog";
 import { STARTS_WHEN, StepChain } from "@/components/automations/automation-meta";
@@ -94,6 +94,26 @@ export function NewAutomationDialog({ open, onOpenChange }: { open: boolean; onO
 
           <div className="min-h-0 flex-1 overflow-y-auto border-t bg-muted/20 px-6 py-4">
             <div className="grid content-start gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => startWorkflow("blank", "Untitled automation", starterGraph("blank"))}
+                className="group flex flex-col overflow-hidden rounded-xl border border-dashed border-foreground/25 bg-card/60 text-left transition hover:border-primary/60 hover:bg-card hover:shadow-sm disabled:opacity-60"
+              >
+                <span className="flex items-center gap-2 border-b border-dashed bg-muted/20 px-3.5 py-3">
+                  <span className="grid h-7 w-7 shrink-0 place-items-center rounded-md bg-primary/10 text-primary">
+                    {pendingId === "blank" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-4 w-4" />}
+                  </span>
+                  <span className="text-xs font-medium text-muted-foreground group-hover:text-foreground">Empty canvas</span>
+                </span>
+                <span className="flex flex-1 flex-col px-3.5 py-3">
+                  <span className="text-sm font-medium leading-snug">Start from blank</span>
+                  <span className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                    Build a custom workflow from scratch with your own triggers, branches, LinkedIn, and email steps.
+                  </span>
+                  <span className="mt-auto pt-2.5 text-[11px] text-muted-foreground/80">Blank workflow</span>
+                </span>
+              </button>
               {shown.map((t) => {
                 const start = STARTS_WHEN[t.startsWhen];
                 const loading = pendingId === t.id;

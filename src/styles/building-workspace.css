@@ -245,3 +245,9 @@
 .bw-setup li span, .bw-setup p { color: var(--bw-muted); font-size: 13px; }
 .bw-setup p { margin-top: 9px; }
 .bw-draft-disclosure-body { display: grid; gap: 10px; padding: 12px; }
+
+/* Put the next action directly beside the first real buyer result. */
+.bw-magic-cta { display: grid; gap: 7px; padding-top: 12px; border-top: 1px solid var(--bw-line); }
+.bw .bw-magic-cta .bw-btn { width: 100%; padding: 12px 16px; font-size: 15px; font-weight: 650; }
+.bw .bw-magic-cta p { color: var(--bw-muted); font-size: 12px; text-align: center; margin: 0; }
+.bw-setup > summary { cursor: pointer; }

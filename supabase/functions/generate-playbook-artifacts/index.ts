@@ -427,7 +427,8 @@ async function genAudit(supabase: SupabaseClient<any>, ctx: JobContext, openrout
 Name: ${ctx.fullName || "the founder"}
 Niche: ${ctx.niche || "B2B services"}
 Buyer they want to reach: ${targetIcp?.name || targetIcp?.label || "primary buyer"}
-Outcome they sell: ${ctx.outcome || ctx.goal || "growth"}
+Acquisition target for the seller (not a promise to buyers): ${ctx.goal || ctx.outcome || "growth"}
+Grounded offer context: ${ctx.scrapedSite?.slice(0, 1800) || "Offer not confirmed; avoid inventing claims."}
 
 ${profileBlock}
 
@@ -490,7 +491,8 @@ async function genSequence(supabase: SupabaseClient<any>, ctx: JobContext, openr
 ## Seller
 Name: ${ctx.fullName || "the founder"}
 Niche: ${ctx.niche || "B2B services"}
-What they sell: ${ctx.outcome || "growth"}
+Acquisition target for the seller (not their product or buyer-facing promise): ${ctx.goal || ctx.outcome || "growth"}
+Grounded offer context: ${ctx.scrapedSite?.slice(0, 1800) || "Offer not confirmed; avoid inventing claims."}
 
 ## Buyer (target)
 ${icpToString(icp)}
@@ -534,7 +536,8 @@ async function genBlueprint(supabase: SupabaseClient<any>, ctx: JobContext, open
 ## Seller
 Name: ${ctx.fullName || "the founder"}
 Niche: ${ctx.niche || "B2B services"}
-Outcome: ${ctx.outcome || "growth"}
+Acquisition target: ${ctx.goal || ctx.outcome || "growth"}
+Grounded offer context: ${ctx.scrapedSite?.slice(0, 1800) || "Offer not confirmed; avoid inventing claims."}
 Voice: ${icp?.language || "professional but human"}
 
 ## Buyer reading this
@@ -681,7 +684,8 @@ async function genAgent(supabase: SupabaseClient<any>, ctx: JobContext, openrout
 ## Seller
 Name: ${ctx.fullName || "the founder"}
 Niche: ${ctx.niche || "B2B services"}
-Outcome they sell: ${ctx.outcome || "growth"}
+Acquisition target for the seller (not a buyer-facing promise): ${ctx.goal || ctx.outcome || "growth"}
+Grounded offer context: ${ctx.scrapedSite?.slice(0, 1800) || "Offer not confirmed; avoid inventing claims."}
 Voice notes: ${icp?.language || "professional + human"}
 
 ## Buyer
@@ -723,7 +727,9 @@ ${icp ? icpToString(icp) : "(no ICP)"}
       max_auto_replies: 10,
       max_conversation_turns: 10,
       use_tone_profile: true,
-      conversation_goal: `Qualify the reply and move ${ctx.fullName?.split(" ")[0] || "the seller"}'s genuine prospects toward booking a call.`,
+      conversation_goal: ctx.playbookSlug === "indie-first-100-customers"
+        ? "Qualify fit, answer relevant questions, and guide interested buyers to try the product. Offer a call only if it helps them."
+        : `Qualify the reply and move ${ctx.fullName?.split(" ")[0] || "the seller"}'s genuine prospects toward a relevant qualified call.`,
       system_instructions: parsed.system_prompt,
       rules: [
         { intent: "interested", action: "auto_reply" },
@@ -758,48 +764,45 @@ async function genStrategy(supabase: SupabaseClient<any>, ctx: JobContext, openr
   if (!row?.id) return;
 
   const icp = ctx.icps[0];
-  const prompt = `Write a 60-day go-to-market strategy doc for the seller. Specific, opinionated, action-led. Markdown.
+  const horizon = /in 30 days$/i.test(ctx.goal || ctx.outcome || "") ? 30 : 60;
+  const target = ctx.goal || ctx.outcome || "qualified customer conversations";
+  const phases = horizon === 30
+    ? "## Campaign 1: Signal-triggered acquisition\n## Campaign 2: Active solution evaluation\n## Campaign 3: Inbound intent capture"
+    : "## Days 1-14: Foundation\n## Days 15-30: First contact\n## Days 31-45: Conversion\n## Days 46-60: Compound";
+  const prompt = `Write a ${horizon}-day go-to-market execution playbook for this seller, aligned with the recommended public playbook. Specific, opinionated, action-led. Markdown.
 
 ## Seller
 Name: ${ctx.fullName || "the founder"}
 Niche: ${ctx.niche || "B2B services"}
-Outcome in 60 days: ${ctx.outcome || "first 10 customers"}
+Recommended playbook: ${ctx.playbookSlug || "B2B acquisition"}
+Acquisition planning target: ${target}
 What they tried: ${ctx.whatTried || "(unspecified)"}
 What's broken: ${ctx.biggestNeed || "(unspecified)"}
+Grounded offer context: ${ctx.scrapedSite?.slice(0, 2500) || "Offer not confirmed; do not invent facts."}
 
 ## Buyer
 ${icp ? icpToString(icp) : "(no ICP)"}
 
-## Output - Markdown only, exact structure:
-# 60-day plan: ${ctx.outcome || "your goal"}
+## Output - Markdown
+# ${horizon}-day playbook: ${target}
 
 ## The bet
-<2-3 sentences: what this plan is wagering on, why now, what success looks like at day 60.>
+Explain the buyer, offer and actions. Treat the number as a planning target, never a guaranteed result. State assumptions and revise against real outcomes.
 
-## Days 1-14: Foundation
-- <bullet>
-- ...
-
-## Days 15-30: First contact
-- <bullets with specific channels + target counts>
-
-## Days 31-45: Conversion
-- <bullets focused on signal-to-meeting>
-
-## Days 46-60: Compound
-- <bullets - what they should be feeding back into the system>
+Follow these headings. For a 30-day goal, every campaign operates concurrently once ready; include audience, verified signal, offer, channel, concrete automation, metric, and stop rule. Respond to inbound replies immediately, not in a later week.
+${phases}
 
 ## Daily rhythm
-<3-5 bullets describing the 90-min daily commitment>
+Set a manageable cadence with verified targeting, explicitly approved campaigns and provider limits. Do not equate messages sent with qualified replies or bookings.
 
-## What to kill if it isn't working
-<3 leading indicators with specific thresholds: "If by day 14 reply rate is under X%, kill Y.">`;
+## What to change if it isn't working
+Use actual replies, qualified conversations and the selected goal to refine offer, audience, channel and conversion. Do not fabricate performance, case studies or benchmarks.`;
 
   const out = await callLLM(openrouterKey, prompt, { model: MODEL_DEEP, maxTokens: 3200 });
   if (!out || out.length < 400) throw new Error("Strategy generation too short");
 
   await supabase.from("library_strategy_documents").update({
-    name: `${ctx.outcome || "60-day plan"} · strategy`,
+    name: `${target} · ${horizon}-day playbook`,
     content: out.trim(),
     tags: ["onboarding", "strategy"],
   }).eq("id", row.id);
@@ -1125,6 +1128,7 @@ Rules:
 async function sendCompletionEmail(supabase: SupabaseClient<any>, jobId: string, ctx: JobContext) {
   if (!ctx.email) {
     console.warn("[generate-playbook-artifacts] no lead email on job, skipping delivery email", jobId);
+    await mergeBuildState(supabase, jobId, { completion_delivery: { status: "skipped", reason: "missing_recipient", at: new Date().toISOString() } });
     return;
   }
 
@@ -1144,6 +1148,7 @@ async function sendCompletionEmail(supabase: SupabaseClient<any>, jobId: string,
     return;
   }
 
+  await mergeBuildState(supabase, jobId, { completion_delivery: { status: "attempting", at: new Date().toISOString() } });
   try {
     const baseUrl =
       Deno.env.get("APP_BASE_URL") ||
@@ -1163,9 +1168,23 @@ async function sendCompletionEmail(supabase: SupabaseClient<any>, jobId: string,
       .maybeSingle();
     const isUnlocked = !!orgAccess?.stripe_subscription_id || ["active", "trialing"].includes(orgAccess?.subscription_status ?? "");
 
-    const { data: table } = await supabase.from("lead_lists").select("id")
-      .eq("organization_id", ctx.orgId).eq("source_type", "table").eq("source_config->>built_by", "onboarding")
-      .limit(1).maybeSingle();
+    // Use this exact job's saved table, not a different table in the workspace.
+    const { data: finishedJob } = await supabase.from("provisioning_jobs")
+      .select("build_state").eq("id", jobId).eq("organization_id", ctx.orgId).maybeSingle();
+    const savedState = (finishedJob?.build_state ?? {}) as Record<string, unknown>;
+    const tableId = typeof savedState.table_id === "string" ? savedState.table_id : null;
+    const { data: table } = tableId
+      ? await supabase.from("lead_lists").select("id,lead_count")
+        .eq("organization_id", ctx.orgId).eq("id", tableId).eq("source_type", "table").maybeSingle()
+      : { data: null };
+    // The pre-activation moment is the recommended outcome and playbook;
+    // individual prospect quality is reviewed inside the saved workspace.
+    const requestedGoal = (ctx.goal || ctx.outcome || "").trim();
+    const isThirtyDayTarget = /^\d{1,3} [a-z -]{3,70} in 30 days$/i.test(requestedGoal);
+    const buyerSummary = isThirtyDayTarget
+      ? `Your 30-day planning target: ${requestedGoal}. Review your parallel GTM campaigns, connect their sources and accounts, and approve the drafts. Targets are planning goals, not guaranteed results.`
+      : "Your acquisition workspace is saved. Start with the recommended acquisition playbook, then review the targeting and connect your accounts. Nothing sends without your approval.";
+    const resumeUrl = `${baseUrl.replace(/\/$/, "")}/get-started?resume=1`;
     const listId = (table?.id as string | undefined) || await latestRowId(supabase, "lead_lists", ctx.orgId);
     const redirectTo = isUnlocked
       ? `${baseUrl}${table?.id ? `/tables/${table.id}` : listId ? `/leads/lists/${listId}` : `/tables`}?onboarded=1&jobId=${jobId}`
@@ -1183,28 +1202,29 @@ async function sendCompletionEmail(supabase: SupabaseClient<any>, jobId: string,
 
     const resendKey = Deno.env.get("RESEND_API_KEY");
     if (!resendKey) {
-      console.log("[generate-playbook-artifacts] no RESEND_API_KEY, skipping delivery email to", ctx.email);
+      console.warn("[generate-playbook-artifacts] no RESEND_API_KEY, skipping completion", jobId);
+      await mergeBuildState(supabase, jobId, { completion_delivery: { status: "failed", reason: "provider_not_configured", at: new Date().toISOString() } });
       return;
     }
-    const primaryFrom = Deno.env.get("FOUNDER_EMAIL_FROM") || "Cedric <cedric@automatedclientacquisition.com>";
-    const fallbackFrom = fromAddress("cedric", "Cedric");
-    const replyTo = Deno.env.get("LEAD_NOTIFY_EMAIL") || Deno.env.get("SUPPORT_EMAIL") || "";
+    const primaryFrom = Deno.env.get("FOUNDER_EMAIL_FROM") || fromAddress("team");
+    const fallbackFrom = fromAddress("team");
+    const replyTo = Deno.env.get("LEAD_NOTIFY_EMAIL") || Deno.env.get("SUPPORT_EMAIL") || undefined;
     const first = (ctx.fullName || "").trim().split(" ")[0];
-    const icp = ctx.icps[0];
     const domain = (ctx.website || "").replace(/^https?:\/\//i, "").replace(/^www\./i, "").replace(/\/.*$/, "");
 
     const html = `<!doctype html><html><body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;font-size:14px;line-height:1.6;color:#111;margin:0;padding:16px;">
 <div style="max-width:580px;">
 <p>Hey ${first ? escapeHtmlLocal(first) : "there"},</p>
 <p>Just saw you ran ${domain ? escapeHtmlLocal(domain) : "your site"} through ACA.</p>
-<p>Your buyer profile${icp?.name ? ` (${escapeHtmlLocal(icp.name)})` : ""} and 100 matching prospects with draft emails + LinkedIn notes are ready.</p>
-<p>Here is your direct link back to it:<br><a href="${escapeHtmlLocal(magicLink)}" style="color:#111;text-decoration:underline;">Open my buyer list</a></p>
+<p>${escapeHtmlLocal(buyerSummary)}</p>
+<p>Here is your direct link back to it:<br><a href="${escapeHtmlLocal(magicLink)}" style="color:#111;text-decoration:underline;">${isUnlocked ? "Open my workspace" : "Start my playbook free (no card required)"}</a></p>
+<p style="font-size:13px">If the link has expired, <a href="${escapeHtmlLocal(resumeUrl)}">resume your workspace with a fresh sign-in link</a>. You do not need to register again.</p>
 <p>If the targeting looks off at all, just reply here and tell me who you actually want to reach. I read every reply and can tune it for you.</p>
-<p>- Cedric</p>
+<p>- The team</p>
 </div>
 </body></html>`;
 
-    const subject = first ? `${first}, pulled your buyer list` : "Pulled your buyer list";
+    const subject = first ? `${first}, your acquisition playbook` : "Your 30-day acquisition playbook";
     const sendWith = async (fromAddr: string) =>
       fetch("https://api.resend.com/emails", {
         method: "POST",
@@ -1224,9 +1244,15 @@ async function sendCompletionEmail(supabase: SupabaseClient<any>, jobId: string,
       res = await sendWith(fallbackFrom);
     }
     if (!res.ok) {
-      console.error(`[generate-playbook-artifacts] delivery email send failed ${res.status}:`, await res.text());
+      // Preserve the atomic claim; do not retry an uncertain provider response.
+      await mergeBuildState(supabase, jobId, { completion_delivery: { status: "failed", provider_status: res.status, at: new Date().toISOString() } });
+      console.error(`[generate-playbook-artifacts] delivery email send failed ${res.status}`, jobId);
+      return;
     }
+    const accepted = await res.json().catch(() => null);
+    await mergeBuildState(supabase, jobId, { completion_delivery: { status: "accepted", provider_id: typeof accepted?.id === "string" ? accepted.id : null, at: new Date().toISOString() } });
   } catch (e) {
+    await mergeBuildState(supabase, jobId, { completion_delivery: { status: "unknown", reason: "completion_exception", at: new Date().toISOString() } });
     console.error("[generate-playbook-artifacts] sendCompletionEmail error:", e);
   }
 }
@@ -1278,7 +1304,12 @@ async function genLeads(supabase: SupabaseClient<any>, ctx: JobContext, openrout
       return;
     } catch (e) {
       console.error("[generate-playbook-artifacts] ICP table failed, falling back to the starter list:", e);
-      await mergeBuildState(supabase, ctx.jobId, { phase: "fallback", table_error: e instanceof Error ? e.message.slice(0, 300) : String(e) });
+      const errMsg = e instanceof Error
+        ? e.message
+        : (typeof e === "object" && e !== null && "message" in e && typeof (e as { message: unknown }).message === "string")
+          ? (e as { message: string }).message
+          : String(e);
+      await mergeBuildState(supabase, ctx.jobId, { phase: "fallback", table_error: errMsg.slice(0, 300) });
     }
   } else {
     // No ICP, or this IP / the day hit the platform search cap: the live
@@ -1314,7 +1345,11 @@ async function runJob(
 
   try {
     const ctx = await loadContext(supabase, jobId, orgId);
-    await mergeBuildState(supabase, jobId, { site: siteSummary(ctx.website, ctx.scrapedSite), phase: "profiling" });
+    const { data: priorJob } = await supabase.from("provisioning_jobs").select("build_state").eq("id", jobId).eq("organization_id", orgId).maybeSingle();
+    const priorState = (priorJob?.build_state ?? {}) as Record<string, unknown>;
+    // Retrying a failed ancillary artifact must not reset a finished buyer
+    // table's phase to profiling or suggest that the user lost their work.
+    await mergeBuildState(supabase, jobId, { site: siteSummary(ctx.website, ctx.scrapedSite), ...(!priorState.phase || !isHandled("leads") ? { phase: "profiling" } : {}) });
 
     // ICP must run first - every downstream artifact reads ctx.icps[0]. If
     // ICP stays as the placeholder, sequences/blueprint/agent/strategy come
@@ -1379,7 +1414,9 @@ async function runJob(
 
     // Draft workflow that sends table leads into the sequence above. Runs on
     // the workspace's own keys once they publish it.
-    if (!isHandled("workflow")) {
+    if (priorState.gtm_plan && !isHandled("workflow")) {
+      await markTask(supabase, jobId, "workflow", "skipped");
+    } else if (!isHandled("workflow")) {
       try {
         await markTask(supabase, jobId, "workflow", "running");
         const sequenceId = await latestRowId(supabase, "email_sequences", orgId);
@@ -1388,6 +1425,19 @@ async function runJob(
       } catch (e) {
         console.error("[generate-playbook-artifacts] workflow failed:", e);
         await markTask(supabase, jobId, "workflow", "failed");
+      }
+    }
+
+    // Retry or recover the exact persisted GTM plan (transactional, idempotent).
+    const { data: planJob } = await supabase.from("provisioning_jobs").select("build_state").eq("id", jobId).eq("organization_id", orgId).maybeSingle();
+    const gtmPlan = planJob?.build_state?.gtm_plan;
+    if (gtmPlan) {
+      const { data: planId, error: planError } = await supabase.rpc("materialize_gtm_plan", { p_org: orgId, p_key: "onboarding:" + jobId, p_plan: gtmPlan });
+      if (planError) {
+        await mergeBuildState(supabase, jobId, { gtm_status: "failed" });
+        console.error("[generate-playbook-artifacts] GTM draft materialization failed:", planError.message);
+      } else {
+        await mergeBuildState(supabase, jobId, { gtm_status: "ready", gtm_plan_id: planId });
       }
     }
 

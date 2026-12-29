@@ -152,6 +152,10 @@ export class UnipileV2Client {
   }
 }
 
+export function createUnipileV2Client(options: UnipileV2ClientOptions): UnipileV2Client {
+  return new UnipileV2Client(options);
+}
+
 function isRetryable(method: UnipileHttpMethod, error: UnipileApiError): boolean {
   if (error.code === 'RATE_LIMITED') return true;
   return method === 'GET' && error.code === 'PROVIDER_ERROR';

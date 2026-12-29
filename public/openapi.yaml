@@ -106,8 +106,8 @@ info:
       "event": "message_received",
       "timestamp": "2026-08-08T12:10:00.000Z",
       "data": { "...": "event-specific" },
-      "webhook_id": "6b1f0c2a-9d3e-4f58-a71b-2c8d4e5f6a7b",
-      "organization_id": "afb808d4-0000-0000-0000-000000000000"
+      "webhook_id": "00000000-0000-4000-8000-000000000001",
+      "organization_id": "00000000-0000-4000-8000-000000000002"
     }
     ```
 
@@ -292,7 +292,7 @@ paths:
                   maxItems: 100
                   items: { type: string, format: uuid }
             example:
-              ids: ["3f2a9c1e-7b40-4d8e-9a12-6c5b8e0d1f34"]
+              ids: ["00000000-0000-4000-8000-000000000003"]
       responses:
         "200":
           description: Deletion processed. `deleted` may be lower than `requested` if some ids were already gone or belong to another organization.
@@ -366,7 +366,7 @@ paths:
                     - display_name: Jane Doe
                       first_name: Jane
                       last_name: Doe
-                      primary_email: jane@acme.com
+                      primary_email: contact1@example.com
                       company: Acme
                       job_title: CTO
                   source: my-app
@@ -376,7 +376,7 @@ paths:
                   contacts:
                     - first_name: Jane
                       last_name: Doe
-                      primary_email: jane@acme.com
+                      primary_email: contact1@example.com
                       primary_linkedin_url: https://linkedin.com/in/janedoe
                       company: Acme
                       company_website: acme.com
@@ -409,7 +409,7 @@ paths:
                 created: 1
                 skipped: 0
                 total_submitted: 1
-                contact_ids: ["3f2a9c1e-7b40-4d8e-9a12-6c5b8e0d1f34"]
+                contact_ids: ["00000000-0000-4000-8000-000000000003"]
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "500": { $ref: "#/components/responses/ServerError" }
@@ -792,8 +792,8 @@ paths:
                   maxItems: 5000
                   items: { type: string, format: uuid }
             example:
-              listId: 8c1d4e77-2a3b-4f56-9e01-77b2c9d4e5f6
-              contactIds: ["3f2a9c1e-7b40-4d8e-9a12-6c5b8e0d1f34"]
+              listId: 00000000-0000-4000-8000-000000000004
+              contactIds: ["00000000-0000-4000-8000-000000000003"]
       responses:
         "200":
           description: Members removed.
@@ -846,14 +846,14 @@ paths:
               explicit:
                 summary: Explicit contact IDs
                 value:
-                  listId: 8c1d4e77-2a3b-4f56-9e01-77b2c9d4e5f6
+                  listId: 00000000-0000-4000-8000-000000000004
                   contactIds:
-                    - 3f2a9c1e-7b40-4d8e-9a12-6c5b8e0d1f34
+                    - 00000000-0000-4000-8000-000000000003
               fromList:
                 summary: Copy a filtered subset of another list
                 value:
-                  listId: 8c1d4e77-2a3b-4f56-9e01-77b2c9d4e5f6
-                  sourceListId: 1b9e2d55-6c7a-4d21-8f30-44a1b8c7d2e9
+                  listId: 00000000-0000-4000-8000-000000000004
+                  sourceListId: 00000000-0000-4000-8000-000000000005
                   filters: { has_email: true }
       responses:
         "200":
@@ -905,7 +905,7 @@ paths:
               example:
                 success: true
                 data:
-                  - id: c1d2e3f4-5a6b-4c7d-8e9f-0a1b2c3d4e5f
+                  - id: 00000000-0000-4000-8000-000000000006
                     field_key: account_tier
                     display_name: Account tier
                     field_type: select
@@ -1211,13 +1211,13 @@ paths:
               byList:
                 summary: Enroll a whole list
                 value:
-                  sequenceId: 5d7c8b91-3e2f-4a06-b1c8-9f0d2e3a4b5c
-                  listId: 8c1d4e77-2a3b-4f56-9e01-77b2c9d4e5f6
+                  sequenceId: 00000000-0000-4000-8000-000000000007
+                  listId: 00000000-0000-4000-8000-000000000004
               byContacts:
                 summary: Enroll specific contacts after a delay
                 value:
-                  sequenceId: 5d7c8b91-3e2f-4a06-b1c8-9f0d2e3a4b5c
-                  contactIds: ["3f2a9c1e-7b40-4d8e-9a12-6c5b8e0d1f34"]
+                  sequenceId: 00000000-0000-4000-8000-000000000007
+                  contactIds: ["00000000-0000-4000-8000-000000000003"]
                   delayHours: 24
       responses:
         "200":
@@ -1306,7 +1306,7 @@ paths:
                       url: { type: string }
                       filename: { type: string }
             example:
-              conversation_id: 9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d
+              conversation_id: 00000000-0000-4000-8000-000000000008
               content: Sounds good — Tuesday works.
       responses:
         "200":
@@ -1398,7 +1398,7 @@ paths:
                     username: { type: string, description: Defaults to the SMTP username. }
                     password: { type: string, format: password, description: Defaults to the SMTP password. }
             example:
-              email: anna@outreach-example.com
+              email: contact2@example.com
               display_name: Anna Lee
               smtp: { host: smtp.example-mail.com, port: 587, password: "app-password" }
               imap: { host: imap.example-mail.com }
@@ -2290,57 +2290,57 @@ paths:
                 summary: add_tag — by name, authenticated by API token
                 value:
                   action: add_tag
-                  contact_email: jane@acme.com
+                  contact_email: contact1@example.com
                   data: { tag_name: interested }
               sendMessage:
                 summary: send_message — reply in a conversation
                 value:
-                  organization_id: afb808d4-0000-0000-0000-000000000000
+                  organization_id: 00000000-0000-4000-8000-000000000002
                   action: send_message
-                  conversation_id: 9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d
+                  conversation_id: 00000000-0000-4000-8000-000000000008
                   data: { content: "Sounds good — Tuesday works." }
               changeStage:
                 summary: change_stage — move down the pipeline
                 value:
-                  organization_id: afb808d4-0000-0000-0000-000000000000
+                  organization_id: 00000000-0000-4000-8000-000000000002
                   action: change_stage
-                  contact_id: 3f2a9c1e-7b40-4d8e-9a12-6c5b8e0d1f34
+                  contact_id: 00000000-0000-4000-8000-000000000003
                   data: { stage_name: Qualified }
               updateScore:
                 summary: update_score — relative bump
                 value:
-                  organization_id: afb808d4-0000-0000-0000-000000000000
+                  organization_id: 00000000-0000-4000-8000-000000000002
                   action: update_score
-                  contact_id: 3f2a9c1e-7b40-4d8e-9a12-6c5b8e0d1f34
+                  contact_id: 00000000-0000-4000-8000-000000000003
                   data: { score_delta: 10 }
               enroll:
                 summary: enroll_in_sequence
                 value:
-                  organization_id: afb808d4-0000-0000-0000-000000000000
+                  organization_id: 00000000-0000-4000-8000-000000000002
                   action: enroll_in_sequence
-                  contact_email: jane@acme.com
-                  data: { sequence_id: 5d7c8b91-3e2f-4a06-b1c8-9f0d2e3a4b5c }
+                  contact_email: contact1@example.com
+                  data: { sequence_id: 00000000-0000-4000-8000-000000000007 }
               addNote:
                 summary: add_note
                 value:
-                  organization_id: afb808d4-0000-0000-0000-000000000000
+                  organization_id: 00000000-0000-4000-8000-000000000002
                   action: add_note
-                  contact_id: 3f2a9c1e-7b40-4d8e-9a12-6c5b8e0d1f34
+                  contact_id: 00000000-0000-4000-8000-000000000003
                   data: { content: "Asked about pricing on the call." }
               setAiHandling:
                 summary: set_ai_handling — hand back to a human
                 value:
-                  organization_id: afb808d4-0000-0000-0000-000000000000
+                  organization_id: 00000000-0000-4000-8000-000000000002
                   action: set_ai_handling
-                  conversation_id: 9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d
+                  conversation_id: 00000000-0000-4000-8000-000000000008
                   data: { ai_handling: false }
               assign:
                 summary: assign_to_user — null unassigns
                 value:
-                  organization_id: afb808d4-0000-0000-0000-000000000000
+                  organization_id: 00000000-0000-4000-8000-000000000002
                   action: assign_to_user
-                  contact_id: 3f2a9c1e-7b40-4d8e-9a12-6c5b8e0d1f34
-                  data: { user_id: 7e6d5c4b-3a29-4180-9f7e-6d5c4b3a2918 }
+                  contact_id: 00000000-0000-4000-8000-000000000003
+                  data: { user_id: 00000000-0000-4000-8000-000000000009 }
       responses:
         "200":
           description: Action executed.
@@ -2389,12 +2389,12 @@ webhooks:
             example:
               event: contact_created
               timestamp: "2026-08-08T12:00:00.000Z"
-              webhook_id: 6b1f0c2a-9d3e-4f58-a71b-2c8d4e5f6a7b
-              organization_id: afb808d4-0000-0000-0000-000000000000
+              webhook_id: 00000000-0000-4000-8000-000000000001
+              organization_id: 00000000-0000-4000-8000-000000000002
               data:
-                contact_id: 3f2a9c1e-7b40-4d8e-9a12-6c5b8e0d1f34
+                contact_id: 00000000-0000-4000-8000-000000000003
                 display_name: Jane Doe
-                email: jane@acme.com
+                email: contact1@example.com
                 phone: null
                 source: n8n
                 source_campaign_id: null
@@ -2435,14 +2435,14 @@ webhooks:
             example:
               event: contact_updated
               timestamp: "2026-08-08T12:05:00.000Z"
-              webhook_id: 6b1f0c2a-9d3e-4f58-a71b-2c8d4e5f6a7b
-              organization_id: afb808d4-0000-0000-0000-000000000000
+              webhook_id: 00000000-0000-4000-8000-000000000001
+              organization_id: 00000000-0000-4000-8000-000000000002
               data:
-                contact_id: 3f2a9c1e-7b40-4d8e-9a12-6c5b8e0d1f34
+                contact_id: 00000000-0000-4000-8000-000000000003
                 display_name: Jane Doe
-                email: jane@acme.com
+                email: contact1@example.com
                 phone: null
-                stage_id: 2c4e6a80-1b3d-4f57-8e9a-0b1c2d3e4f50
+                stage_id: 00000000-0000-4000-8000-00000000000a
                 lead_score: 42
                 updated_at: "2026-08-08T12:05:00.000Z"
       responses:
@@ -2472,13 +2472,13 @@ webhooks:
             example:
               event: stage_changed
               timestamp: "2026-08-08T12:05:00.000Z"
-              webhook_id: 6b1f0c2a-9d3e-4f58-a71b-2c8d4e5f6a7b
-              organization_id: afb808d4-0000-0000-0000-000000000000
+              webhook_id: 00000000-0000-4000-8000-000000000001
+              organization_id: 00000000-0000-4000-8000-000000000002
               data:
-                contact_id: 3f2a9c1e-7b40-4d8e-9a12-6c5b8e0d1f34
+                contact_id: 00000000-0000-4000-8000-000000000003
                 display_name: Jane Doe
-                from_stage_id: 1a2b3c4d-5e6f-4708-9a1b-2c3d4e5f6071
-                to_stage_id: 2c4e6a80-1b3d-4f57-8e9a-0b1c2d3e4f50
+                from_stage_id: 00000000-0000-4000-8000-00000000000b
+                to_stage_id: 00000000-0000-4000-8000-00000000000a
                 changed_at: "2026-08-08T12:05:00.000Z"
       responses:
         "200": { $ref: "#/components/responses/WebhookAck" }
@@ -2507,10 +2507,10 @@ webhooks:
             example:
               event: score_changed
               timestamp: "2026-08-08T12:05:00.000Z"
-              webhook_id: 6b1f0c2a-9d3e-4f58-a71b-2c8d4e5f6a7b
-              organization_id: afb808d4-0000-0000-0000-000000000000
+              webhook_id: 00000000-0000-4000-8000-000000000001
+              organization_id: 00000000-0000-4000-8000-000000000002
               data:
-                contact_id: 3f2a9c1e-7b40-4d8e-9a12-6c5b8e0d1f34
+                contact_id: 00000000-0000-4000-8000-000000000003
                 display_name: Jane Doe
                 old_score: 30
                 new_score: 42
@@ -2537,12 +2537,12 @@ webhooks:
             example:
               event: message_received
               timestamp: "2026-08-08T12:10:00.000Z"
-              webhook_id: 6b1f0c2a-9d3e-4f58-a71b-2c8d4e5f6a7b
-              organization_id: afb808d4-0000-0000-0000-000000000000
+              webhook_id: 00000000-0000-4000-8000-000000000001
+              organization_id: 00000000-0000-4000-8000-000000000002
               data:
-                message_id: 4d5e6f70-8a9b-4c1d-9e2f-3a4b5c6d7e8f
-                conversation_id: 9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d
-                contact_id: 3f2a9c1e-7b40-4d8e-9a12-6c5b8e0d1f34
+                message_id: 00000000-0000-4000-8000-00000000000c
+                conversation_id: 00000000-0000-4000-8000-000000000008
+                contact_id: 00000000-0000-4000-8000-000000000003
                 contact_name: Jane Doe
                 channel: email
                 direction: inbound
@@ -2571,12 +2571,12 @@ webhooks:
             example:
               event: message_sent
               timestamp: "2026-08-08T09:00:00.000Z"
-              webhook_id: 6b1f0c2a-9d3e-4f58-a71b-2c8d4e5f6a7b
-              organization_id: afb808d4-0000-0000-0000-000000000000
+              webhook_id: 00000000-0000-4000-8000-000000000001
+              organization_id: 00000000-0000-4000-8000-000000000002
               data:
-                message_id: 5e6f7081-9a0b-4c2d-8e3f-4a5b6c7d8e9f
-                conversation_id: 9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d
-                contact_id: 3f2a9c1e-7b40-4d8e-9a12-6c5b8e0d1f34
+                message_id: 00000000-0000-4000-8000-00000000000d
+                conversation_id: 00000000-0000-4000-8000-000000000008
+                contact_id: 00000000-0000-4000-8000-000000000003
                 contact_name: Jane Doe
                 channel: email
                 direction: outbound
@@ -2613,12 +2613,12 @@ webhooks:
             example:
               event: tag_added
               timestamp: "2026-08-08T12:12:00.000Z"
-              webhook_id: 6b1f0c2a-9d3e-4f58-a71b-2c8d4e5f6a7b
-              organization_id: afb808d4-0000-0000-0000-000000000000
+              webhook_id: 00000000-0000-4000-8000-000000000001
+              organization_id: 00000000-0000-4000-8000-000000000002
               data:
-                contact_id: 3f2a9c1e-7b40-4d8e-9a12-6c5b8e0d1f34
+                contact_id: 00000000-0000-4000-8000-000000000003
                 contact_name: Jane Doe
-                tag_id: 8f9a0b1c-2d3e-4f50-a617-8293a4b5c6d7
+                tag_id: 00000000-0000-4000-8000-00000000000e
                 tag_name: interested
                 tag_color: "#D4361A"
                 added_at: "2026-08-08T12:12:00.000Z"
@@ -2649,12 +2649,12 @@ webhooks:
             example:
               event: tag_removed
               timestamp: "2026-08-08T12:20:00.000Z"
-              webhook_id: 6b1f0c2a-9d3e-4f58-a71b-2c8d4e5f6a7b
-              organization_id: afb808d4-0000-0000-0000-000000000000
+              webhook_id: 00000000-0000-4000-8000-000000000001
+              organization_id: 00000000-0000-4000-8000-000000000002
               data:
-                contact_id: 3f2a9c1e-7b40-4d8e-9a12-6c5b8e0d1f34
+                contact_id: 00000000-0000-4000-8000-000000000003
                 contact_name: Jane Doe
-                tag_id: 8f9a0b1c-2d3e-4f50-a617-8293a4b5c6d7
+                tag_id: 00000000-0000-4000-8000-00000000000e
                 tag_name: interested
                 removed_at: "2026-08-08T12:20:00.000Z"
       responses:
@@ -2693,15 +2693,15 @@ webhooks:
             example:
               event: sequence_completed
               timestamp: "2026-08-11T12:56:42.801Z"
-              webhook_id: 6b1f0c2a-9d3e-4f58-a71b-2c8d4e5f6a7b
-              organization_id: afb808d4-0000-0000-0000-000000000000
+              webhook_id: 00000000-0000-4000-8000-000000000001
+              organization_id: 00000000-0000-4000-8000-000000000002
               data:
-                enrollment_id: c13379de-ce20-4d08-b062-cd1a113b07d4
-                sequence_id: 44616863-c68b-4ed2-b646-ee498d2c404b
+                enrollment_id: 00000000-0000-4000-8000-00000000000f
+                sequence_id: 00000000-0000-4000-8000-000000000010
                 sequence_name: Private jets
-                lead_id: ac2fed0d-1b9d-4176-9e14-a2664070512a
-                contact_id: 0d41f2b7-577d-4c34-aca9-7b2e0958383e
-                lead_email: amy@breakturn.com
+                lead_id: 00000000-0000-4000-8000-000000000011
+                contact_id: 00000000-0000-4000-8000-000000000012
+                lead_email: contact3@example.com
                 current_step: 4
                 status: completed
                 changed_at: "2026-08-11T12:56:42.801Z"
@@ -2743,15 +2743,15 @@ webhooks:
             example:
               event: lead_replied
               timestamp: "2026-08-11T12:56:42.801Z"
-              webhook_id: 6b1f0c2a-9d3e-4f58-a71b-2c8d4e5f6a7b
-              organization_id: afb808d4-0000-0000-0000-000000000000
+              webhook_id: 00000000-0000-4000-8000-000000000001
+              organization_id: 00000000-0000-4000-8000-000000000002
               data:
-                enrollment_id: c13379de-ce20-4d08-b062-cd1a113b07d4
-                sequence_id: 44616863-c68b-4ed2-b646-ee498d2c404b
+                enrollment_id: 00000000-0000-4000-8000-00000000000f
+                sequence_id: 00000000-0000-4000-8000-000000000010
                 sequence_name: Private jets
-                lead_id: ac2fed0d-1b9d-4176-9e14-a2664070512a
-                contact_id: 0d41f2b7-577d-4c34-aca9-7b2e0958383e
-                lead_email: amy@breakturn.com
+                lead_id: 00000000-0000-4000-8000-000000000011
+                contact_id: 00000000-0000-4000-8000-000000000012
+                lead_email: contact3@example.com
                 current_step: 2
                 status: replied
                 changed_at: "2026-08-11T12:56:42.801Z"
@@ -2788,13 +2788,13 @@ webhooks:
             example:
               event: handoff_requested
               timestamp: "2026-08-11T12:56:42.801Z"
-              webhook_id: 6b1f0c2a-9d3e-4f58-a71b-2c8d4e5f6a7b
-              organization_id: afb808d4-0000-0000-0000-000000000000
+              webhook_id: 00000000-0000-4000-8000-000000000001
+              organization_id: 00000000-0000-4000-8000-000000000002
               data:
-                conversation_id: d4beab48-b31a-498f-883a-78e5ef34c646
-                contact_id: d94965cc-6e3b-4447-851c-fa7443b40b1d
+                conversation_id: 00000000-0000-4000-8000-000000000013
+                contact_id: 00000000-0000-4000-8000-000000000014
                 contact_name: Jane Doe
-                contact_email: jane@acme.com
+                contact_email: contact1@example.com
                 channel: linkedin
                 reason: null
                 assigned_to_user_id: null
@@ -2837,15 +2837,15 @@ webhooks:
             example:
               event: list_member_added
               timestamp: "2026-08-12T08:05:43.412Z"
-              webhook_id: 6b1f0c2a-9d3e-4f58-a71b-2c8d4e5f6a7b
-              organization_id: afb808d4-0000-0000-0000-000000000000
+              webhook_id: 00000000-0000-4000-8000-000000000001
+              organization_id: 00000000-0000-4000-8000-000000000002
               data:
-                member_id: 56de4625-4766-4db6-baa7-af4fdff7a87b
-                list_id: 19b83489-0c77-4d32-8fd1-d9afda324a9f
+                member_id: 00000000-0000-4000-8000-000000000015
+                list_id: 00000000-0000-4000-8000-000000000016
                 list_name: Commercial Real Estate - GMaps
-                contact_id: 00000473-852a-44aa-b068-7cbeab247599
+                contact_id: 00000000-0000-4000-8000-000000000017
                 contact_name: Shelley Gould
-                contact_email: sgould@smartstops.net
+                contact_email: contact4@example.com
                 company: Smartstops.Net
                 job_title: Director Of Business Development
                 added_at: "2026-08-12T08:05:43.412Z"
@@ -3228,7 +3228,7 @@ components:
         primary_email:
           type: string
           description: The dedupe key. Contacts without one are always inserted.
-          example: jane@acme.com
+          example: contact1@example.com
         primary_phone: { type: string, description: E.164 recommended. }
         primary_linkedin_url: { type: string, description: Full profile URL. }
         company: { type: string }
@@ -3443,7 +3443,7 @@ components:
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
       example:
-        id: 5d2c1b90-3a4e-4f21-b8c7-9e0d1a2b3c4d
+        id: 00000000-0000-4000-8000-000000000018
         target_url: https://n8n.example.com/webhook/aca-events
         events: [message_received, lead_replied]
         secret: your-own-64-char-hex-secret

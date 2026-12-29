@@ -6,7 +6,7 @@ import { supabase } from "@/integrations/supabase/client";
 
 const db = supabase as unknown as SupabaseClient;
 const VIEW_KEY = /^[a-z0-9_]{1,80}$/;
-const FILTER_OPS: RowFilter["op"][] = ["contains", "equals", "empty", "not_empty", "boolean", "new"];
+const FILTER_OPS: RowFilter["op"][] = ["contains", "not_contains", "equals", "not_equals", "lt", "lte", "gt", "gte", "empty", "not_empty", "boolean", "new"];
 export const CSV_WRITABLE_TYPES: ListColumn["type"][] = ["text", "number", "url", "email", "phone", "boolean"];
 const MAX_EXPORT_BYTES = 64_000_000;
 const PAGE_SIZE = 200;

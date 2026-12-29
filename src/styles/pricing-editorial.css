@@ -1230,3 +1230,87 @@
     transition: none !important;
   }
 }
+
+/* Optional Managed Add-ons on /pricing */
+.pe-addons {
+  margin-top: 28px;
+  padding: 28px;
+  border-radius: 18px;
+  background: #ffffff;
+  border: 1px solid rgba(21, 22, 25, 0.1);
+}
+.pe-addons__head {
+  margin-bottom: 18px;
+}
+.pe-addons__head h3 {
+  margin: 6px 0 4px;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: #151619;
+}
+.pe-addons__head p {
+  margin: 0;
+  font-size: 14.5px;
+  color: #5c5e62;
+}
+.pe-addons__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.pe-addon-card {
+  padding: 20px;
+  border-radius: 14px;
+  background: #faf9f6;
+  border: 1px solid rgba(21, 22, 25, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pe-addon-card__top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.pe-addon-card__tag {
+  font-size: 11.5px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #d9462f;
+}
+.pe-addon-card__price {
+  font-size: 24px;
+  font-weight: 760;
+  letter-spacing: -0.025em;
+  color: #151619;
+}
+.pe-addon-card__price span {
+  font-size: 13px;
+  font-weight: 500;
+  color: #5c5e62;
+  margin-left: 2px;
+}
+.pe-addon-card h4 {
+  margin: 2px 0 0;
+  font-size: 16.5px;
+  font-weight: 700;
+  color: #151619;
+}
+.pe-addon-card p {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: #4a4b4e;
+}
+@media (max-width: 740px) {
+  .pe-addons {
+    padding: 20px;
+  }
+  .pe-addons__grid {
+    grid-template-columns: 1fr;
+  }
+}

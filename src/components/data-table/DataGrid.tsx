@@ -3,8 +3,8 @@ import { passesRunRules, rulesFromConfig } from "@/components/data-table/ColumnR
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
-  AlertCircle, ArrowLeftToLine, AtSign, Bot, Check, ChevronDown, EyeOff, Filter, FunctionSquare, GitMerge, Globe, Hash, Link2, Loader2, Square, Minus, Pencil, Phone, Play, Radar, Repeat,
-  Plus, Settings2, Sparkles, Tags, ToggleLeft, Trash2, Type, Users, Waves, Zap,
+  AlertCircle, ArrowDown, ArrowDownUp, ArrowLeft, ArrowLeftToLine, ArrowRight, ArrowUp, AtSign, Bot, Check, ChevronDown, EyeOff, Filter, FunctionSquare, GitMerge, Globe, Hash, Link2, Loader2, Square, Minus, Pencil, Phone, Pin, PinOff, Play, Radar, Repeat, Send,
+  Plus, Settings2, Sparkles, Tags, ToggleLeft, Trash2, Trophy, Type, Users, Waves, X, Zap,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { nextSignalCheck, signalSchedule } from "@/lib/signal-tables";
@@ -15,6 +15,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { isRowSelected, type ColumnRun, type ListColumn, type ListRow, type Selection } from "@/hooks/useDataTables";
+import type { TableSort } from "@/hooks/useTableManagement";
+import { sortDirectionLabels } from "@/components/data-table/tableSortUtils";
 import { isNativeTableWriteColumn } from "@/components/data-table/NativeTableIntegrationEditor";
 import { isHttpRequestColumn, isHttpWriteColumn } from "@/hooks/useTableHttpRequests";
 import { CompanyLogo, LinkedInLink, PersonAvatar, SizeBars, cleanDomain, flagOf, formatRange } from "@/components/data-table/visuals";
@@ -22,7 +24,7 @@ import { countryName } from "@/components/data-table/search/SearchFilters";
 
 export type RunChoice = { scope: "all" | "empty" | "rows"; rowLimit?: number };
 export type ColumnAction = "edit" | "hide" | "delete" | "filter" | "insert" | "new";
-export type AddColumnKind = "formula" | "table_lookup" | "table_route" | "http_request" | "enrichment" | "ai" | "classify" | "web" | "email" | "phone" | "text" | "number" | "url" | "email_field" | "boolean";
+export type AddColumnKind = "formula" | "table_lookup" | "table_route" | "http_request" | "automation" | "enrichment" | "ai" | "classify" | "web" | "email" | "phone" | "text" | "number" | "url" | "email_field" | "boolean";
 const canRunColumnDirectly = (col: ListColumn) => RUNNABLE.includes(col.type) && !col.config?.outreach_route;
 const ADD_W = 150;
 export const RUNNABLE: ListColumn["type"][] = ["enrichment", "waterfall", "ai", "agent", "signal", "formula"];
@@ -30,7 +32,7 @@ export const RUNNABLE: ListColumn["type"][] = ["enrichment", "waterfall", "ai", 
 const ROW_H = 36;
 const HEAD_H = 40;
 const STATS_H = 28;
-const NUM_COL_W = 92;
+const NUM_COL_W = 104;
 const nf = new Intl.NumberFormat();
 const HEAD_BG = "bg-[color-mix(in_srgb,hsl(var(--muted))_55%,hsl(var(--background)))]";
 
@@ -158,7 +160,7 @@ function SignalScheduleNote({ col, lastRun }: { col: ListColumn; lastRun?: { cre
   );
 }
 
-function Cell({ col, value, meta, pending, active, onRun, data, rowId }: { col: ListColumn; value: unknown; meta?: Meta; pending?: boolean; active?: boolean; onRun?: () => void; data?: Record<string, unknown>; rowId?: number }): ReactNode {
+function Cell({ col, value, meta, pending, active, onRun, onDecideSignalRow, data, rowId }: { col: ListColumn; value: unknown; meta?: Meta; pending?: boolean; active?: boolean; onRun?: () => void; onDecideSignalRow?: (decision: "approve" | "skip") => void; data?: Record<string, unknown>; rowId?: number }): ReactNode {
   const runnable = canRunColumnDirectly(col);
   if (runnable) {
     const play = onRun && (
@@ -226,6 +228,44 @@ function Cell({ col, value, meta, pending, active, onRun, data, rowId }: { col: 
     return on ? <Check className="h-4 w-4 text-emerald-600" aria-label="Yes" /> : <Minus className="h-4 w-4 text-muted-foreground/50" aria-label="No" />;
   }
   const s = fmt(value);
+  if (col.key === "signal_status") {
+    const isNeedsReview = s === "Needs review";
+    const isIcpFit = s === "ICP fit" || s === "Matched";
+    const pillCls = isIcpFit
+      ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+      : isNeedsReview
+        ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+        : "bg-muted text-muted-foreground";
+    return (
+      <span className="flex w-full min-w-0 items-center justify-between gap-1">
+        <span className={cn("inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[11px] font-medium leading-none", pillCls)}>
+          {s}
+        </span>
+        {isNeedsReview && onDecideSignalRow && (
+          <span className="flex shrink-0 items-center gap-0.5">
+            <button
+              type="button"
+              title="Approve as ICP fit"
+              aria-label="Approve as ICP fit"
+              onClick={(e) => { e.stopPropagation(); onDecideSignalRow("approve"); }}
+              className="grid h-5 w-5 place-items-center rounded text-emerald-600 hover:bg-emerald-500/15 dark:text-emerald-400"
+            >
+              <Check className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              title="Skip"
+              aria-label="Skip row"
+              onClick={(e) => { e.stopPropagation(); onDecideSignalRow("skip"); }}
+              className="grid h-5 w-5 place-items-center rounded text-muted-foreground hover:bg-destructive/15 hover:text-destructive"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </span>
+        )}
+      </span>
+    );
+  }
   const smart = smartCell(col.key, s, data);
   if (smart) return smart;
   if (col.type === "url") {
@@ -283,11 +323,14 @@ interface DataGridProps {
   onActiveCell: (c: { rowId: number; key: string } | null) => void;
   onResize: (col: ListColumn, width: number) => void;
   onRenameColumn?: (col: ListColumn, name: string) => void;
+  onPinColumn?: (col: ListColumn, pinned: boolean) => void;
+  onReorderColumns?: (orderedIds: string[]) => void;
   onColumnAction?: (col: ListColumn, action: ColumnAction) => void;
   onRunColumn?: (col: ListColumn, choice: RunChoice) => void;
   onStopColumn?: (col: ListColumn) => void;
   stoppingColumnId?: string;
   onRunCell?: (col: ListColumn, row: ListRow) => void;
+  onDecideSignalRow?: (rowId: number, decision: "approve" | "skip") => void;
   onRunRow?: (row: ListRow) => void;
   onAddColumn?: (kind: AddColumnKind) => void;
   onEditCell?: (row: ListRow, col: ListColumn, value: string) => void;
@@ -298,6 +341,10 @@ interface DataGridProps {
   stats?: Record<string, { run: number; found: number }>;
   totalRows?: number;
   emptyState?: ReactNode;
+  sorts?: TableSort[];
+  onSortColumn?: (col: ListColumn, direction?: TableSort["direction"], append?: boolean) => void;
+  onClearSortColumn?: (col: ListColumn) => void;
+  showRanks?: boolean;
 }
 
 /**
@@ -307,7 +354,8 @@ interface DataGridProps {
  */
 export function DataGrid({
   columns, rows, hasMore, loadingMore, onLoadMore, selection, onSelectionChange, selectedCount, matchingCount,
-  activeCell, onActiveCell, onResize, onRenameColumn, onColumnAction, onRunColumn, onStopColumn, stoppingColumnId, onRunCell, onRunRow, onAddColumn, onEditCell, canEditColumn, autoRenameId, runs, stats, totalRows, emptyState,
+  activeCell, onActiveCell, onResize, onRenameColumn, onPinColumn, onReorderColumns, onColumnAction, onRunColumn, onStopColumn, stoppingColumnId, onRunCell, onDecideSignalRow, onRunRow, onAddColumn, onEditCell, canEditColumn, autoRenameId, runs, stats, totalRows, emptyState,
+  sorts, onSortColumn, onClearSortColumn, showRanks,
 }: DataGridProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const addCellRef = useRef<HTMLDivElement>(null);
@@ -321,10 +369,46 @@ export function DataGrid({
     return () => io.disconnect();
   }, [rows.length > 0, columns.length]);
   const lastClicked = useRef<number | null>(null);
-  const visible = useMemo(() => columns.filter((c) => !c.hidden), [columns]);
+  const isPinned = (c: ListColumn) => (c.config as { pinned?: boolean } | undefined)?.pinned === true;
+  const visible = useMemo(() => {
+    const shown = columns.filter((c) => !c.hidden);
+    return [...shown.filter((c) => isPinned(c)), ...shown.filter((c) => !isPinned(c))];
+  }, [columns]);
   const [widths, setWidths] = useState<Record<string, number>>({});
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
+  const [dragColId, setDragColId] = useState<string | null>(null);
+  const [dropColId, setDropColId] = useState<string | null>(null);
   const widthOf = (c: ListColumn) => widths[c.id] ?? c.width ?? 170;
+  const { pinnedLeft, lastPinnedId } = useMemo(() => {
+    const map = new Map<string, number>();
+    let x = NUM_COL_W;
+    let last: string | null = null;
+    for (const c of visible) {
+      if (!isPinned(c)) break;
+      map.set(c.id, x);
+      x += widthOf(c);
+      last = c.id;
+    }
+    return { pinnedLeft: map, lastPinnedId: last };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visible, widths]);
+  const reorderColumn = (fromId: string, toId: string) => {
+    if (!onReorderColumns || fromId === toId) return;
+    const ids = columns.map((c) => c.id);
+    const fromIdx = ids.indexOf(fromId);
+    const toIdx = ids.indexOf(toId);
+    if (fromIdx < 0 || toIdx < 0) return;
+    const next = [...ids];
+    const [moved] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, moved);
+    onReorderColumns(next);
+  };
+  const moveVisibleColumn = (colId: string, dir: -1 | 1) => {
+    const idx = visible.findIndex((c) => c.id === colId);
+    const target = visible[idx + dir];
+    if (!target) return;
+    reorderColumn(colId, target.id);
+  };
   const totalWidth = NUM_COL_W + visible.reduce((s, c) => s + widthOf(c), 0) + (onAddColumn ? ADD_W : 0);
   const [editing, setEditing] = useState<{ rowId: number; key: string; value: string } | null>(null);
   useEffect(() => {
@@ -349,6 +433,13 @@ export function DataGrid({
   const hasBulkRunnable = visible.some((col) => canRunColumnDirectly(col) && !isHttpWriteColumn(col) && !isNativeTableWriteColumn(col) && col.config.kind !== "table_route");
   const headerH = HEAD_H + (hasRunnable ? STATS_H : 0);
   const total = totalRows ?? 0;
+  const activeSorts = useMemo(() => sorts ?? [], [sorts]);
+  const rankingMode = Boolean(showRanks && activeSorts.length > 0);
+  const sortIndexByKey = useMemo(() => {
+    const map = new Map<string, { index: number; direction: TableSort["direction"] }>();
+    activeSorts.forEach((s, i) => map.set(s.key, { index: i, direction: s.direction }));
+    return map;
+  }, [activeSorts]);
 
   const virt = useVirtualizer({
     count: rows.length + (hasMore ? 1 : 0),
@@ -434,20 +525,8 @@ export function DataGrid({
     <DropdownMenu>
       <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-56">
-        <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">Fills itself in</DropdownMenuLabel>
+        <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">Enrichments</DropdownMenuLabel>
         <DropdownMenuItem onClick={() => onAddColumn("enrichment")}><Zap className="mr-2 h-4 w-4" /> Enrichment…<span className="ml-auto text-xs text-muted-foreground">All</span></DropdownMenuItem>
-        <DropdownMenuItem onClick={() => onAddColumn("http_request")}><Globe className="mr-2 h-4 w-4" /> HTTP Request</DropdownMenuItem>
-        <DropdownMenuItem onClick={() => onAddColumn("formula")}><FunctionSquare className="mr-2 h-4 w-4" /> Formula</DropdownMenuItem>
-        <DropdownMenuSub>
-          <DropdownMenuSubTrigger><GitMerge className="mr-2 h-4 w-4" /> Cross-table actions</DropdownMenuSubTrigger>
-          <DropdownMenuSubContent>
-            <DropdownMenuItem onClick={() => onAddColumn("table_lookup")}>Look up rows in another table</DropdownMenuItem>
-            <DropdownMenuItem onClick={() => onAddColumn("table_route")}>Send rows to another table</DropdownMenuItem>
-          </DropdownMenuSubContent>
-        </DropdownMenuSub>
-        <DropdownMenuItem onClick={() => onAddColumn("ai")}><Sparkles className="mr-2 h-4 w-4" /> Use AI</DropdownMenuItem>
-        <DropdownMenuItem onClick={() => onAddColumn("web")}><Globe className="mr-2 h-4 w-4" /> Research with AI</DropdownMenuItem>
-        <DropdownMenuItem onClick={() => onAddColumn("classify")}><Tags className="mr-2 h-4 w-4" /> Classify with AI</DropdownMenuItem>
         <DropdownMenuSub>
           <DropdownMenuSubTrigger><Waves className="mr-2 h-4 w-4" /> Waterfall</DropdownMenuSubTrigger>
           <DropdownMenuSubContent>
@@ -455,8 +534,23 @@ export function DataGrid({
             <DropdownMenuItem onClick={() => onAddColumn("phone")}>Mobile phone</DropdownMenuItem>
           </DropdownMenuSubContent>
         </DropdownMenuSub>
+        <DropdownMenuItem onClick={() => onAddColumn("ai")}><Sparkles className="mr-2 h-4 w-4" /> Use AI</DropdownMenuItem>
+        <DropdownMenuItem onClick={() => onAddColumn("web")}><Globe className="mr-2 h-4 w-4" /> Research with AI</DropdownMenuItem>
+        <DropdownMenuItem onClick={() => onAddColumn("classify")}><Tags className="mr-2 h-4 w-4" /> Classify with AI</DropdownMenuItem>
+        <DropdownMenuItem onClick={() => onAddColumn("formula")}><FunctionSquare className="mr-2 h-4 w-4" /> Formula</DropdownMenuItem>
         <DropdownMenuSeparator />
-        <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">You fill it in</DropdownMenuLabel>
+        <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">Actions</DropdownMenuLabel>
+        <DropdownMenuItem onClick={() => onAddColumn("automation")}><Send className="mr-2 h-4 w-4" /> Send to automation</DropdownMenuItem>
+        <DropdownMenuItem onClick={() => onAddColumn("http_request")}><Globe className="mr-2 h-4 w-4" /> HTTP Request</DropdownMenuItem>
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger><GitMerge className="mr-2 h-4 w-4" /> Cross-table actions</DropdownMenuSubTrigger>
+          <DropdownMenuSubContent>
+            <DropdownMenuItem onClick={() => onAddColumn("table_lookup")}>Look up rows in another table</DropdownMenuItem>
+            <DropdownMenuItem onClick={() => onAddColumn("table_route")}>Send rows to another table</DropdownMenuItem>
+          </DropdownMenuSubContent>
+        </DropdownMenuSub>
+        <DropdownMenuSeparator />
+        <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">Fields</DropdownMenuLabel>
         <DropdownMenuItem onClick={() => onAddColumn("text")}><Type className="mr-2 h-4 w-4" /> Text</DropdownMenuItem>
         <DropdownMenuItem onClick={() => onAddColumn("number")}><Hash className="mr-2 h-4 w-4" /> Number</DropdownMenuItem>
         <DropdownMenuItem onClick={() => onAddColumn("url")}><Link2 className="mr-2 h-4 w-4" /> URL</DropdownMenuItem>
@@ -508,13 +602,59 @@ export function DataGrid({
                   <DropdownMenuItem disabled={!selectedCount} onClick={() => onSelectionChange({ mode: "ids", ids: new Set() })}>Clear selection</DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
+              {rankingMode && (
+                <span className="ml-1 inline-flex items-center gap-1 text-[11px] font-semibold tracking-tight text-foreground/80" title="Ranked order">
+                  <Trophy className="h-3 w-3 text-amber-500" />
+                  Rank
+                </span>
+              )}
             </div>
-            {visible.map((c) => {
+            {visible.map((c, colIdx) => {
               const Icon = TYPE_ICON[c.type] ?? Type;
               const runnable = canRunColumnDirectly(c);
               const live = isLive(runs?.[c.id]);
+              const left = pinnedLeft.get(c.id);
+              const pinned = left !== undefined;
+              const isLastPinned = c.id === lastPinnedId;
+              const sortInfo = sortIndexByKey.get(c.key);
+              const sortLabels = sortDirectionLabels(c);
               return (
-                <div key={c.id} role="columnheader" className="group relative flex shrink-0 items-center border-r" style={{ width: widthOf(c) }}>
+                <div
+                  key={c.id}
+                  role="columnheader"
+                  aria-sort={sortInfo ? (sortInfo.direction === "asc" ? "ascending" : "descending") : "none"}
+                  draggable={!!onReorderColumns && renaming?.id !== c.id}
+                  onDragStart={(e) => {
+                    if (!onReorderColumns) return;
+                    setDragColId(c.id);
+                    e.dataTransfer.effectAllowed = "move";
+                    e.dataTransfer.setData("text/plain", c.id);
+                  }}
+                  onDragOver={(e) => {
+                    if (!dragColId || dragColId === c.id) return;
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = "move";
+                    if (dropColId !== c.id) setDropColId(c.id);
+                  }}
+                  onDragLeave={() => { if (dropColId === c.id) setDropColId(null); }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const from = dragColId || e.dataTransfer.getData("text/plain");
+                    if (from && from !== c.id) reorderColumn(from, c.id);
+                    setDragColId(null);
+                    setDropColId(null);
+                  }}
+                  onDragEnd={() => { setDragColId(null); setDropColId(null); }}
+                  className={cn(
+                    "group relative flex shrink-0 items-center border-r transition-colors",
+                    pinned && cn("sticky z-20", HEAD_BG),
+                    sortInfo && (pinned ? "bg-[color-mix(in_srgb,hsl(var(--primary))_8%,hsl(var(--background)))]" : "bg-primary/[0.06]"),
+                    isLastPinned && "shadow-[2px_0_4px_-2px_rgba(0,0,0,0.16)]",
+                    dragColId === c.id && "opacity-50",
+                    dropColId === c.id && "border-l-2 border-l-primary",
+                  )}
+                  style={{ width: widthOf(c), ...(pinned ? { left } : {}) }}
+                >
                   {renaming?.id === c.id ? (
                     <input autoFocus value={renaming.name} aria-label="Column name"
                       onChange={(e) => setRenaming({ id: c.id, name: e.target.value })}
@@ -525,9 +665,10 @@ export function DataGrid({
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
                         <button type="button" onDoubleClick={() => onRenameColumn && setRenaming({ id: c.id, name: c.name })}
-                          className="flex h-full min-w-0 flex-1 items-center gap-2 px-3 text-left text-[12.5px] font-medium text-foreground/80 hover:bg-muted hover:text-foreground data-[state=open]:bg-muted">
+                          className="flex h-full min-w-0 flex-1 items-center gap-2 px-3 text-left text-[12.5px] font-medium text-foreground/80 hover:bg-muted/70 hover:text-foreground data-[state=open]:bg-muted">
                           <span className={cn("grid h-5 w-5 shrink-0 place-items-center rounded", runnable ? "bg-primary/10 text-primary" : "text-muted-foreground")}><Icon className="h-3.5 w-3.5" /></span>
-                          <span className="truncate">{c.name}</span>
+                          <span className={cn("truncate", sortInfo && "text-foreground")}>{c.name}</span>
+                          {pinned && <Pin className="h-3 w-3 shrink-0 text-primary/70" aria-label="Pinned" />}
                           {signalSchedule(c.config) && (
                             <span className="ml-auto flex shrink-0 items-center gap-0.5 text-[10.5px] font-normal text-muted-foreground" title={`Re-checks every row: ${signalSchedule(c.config)!.label.toLowerCase()}`}>
                               <Repeat className="h-3 w-3" />{signalSchedule(c.config)!.short}
@@ -541,7 +682,48 @@ export function DataGrid({
                         event.preventDefault();
                         onColumnAction?.(c, "filter");
                       }}>
+                        {onSortColumn && (
+                          <>
+                            <DropdownMenuItem onClick={() => onSortColumn(c, "desc")}>
+                              <ArrowDown className="mr-2 h-4 w-4" />
+                              <span className="flex-1">{sortLabels.menuDesc}</span>
+                              {sortInfo?.direction === "desc" && <Check className="h-3.5 w-3.5 text-primary" />}
+                            </DropdownMenuItem>
+                            <DropdownMenuItem onClick={() => onSortColumn(c, "asc")}>
+                              <ArrowUp className="mr-2 h-4 w-4" />
+                              <span className="flex-1">{sortLabels.menuAsc}</span>
+                              {sortInfo?.direction === "asc" && <Check className="h-3.5 w-3.5 text-primary" />}
+                            </DropdownMenuItem>
+                            {!sortInfo && activeSorts.length > 0 && activeSorts.length < 5 && (
+                              <DropdownMenuItem onClick={() => onSortColumn(c, undefined, true)}>
+                                <ArrowDownUp className="mr-2 h-4 w-4" /> Add as tie-breaker sort
+                              </DropdownMenuItem>
+                            )}
+                            {sortInfo && onClearSortColumn && (
+                              <DropdownMenuItem onClick={() => onClearSortColumn(c)}>
+                                <X className="mr-2 h-4 w-4" /> Remove sort
+                              </DropdownMenuItem>
+                            )}
+                            <DropdownMenuSeparator />
+                          </>
+                        )}
                         {onRenameColumn && <DropdownMenuItem onClick={() => setRenaming({ id: c.id, name: c.name })}><Pencil className="mr-2 h-4 w-4" /> Rename</DropdownMenuItem>}
+                        {onPinColumn && (
+                          <DropdownMenuItem onClick={() => onPinColumn(c, !pinned)}>
+                            {pinned ? <PinOff className="mr-2 h-4 w-4" /> : <Pin className="mr-2 h-4 w-4" />}
+                            {pinned ? "Unpin column" : "Pin column to left"}
+                          </DropdownMenuItem>
+                        )}
+                        {onReorderColumns && (
+                          <>
+                            <DropdownMenuItem disabled={colIdx === 0} onClick={() => moveVisibleColumn(c.id, -1)}>
+                              <ArrowLeft className="mr-2 h-4 w-4" /> Move left
+                            </DropdownMenuItem>
+                            <DropdownMenuItem disabled={colIdx === visible.length - 1} onClick={() => moveVisibleColumn(c.id, 1)}>
+                              <ArrowRight className="mr-2 h-4 w-4" /> Move right
+                            </DropdownMenuItem>
+                          </>
+                        )}
                         {runnable && onColumnAction && <DropdownMenuItem onClick={() => onColumnAction(c, "edit")}><Settings2 className="mr-2 h-4 w-4" /> Edit column</DropdownMenuItem>}
                         {onColumnAction && <DropdownMenuItem onClick={() => onColumnAction(c, "insert")}><ArrowLeftToLine className="mr-2 h-4 w-4 rotate-180" /> Add enrichment column</DropdownMenuItem>}
                         {live && onStopColumn && (
@@ -570,6 +752,36 @@ export function DataGrid({
                         )}
                       </DropdownMenuContent>
                     </DropdownMenu>
+                  )}
+                  {onSortColumn && renaming?.id !== c.id && (
+                    sortInfo ? (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSortColumn(c, sortInfo.direction === "asc" ? "desc" : "asc");
+                        }}
+                        title={`Sorted ${sortInfo.direction === "desc" ? sortLabels.desc : sortLabels.asc} · Click to flip`}
+                        aria-label={`Flip sort direction for ${c.name}`}
+                        className="mr-1 inline-flex h-5 shrink-0 items-center gap-0.5 rounded bg-primary/15 px-1.5 text-[10.5px] font-semibold tabular-nums text-primary transition-colors hover:bg-primary/25"
+                      >
+                        {activeSorts.length > 1 && <span>{sortInfo.index + 1}</span>}
+                        {sortInfo.direction === "desc" ? <ArrowDown className="h-3 w-3" /> : <ArrowUp className="h-3 w-3" />}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSortColumn(c, undefined, e.shiftKey);
+                        }}
+                        title={activeSorts.length > 0 ? `Sort by ${c.name} (Shift+click to add tie-breaker)` : `Sort by ${c.name}`}
+                        aria-label={`Sort by ${c.name}`}
+                        className="mr-1 grid h-5 w-5 shrink-0 place-items-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-muted hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
+                      >
+                        <ArrowDownUp className="h-3 w-3" />
+                      </button>
+                    )
                   )}
                   {live && onStopColumn && renaming?.id !== c.id && (
                     <button type="button" aria-label={`Stop run for ${c.name}`} title={`Stop run for ${c.name}`}
@@ -624,8 +836,14 @@ export function DataGrid({
                 const st = stats?.[c.id];
                 const run = runs?.[c.id];
                 const pct = total && st ? Math.round((st.run / total) * 100) : 0;
+                const left = pinnedLeft.get(c.id);
+                const pinned = left !== undefined;
                 return (
-                  <div key={c.id} className="flex shrink-0 items-center gap-1.5 border-r px-3" style={{ width: widthOf(c) }}
+                  <div key={c.id} className={cn(
+                    "flex shrink-0 items-center gap-1.5 border-r px-3",
+                    pinned && "sticky z-20 bg-muted/90 backdrop-blur",
+                    c.id === lastPinnedId && "shadow-[2px_0_4px_-2px_rgba(0,0,0,0.16)]",
+                  )} style={{ width: widthOf(c), ...(pinned ? { left } : {}) }}
                     title={RUNNABLE.includes(c.type) && st ? `${nf.format(st.run)} of ${nf.format(total)} rows run · ${nf.format(st.found)} found` : undefined}>
                     {RUNNABLE.includes(c.type) && (isLive(run)
                       ? <><Loader2 className="h-3 w-3 animate-spin text-primary" /><span className="tabular-nums">{nf.format(run!.processed)}{run!.total_estimate ? ` / ${nf.format(run!.total_estimate)}` : ""}</span></>
@@ -651,13 +869,41 @@ export function DataGrid({
             }
             const r = rows[vi.index];
             const isSel = sel(r, vi.index);
+            const rank = vi.index + 1;
+            const rankBadgeCls = rankingMode
+              ? rank === 1
+                ? "bg-amber-500/15 text-amber-700 dark:text-amber-300 ring-1 ring-inset ring-amber-500/35 font-semibold"
+                : rank === 2
+                  ? "bg-slate-400/15 text-slate-700 dark:text-slate-300 ring-1 ring-inset ring-slate-400/40 font-semibold"
+                  : rank === 3
+                    ? "bg-orange-500/15 text-orange-700 dark:text-orange-300 ring-1 ring-inset ring-orange-500/35 font-semibold"
+                    : "text-muted-foreground font-medium"
+              : "";
+            const podiumAccent = rankingMode && rank <= 3
+              ? rank === 1
+                ? "border-l-2 border-l-amber-500"
+                : rank === 2
+                  ? "border-l-2 border-l-slate-400"
+                  : "border-l-2 border-l-orange-400"
+              : "";
             return (
               <div key={r.id} role="row" className={cn("group/row absolute left-0 flex border-b", isSel ? "bg-primary/[0.06]" : "bg-background hover:bg-muted/40")}
                 style={{ top: vi.start, height: ROW_H, width: totalWidth }}>
-                <div className={cn("sticky left-0 z-10 flex shrink-0 items-center gap-1 border-r pl-[18px] text-xs text-muted-foreground tabular-nums", isSel ? "bg-[color-mix(in_srgb,hsl(var(--primary))_6%,hsl(var(--background)))]" : "bg-background group-hover/row:bg-muted")} style={{ width: NUM_COL_W }}>
-                  <input type="checkbox" className="h-3.5 w-3.5 accent-primary" aria-label={`Select row ${vi.index + 1}`} checked={isSel}
+                <div className={cn("sticky left-0 z-10 flex shrink-0 items-center gap-1 border-r pl-[16px] text-xs text-muted-foreground tabular-nums", podiumAccent, isSel ? "bg-[color-mix(in_srgb,hsl(var(--primary))_6%,hsl(var(--background)))]" : "bg-background group-hover/row:bg-muted")} style={{ width: NUM_COL_W }}>
+                  <input type="checkbox" className="h-3.5 w-3.5 accent-primary" aria-label={`Select row ${rank}`} checked={isSel}
                     onChange={(e) => toggle(r.id, (e.nativeEvent as MouseEvent).shiftKey, vi.index)} />
-                  <span className="ml-1.5 flex flex-1 items-center gap-1">{vi.index + 1}{r.contact_id && <span title="In People" className="inline-flex"><Users className="h-3 w-3 text-emerald-600" aria-label="In People" /></span>}</span>
+                  <span className="ml-1 flex min-w-0 flex-1 items-center gap-1">
+                    {rankingMode && rank <= 3 ? (
+                      <span className={cn("inline-flex h-5 min-w-[26px] items-center justify-center rounded-md px-1.5 text-[11px] leading-none", rankBadgeCls)} title={`Rank #${rank}`}>
+                        #{rank}
+                      </span>
+                    ) : rankingMode ? (
+                      <span className={cn("text-[11.5px]", rankBadgeCls)} title={`Rank #${rank}`}>#{rank}</span>
+                    ) : (
+                      rank
+                    )}
+                    {r.contact_id && <span title="In People" className="inline-flex"><Users className="h-3 w-3 text-emerald-600" aria-label="In People" /></span>}
+                  </span>
                   {onRunRow && hasBulkRunnable && (
                     <button type="button" aria-label={`Run every enrichment for row ${vi.index + 1}`} title="Run every enrichment for this row"
                       onClick={(e) => { e.stopPropagation(); onRunRow(r); }}
@@ -669,11 +915,15 @@ export function DataGrid({
                 {visible.map((c) => {
                   const active = activeCell?.rowId === r.id && activeCell.key === c.key;
                   const runnable = canRunColumnDirectly(c);
+                  const left = pinnedLeft.get(c.id);
+                  const pinned = left !== undefined;
                   return (
                     <div key={c.id} role="gridcell" onClick={() => onActiveCell({ rowId: r.id, key: c.key })} onDoubleClick={() => startEdit(r, c)}
                       className={cn("group/cell flex min-w-0 shrink-0 cursor-default items-center border-r px-3",
+                        pinned && (isSel ? "sticky z-10 bg-[color-mix(in_srgb,hsl(var(--primary))_6%,hsl(var(--background)))]" : "sticky z-10 bg-background group-hover/row:bg-muted"),
+                        c.id === lastPinnedId && "shadow-[2px_0_4px_-2px_rgba(0,0,0,0.16)]",
                         active && "bg-primary/[0.04] outline outline-2 -outline-offset-2 outline-primary")}
-                      style={{ width: widthOf(c) }}>
+                      style={{ width: widthOf(c), ...(pinned ? { left } : {}) }}>
                       {editing?.rowId === r.id && editing.key === c.key ? (
                         <input autoFocus value={editing.value} aria-label={`Edit ${c.name}`}
                           onChange={(e) => setEditing({ ...editing, value: e.target.value })}
@@ -681,7 +931,8 @@ export function DataGrid({
                           onKeyDown={(e) => { e.stopPropagation(); if (e.key === "Enter") commitEdit(true); if (e.key === "Escape") commitEdit(false); }}
                           className="-mx-1.5 h-7 w-[calc(100%+12px)] rounded border border-primary bg-background px-1.5 text-[13px] outline-none" />
                       ) : <Cell col={c} rowId={r.id} data={r.data} value={r.data?.[c.key]} meta={r.cell_meta?.[c.key] as Meta | undefined} pending={runnable && isPending(runs?.[c.id], r, c.key, isHttpRequestColumn(c))} active={active}
-                        onRun={runnable && onRunCell ? () => onRunCell(c, r) : undefined} />}
+                        onRun={runnable && onRunCell ? () => onRunCell(c, r) : undefined}
+                        onDecideSignalRow={onDecideSignalRow ? (decision) => onDecideSignalRow(r.id, decision) : undefined} />}
                     </div>
                   );
                 })}

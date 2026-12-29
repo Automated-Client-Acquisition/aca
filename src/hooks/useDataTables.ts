@@ -160,7 +160,11 @@ export function useTableImportJob(listId: string | undefined) {
 }
 
 /** "new": a signal column found a signal on the row that its previous check had not. */
-export type RowFilter = { key: string; op: "contains" | "equals" | "empty" | "not_empty" | "boolean" | "new"; value?: string };
+export type RowFilter = {
+  key: string;
+  op: "contains" | "not_contains" | "equals" | "not_equals" | "lt" | "lte" | "gt" | "gte" | "empty" | "not_empty" | "boolean" | "new";
+  value?: string;
+};
 
 /** Keyset-paged rows for the unfiltered, unsorted view. */
 export function useTableRows(listId: string | undefined) {
@@ -347,7 +351,7 @@ export function useUpdateColumn(listId: string | undefined) {
   const { currentOrganization } = useAuth();
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async ({ id, patch }: { id: string; patch: Partial<Pick<ListColumn, "width" | "hidden" | "name" | "position">> }) => {
+    mutationFn: async ({ id, patch }: { id: string; patch: Partial<Pick<ListColumn, "width" | "hidden" | "name" | "position" | "config">> }) => {
       if (patch.name !== undefined) {
         await saveColumnNameAndSettings(listId, currentOrganization!.id, id, { ...patch, name: patch.name });
         return;
@@ -355,6 +359,29 @@ export function useUpdateColumn(listId: string | undefined) {
       const { error } = await db.from("list_columns").update({ ...patch, updated_at: new Date().toISOString() })
         .eq("list_id", listId).eq("organization_id", currentOrganization!.id).eq("id", id);
       if (error) throw error;
+    },
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["data-table", currentOrganization?.id, listId] }),
+    onError: (e: Error) => toast.error(e.message),
+  });
+}
+
+export function useReorderColumns(listId: string | undefined) {
+  const { currentOrganization } = useAuth();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (orderedIds: string[]) => {
+      const now = new Date().toISOString();
+      await Promise.all(
+        orderedIds.map(async (id, position) => {
+          const { error } = await db
+            .from("list_columns")
+            .update({ position, updated_at: now })
+            .eq("list_id", listId)
+            .eq("organization_id", currentOrganization!.id)
+            .eq("id", id);
+          if (error) throw error;
+        }),
+      );
     },
     onSuccess: () => qc.invalidateQueries({ queryKey: ["data-table", currentOrganization?.id, listId] }),
     onError: (e: Error) => toast.error(e.message),
@@ -816,6 +843,29 @@ export function useSetCell(listId: string | undefined) {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["data-table-rows", listId] });
       void qc.invalidateQueries({ queryKey: ["data-table-count", listId] });
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
+}
+
+export function useBulkSetCell(listId: string | undefined) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ rowIds, key, value }: { rowIds: number[]; key: string; value: string | number | boolean | null }) => {
+      const { data, error } = await db.rpc("set_list_cells_bulk", {
+        p_list_id: listId,
+        p_row_ids: rowIds,
+        p_key: key,
+        p_value: value === "" ? null : value,
+      });
+      if (error) throw error;
+      return (data as number) ?? rowIds.length;
+    },
+    onSuccess: (count) => {
+      void qc.invalidateQueries({ queryKey: ["data-table-rows", listId] });
+      void qc.invalidateQueries({ queryKey: ["data-table-count", listId] });
+      void qc.invalidateQueries({ queryKey: ["data-table-needs-review", listId] });
+      toast.success(`Updated ${count} ${count === 1 ? "row" : "rows"}`);
     },
     onError: (e: Error) => toast.error(e.message),
   });

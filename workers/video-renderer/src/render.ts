@@ -103,7 +103,9 @@ export interface RenderProgress {
 /** Env the compositions read (Remotion doesn't forward the worker's env on its own). */
 const COMPOSITION_ENV: Record<string, string> = process.env.ACA_ASSETS_URL
   ? { ACA_ASSETS_URL: process.env.ACA_ASSETS_URL }
-  : {};
+  : process.env.SUPABASE_URL
+    ? { ACA_ASSETS_URL: process.env.SUPABASE_URL.replace(/\/+$/, "") + "/storage/v1/object/public" }
+    : {};
 
 /**
  * Render a video using Remotion.

@@ -34,9 +34,9 @@ const corsHeaders = {
 
 // app.automatedclientacquisition.com has no live Vercel deployment (see
 // lifecycle-digest-tick / reply-notification-tick, fixed the same way) - www is the real app.
-const PRIMARY_FROM = Deno.env.get("ONBOARDING_DRIP_FROM") || "Cedric <cedric@automatedclientacquisition.com>";
-const FALLBACK_FROM = fromAddress("cedric", "Cedric");
-const REPLY_TO = Deno.env.get("LEAD_NOTIFY_EMAIL") || Deno.env.get("SUPPORT_EMAIL") || "";
+const PRIMARY_FROM = Deno.env.get("ONBOARDING_DRIP_FROM") || fromAddress("team");
+const FALLBACK_FROM = fromAddress("team");
+const REPLY_TO = Deno.env.get("LEAD_NOTIFY_EMAIL") || Deno.env.get("SUPPORT_EMAIL") || undefined;
 
 interface OrgRow {
   id: string;
@@ -193,8 +193,13 @@ function buildNotionUpdate(stageKey: string, ctx: DripCtx): NotionBlockDef[] | n
 // html() returns so per-stage feedback links work without each stage having
 // to pass its own key into wrap().
 // Personal plain-text-style email wrapper (no card box, no logo, no red pill buttons).
-const wrap = (innerHtml: string) => `<!doctype html>
+const wrap = (innerHtml: string, preheader?: string) => `<!doctype html>
 <html><body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; font-size:14px; line-height:1.6; color:#111; margin:0; padding:16px;">
+  ${
+    preheader
+      ? `<div style="display:none;max-height:0;overflow:hidden;mso-hide:all;font-size:1px;line-height:1px;color:#fff;opacity:0;">${escapeHtml(preheader)}${"&nbsp;&zwnj;".repeat(45)}</div>`
+      : ""
+  }
   <div style="max-width:580px;">
     ${innerHtml}
     <p style="margin-top:24px; font-size:11px; color:#888;">
@@ -207,13 +212,20 @@ const btn = (label: string, href: string) =>
   `<a href="${href}" style="color:#111;text-decoration:underline;font-weight:500;">${label}</a>`;
 
 const asset = (label: string, lines: string[]) =>
-  `<div style="margin:14px 0;padding:10px 14px;border-left:2px solid #ccc;color:#222;">
-    <div style="font-size:12px;color:#666;margin-bottom:4px;">${label}</div>
-    ${lines.map((l) => `<div style="margin:3px 0;">${l}</div>`).join("")}
+  `<div style="margin:18px 0;padding:12px 16px;border-left:2px solid #ccc;color:#222;">
+    <div style="font-size:12px;color:#666;margin-bottom:8px;">${label}</div>
+    ${lines.map((l) => `<div style="margin:6px 0;">${l}</div>`).join("")}
   </div>`;
 
 const escapeHtml = (s: string) =>
   s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+// Strip persona first-name prefixes like "Derek the Plant Closure Ops Director"
+// so subject lines and prose read naturally ("Plant Closure Ops Director").
+const cleanIcpLabel = (name: string): string => {
+  const cleaned = name.replace(/^[A-Z][a-z]+\s+the\s+/i, "").trim();
+  return cleaned || name.trim();
+};
 
 // ─── Drip stages ──────────────────────────────────────────────────────────
 type Stream =
@@ -261,7 +273,7 @@ async function callLLMForEmail(prompt: string, maxTokens = 1800, temperature = 0
   if (!key) return null;
   // Build a stronger system prompt that respects user-provided voice
   // guidance + any past "this was off" feedback for this specific stage.
-  const systemBase = "You're writing a single section of a personal drip email from Cedric (founder of ACA) to a real user. Match their context - their buyer, their niche, their actual situation. Output ONLY the requested HTML/markdown content - no preamble, no signature, no markdown fences. Never use 'leverage', 'unlock', 'unleash', 'game-changing', 'next-level', 'revolutionary', or any AI-speak. Be specific.";
+  const systemBase = "You're writing a single section of a personal drip email from The team (founder of ACA) to a real user. Match their context - their buyer, their niche, their actual situation. Output ONLY the requested HTML/markdown content - no preamble, no signature, no markdown fences. Never use 'leverage', 'unlock', 'unleash', 'game-changing', 'next-level', 'revolutionary', or any AI-speak. Be specific.";
   const userVoice = opts.voiceGuidance ? `\n\n## The user's own voice guidance (override defaults if these conflict):\n${opts.voiceGuidance}` : "";
   const fb = opts.stageFeedback ? `\n\n## Last time we sent this stage the user said it was "${opts.stageFeedback}". Fix that this time.` : "";
   try {
@@ -305,6 +317,7 @@ const STAGES: Stage[] = [
   // ═════════════════════════════════════════════════════════════════════════
   // ABANDONED SIGNUP (subscription_status === 'pending_checkout')
   // Never claim their trial is ending or link into paywalled app routes.
+  // Never paste unreviewed auto-generated copy/offers into emails.
   // ═════════════════════════════════════════════════════════════════════════
   {
     key: "abandoned_checkin_2h",
@@ -312,62 +325,194 @@ const STAGES: Stage[] = [
     stream: "reveals",
     minHours: 2,
     maxHours: 20,
-    subject: (c) => c.icp?.name
-      ? `quick question on your buyer list`
-      : `saw you signed up for ACA`,
-    html: (c) => c.icp?.name
-      ? wrap(`
+    subject: () => `quick question about your leads`,
+    html: (c) => {
+      const roleLabel = c.icp?.name ? cleanIcpLabel(c.icp.name) : "";
+      return wrap(`
         <p>Hey ${c.firstName || "there"},</p>
-        <p>Saw you ran your site through ACA earlier and we built the buyer profile for <strong>${escapeHtml(c.icp.name)}</strong> with 100 matching prospects.</p>
-        <p>Did the targeting look right, or did something get in the way before you opened the workspace?</p>
-        <p>You can jump back to your preview here: ${btn(`${APP_URL}/get-started`, `${APP_URL}/get-started`)}</p>
-        <p>Or just reply here and tell me who you're trying to reach — I'll tune it for you personally.</p>
-        <p>- Cedric</p>
-      `)
-      : wrap(`
-        <p>Hey ${c.firstName || "there"},</p>
-        <p>Saw you just created an account on ACA, looks like you didn't get to drop your website in yet.</p>
-        <p>If you reply with your URL (or a sentence on who you want to book meetings with), I'll build your first 100-person list and outreach drafts for you myself.</p>
-        <p>Or you can drop your site in here anytime: ${btn(`${APP_URL}/get-started`, `${APP_URL}/get-started`)}</p>
-        <p>- Cedric</p>
-      `),
+        <p>Most people think building a real prospect list means paying hundreds a month for Clay, fighting filters for hours, and still ending up with a generic list of companies.</p>
+        <p>Inside ACA, you can search millions of targeted leads and build Clay-style enrichment tables just by talking to Claude, ChatGPT, or Grok in plain English.</p>
+        <p>Tell it the exact buying triggers, locations, decision-makers, and qualification rules you care about.</p>
+        <p>It builds the table, enriches the contacts, and drafts outreach around your actual offer so you can review and approve every message before anything goes out.</p>
+        <p>We already started your${roleLabel ? ` <strong>${escapeHtml(roleLabel)}</strong>` : ""} workspace so you can test it right away:</p>
+        <p>${btn("Open your workspace", `${APP_URL}/get-started`)}</p>
+        <p>If you want to dial in the audience or offer first, hit reply and tell me who you're trying to reach. I'll help you set it up myself.</p>
+        <p>- The team</p>
+      `, `search millions of leads just by talking to Claude or ChatGPT`);
+    },
   },
   {
     key: "abandoned_followup_24h",
     phase: "abandoned_signup",
     stream: "reveals",
     minHours: 24,
-    maxHours: 54,
-    subject: (c) => c.icp?.name
-      ? `re: ${c.icp.name.split(" ")[0]} buyer list`
-      : `re: your ACA setup`,
-    html: (c) => c.icp?.name
-      ? wrap(`
+    maxHours: 46,
+    subject: () => `100 inboxes for $12.50 (and LinkedIn included)`,
+    html: (c) => {
+      const roleLabel = c.icp?.name ? cleanIcpLabel(c.icp.name) : "";
+      return wrap(`
         <p>Hey ${c.firstName || "there"},</p>
-        <p>Quick follow-up — your buyer table (${escapeHtml(c.icp.name)}) is still saved if you want to take another look: ${btn("open your preview", `${APP_URL}/get-started`)}.</p>
-        <p>If you'd rather have me walk through it live for 10 minutes and set up your first campaign together, just reply "yes" and I'll send a link.</p>
-        <p>- Cedric</p>
-      `)
-      : wrap(`
-        <p>Hey ${c.firstName || "there"},</p>
-        <p>Quick check-in — what were you hoping to set up when you signed up for ACA? Cold email, LinkedIn outreach, or both?</p>
-        <p>Hit reply and let me know, happy to point you straight to the fastest way to get it running.</p>
-        <p>- Cedric</p>
-      `),
+        <p>Most outbound setups break for one simple reason: the math doesn't work.</p>
+        <p>By the time you pay for a data tool, enrichment credits, warmed inboxes, and LinkedIn automation seats, you're burning $800 to $1,500 a month before you even hit real volume.</p>
+        <p>We built ACA to be the opposite: built for serious volume, while being the most cost-effective system on the market.</p>
+        ${asset("What you get inside ACA", [
+          "- Best-in-class email infrastructure at $12.50/mo for up to 100 inboxes (or bring your own)",
+          "- 1 LinkedIn or social sender included (no API keys needed), add extra senders anytime for $15/mo",
+          "- Millions of leads and Clay-style tables built just by talking to Claude, ChatGPT, or Grok",
+        ])}
+        <p>Your${roleLabel ? ` <strong>${escapeHtml(roleLabel)}</strong>` : ""} workspace is already waiting.</p>
+        <p>Plug in your inboxes or LinkedIn senders and scale volume without paying agency retainers or bloated SaaS bills:</p>
+        <p>${btn("Turn your workspace on", `${APP_URL}/get-started`)}</p>
+        <p>Hit reply if you want me to look at your setup and map out the cheapest way to scale your volume.</p>
+        <p>- The team</p>
+      `, `built for volume without the $1,000/mo tool stack`);
+    },
   },
   {
-    key: "abandoned_last_72h",
+    key: "abandoned_results_48h",
     phase: "abandoned_signup",
-    stream: "checkins",
-    minHours: 72,
-    maxHours: 144,
-    subject: () => `closing the loop`,
+    stream: "education",
+    minHours: 48,
+    maxHours: 70,
+    subject: () => `the inbound side of your workspace`,
+    html: (c) => {
+      const roleLabel = c.icp?.name ? cleanIcpLabel(c.icp.name) : "";
+      return wrap(`
+        <p>Hey ${c.firstName || "there"},</p>
+        <p>Most people come to ACA for cold outreach, then realize what happens the minute they connect their accounts.</p>
+        <p>The same workspace that runs your outbound also runs your inbound:</p>
+        ${asset("Once connected, ACA also lets you", [
+          "- Publish posts to bring in inbound leads",
+          "- Automatically deliver lead magnets on LinkedIn and Instagram when people engage",
+          "- Book calls automatically, or with your supervision before anything goes out",
+        ])}
+        <p>Instead of choosing between cold outreach and content, both feed the same pipeline.</p>
+        <p>Your prospects see your posts, grab your lead magnet, get your message, and land on your calendar.</p>
+        <p>Your${roleLabel ? ` <strong>${escapeHtml(roleLabel)}</strong>` : ""} workspace is still ready:</p>
+        <p>${btn("Finish setup in 2 minutes", `${APP_URL}/get-started`)}</p>
+        <p>Want me to jump on for 10 minutes and help you connect everything and launch your first campaign?</p>
+        <p>Just reply "yes" and I'll send a link.</p>
+        <p>- The team</p>
+      `, `posts, LinkedIn and Instagram lead magnets, and booked calls`);
+    },
+  },
+  {
+    key: "abandoned_day4_ai_workflow",
+    phase: "abandoned_signup",
+    stream: "education",
+    minHours: 96,
+    maxHours: 132,
+    subject: () => `3 prompts to replace a full-time SDR`,
+    html: (c) => {
+      const roleLabel = c.icp?.name ? cleanIcpLabel(c.icp.name) : "";
+      return wrap(`
+        <p>Hey ${c.firstName || "there"},</p>
+        <p>People ask what it actually looks like to run outbound inside ACA without spending all week in spreadsheets.</p>
+        <p>Here is the exact 3-step workflow most of our users run by talking to Claude, ChatGPT, or Grok connected to ACA:</p>
+        ${asset("10 minutes, start to finish", [
+          "1. Describe your exact buyers, geography, and the commercial trigger events you want to catch.",
+          "2. ACA pulls from millions of leads and builds a Clay-style table separating confirmed opportunities from colder leads.",
+          "3. Have it draft outreach around your exact offer, review the messages, and send across email and LinkedIn.",
+        ])}
+        <p>No formulas. No complex Clay waterfalls. No paying an SDR $5,000 a month to copy-paste from Sales Navigator.</p>
+        <p>Your${roleLabel ? ` <strong>${escapeHtml(roleLabel)}</strong>` : ""} workspace is already set up to run this:</p>
+        <p>${btn("Try it in your workspace", `${APP_URL}/get-started`)}</p>
+        <p>- The team</p>
+      `, `from plain English to enriched leads in 10 minutes`);
+    },
+  },
+  {
+    key: "abandoned_day6_supervision",
+    phase: "abandoned_signup",
+    stream: "education",
+    minHours: 144,
+    maxHours: 180,
+    subject: () => `the #1 reason founders hesitate on AI outreach`,
     html: (c) => wrap(`
       <p>Hey ${c.firstName || "there"},</p>
-      <p>Won't keep emailing you — if outbound isn't a priority this week, totally get it.</p>
-      <p>Your workspace is still saved at ${btn(`${APP_URL}/get-started`, `${APP_URL}/get-started`)} whenever you want to pick it back up. Reply anytime if you have questions.</p>
-      <p>- Cedric</p>
-    `),
+      <p>If you haven't turned your workspace on yet, there's a good chance it's this:</p>
+      <p>You don't want an AI blasting generic messages to your market and burning your reputation.</p>
+      <p>Totally fair. You shouldn't.</p>
+      <p>That's why ACA gives you full supervision mode.</p>
+      <p>You can inspect every lead table, review and approve every outreach message before anything sends, and approve every reply before it goes out.</p>
+      <p>Once you like how it sounds, you can turn on autopilot for booking calls and delivering lead magnets on LinkedIn and Instagram.</p>
+      <p>You get the speed and volume of an automated machine without ever losing control of your brand.</p>
+      <p>${btn("Open your workspace", `${APP_URL}/get-started`)}</p>
+      <p>Hit reply if you want to see how supervision mode works for your market.</p>
+      <p>- The team</p>
+    `, `review and approve every single message before anything sends`),
+  },
+  {
+    key: "abandoned_day9_math",
+    phase: "abandoned_signup",
+    stream: "education",
+    minHours: 216,
+    maxHours: 260,
+    subject: () => `the stack math nobody talks about`,
+    html: (c) => wrap(`
+      <p>Hey ${c.firstName || "there"},</p>
+      <p>Quick breakdown of what most teams end up paying when they piece outbound and inbound together with separate tools:</p>
+      ${asset("The usual 5-tool stack", [
+        "- Clay for tables and enrichment: $349 to $800/mo",
+        "- Lead database and verification: $100 to $300/mo",
+        "- Cold email infrastructure and inboxes: $150 to $400/mo",
+        "- LinkedIn automation seats: $100 to $300/mo",
+        "- Post scheduling and LinkedIn/Instagram DM lead magnets: $100/mo",
+      ])}
+      <p>That's $800 to $1,900 every month, spread across five logins that don't talk to each other.</p>
+      <p>Inside ACA, you get Clay-style tables built by talking to Claude, ChatGPT, or Grok.</p>
+      <p>You get email infrastructure at $12.50/mo for up to 100 inboxes (or bring your own) and 1 LinkedIn or social sender included with zero API key setup (extra senders $15/mo).</p>
+      <p>Plus posts, LinkedIn and Instagram lead magnets, and call booking in one place.</p>
+      <p>Built for real volume at a fraction of the cost:</p>
+      <p>${btn("Pick up where you left off", `${APP_URL}/get-started`)}</p>
+      <p>- The team</p>
+    `, `$800 to $1,900/mo across 5 logins vs. one workspace`),
+  },
+  {
+    key: "abandoned_day13_live_build",
+    phase: "abandoned_signup",
+    stream: "checkins",
+    minHours: 312,
+    maxHours: 360,
+    subject: () => `want me to build your first table with you?`,
+    html: (c) => {
+      const roleLabel = c.icp?.name ? cleanIcpLabel(c.icp.name) : "";
+      return wrap(`
+        <p>Hey ${c.firstName || "there"},</p>
+        <p>Serious offer: reply with 3 lines on who you want to reach${roleLabel ? ` (whether that's ${escapeHtml(roleLabel)} or a different segment)` : ""} and what you're offering.</p>
+        <p>I'll show you how I'd build the exact Clay-style lead table, connect your inboxes or LinkedIn senders, and set up your first campaign inside ACA in 10 minutes.</p>
+        <p>No pitch deck. Just your actual market and real leads.</p>
+        <p>Or jump straight back into your workspace here:</p>
+        <p>${btn("Open your workspace", `${APP_URL}/get-started`)}</p>
+        <p>- The team</p>
+      `, `send me 3 lines on your buyers and I'll build it live in 10 min`);
+    },
+  },
+  {
+    key: "abandoned_day18_close",
+    phase: "abandoned_signup",
+    stream: "checkins",
+    minHours: 432,
+    maxHours: 504,
+    subject: (c) => c.firstName
+      ? `keep your workspace open, ${c.firstName}?`
+      : `keep your workspace open?`,
+    html: (c) => {
+      const roleLabel = c.icp?.name ? cleanIcpLabel(c.icp.name) : "";
+      return wrap(`
+        <p>Hey ${c.firstName || "there"},</p>
+        <p>Last note from me on this.</p>
+        <p>Most founders don't hold off on outbound because they have too many deals.</p>
+        <p>They hold off because duct-taping Clay, inboxes, LinkedIn tools, and content schedulers feels like a second full-time job.</p>
+        <p>In ACA, you talk to Claude, ChatGPT, or Grok to search millions of leads and build Clay-style tables.</p>
+        <p>You send at scale with up to 100 inboxes for $12.50/mo and 1 LinkedIn or social sender included (no API keys, extra seats $15/mo).</p>
+        <p>And you turn posts and lead magnets on LinkedIn and Instagram into booked calls automatically or with your supervision.</p>
+        <p>Your${roleLabel ? ` <strong>${escapeHtml(roleLabel)}</strong>` : ""} workspace is still ready to run:</p>
+        <p>${btn("Open your workspace", `${APP_URL}/get-started`)}</p>
+        <p>Or if something looked off for your market, hit reply in one sentence and tell me what missed. I read every reply myself.</p>
+        <p>- The team</p>
+      `, `your workspace is still ready whenever you are`);
+    },
   },
 
   // ── 1. T+30min: ICP reveal ─────────────────────────────────────────────
@@ -644,11 +789,11 @@ const STAGES: Stage[] = [
     subject: (c) => `${c.firstName || "Quick"} - one question, takes 30 seconds`,
     html: (c) => wrap(`
       <p>Hey ${c.firstName || "there"},</p>
-      <p>Cedric here. I'm the founder. I look at every trial that didn't convert, personally, because I'm trying to figure out what we got wrong.</p>
+      <p>The team here. I'm the founder. I look at every trial that didn't convert, personally, because I'm trying to figure out what we got wrong.</p>
       <p>One question, real answer, no follow-up sales pressure:</p>
       <p style="font-size:17px;font-weight:600;padding:16px 0;border-left:3px solid #D4361A;padding-left:14px;background:#FFF8F4;margin:18px 0;">What was the one thing missing that would have made you stay?</p>
       <p>Hit reply. Two sentences is plenty. I read every one and the answers shape what we build next.</p>
-      <p style="margin-top:20px;"> - Cedric</p>
+      <p style="margin-top:20px;"> - The team</p>
       <p style="font-size:13px;opacity:0.65;margin-top:24px;">PS: workspace is still paused, still recoverable - but no pressure either way.</p>
     `),
   },
@@ -702,7 +847,7 @@ const STAGES: Stage[] = [
       <p>This is just from me. Not the system, not a sequence. I noticed your workspace got archived last week and wanted to send one last note.</p>
       <p>If you're still wrestling with whatever brought you to ACA in the first place - the outbound that doesn't reply, the inbound that doesn't book, the content that doesn't pull - I'd genuinely love to hear what you ended up doing instead. Sometimes the answer is "we just hired an SDR" or "we gave up on outbound for now" or "we tried X tool" and that's all useful signal to me.</p>
       <p>Reply if you feel like it. If not, no worries - good luck with the goal.</p>
-      <p style="margin-top:20px;"> - Cedric</p>
+      <p style="margin-top:20px;"> - The team</p>
     `),
   },
 
@@ -811,7 +956,7 @@ const STAGES: Stage[] = [
       </ul>
       <p>Pull your dashboard, compare to those, and reply with where you're at. I'll tell you what to optimize next.</p>
       <p style="margin:24px 0;">${btn("Open my analytics", `${APP_URL}/analytics`)}</p>
-      <p style="margin-top:20px;"> - Cedric</p>
+      <p style="margin-top:20px;"> - The team</p>
     `),
   },
 
@@ -833,7 +978,7 @@ const STAGES: Stage[] = [
       <p>If "way more": consider switching to annual. You'll save $314 and lock in this rate. <a href="${APP_URL}/settings/billing">Switch to yearly →</a></p>
       <p>If "way less": tell me why. We're cheaper than the cheapest SDR, but $67/mo for nothing is still $67/mo for nothing. Reply and we'll figure out what's broken.</p>
       <p>Either way - you crossed the line from trial to operator. That's not nothing.</p>
-      <p style="margin-top:20px;"> - Cedric</p>
+      <p style="margin-top:20px;"> - The team</p>
     `),
   },
 
@@ -915,7 +1060,7 @@ Their buyer: ${c.icp.name}
 Buyer summary: ${c.icp.summary}
 Top pains: ${c.icp.pains.slice(0, 4).join(" | ")}` : `No specific ICP yet - make the ideas niche-agnostic but actionable.`;
 
-      const prompt = `Write the BODY of an email from Cedric to a B2B founder. The email pitches 5 specific lead-magnet ideas tailored to THIS seller's ICP. Not generic ("the teardown", "the swipe file") - actual concrete examples that name the buyer's pain, the format, the title, and a 1-line reason it works.
+      const prompt = `Write the BODY of an email from The team to a B2B founder. The email pitches 5 specific lead-magnet ideas tailored to THIS seller's ICP. Not generic ("the teardown", "the swipe file") - actual concrete examples that name the buyer's pain, the format, the title, and a 1-line reason it works.
 
 ## Seller
 Name: ${c.firstName || "founder"}
@@ -1013,7 +1158,7 @@ After the 5 ideas, end with a 1-sentence push: which one to ship THIS WEEK given
         <p>Five minutes, three things, tuned to where you actually are right now:</p>
         <ol style="padding-left:20px;line-height:1.8;">${actions.join("")}</ol>
         <p>If you do those three things M-F, you'll be at 10+ meetings in week 1. I'll send another check-in tomorrow.</p>
-        <p style="font-size:13px;opacity:0.65;"> - Cedric</p>
+        <p style="font-size:13px;opacity:0.65;"> - The team</p>
       `);
     },
   },
@@ -1161,7 +1306,7 @@ The post must reference a specific number, story, or example that feels real. Va
       <p>That's it. No software needed. Whether you do it manually or come back to ACA, the playbook works.</p>
       <p>If you do want the system to handle the boring parts (warmup, rotation, agent replies, content drops) - workspace is still warm.</p>
       <p style="margin:24px 0;">${btn("Come back - your workspace is paused not deleted", `${APP_URL}/settings/billing?coupon=COMEBACK50`)}</p>
-      <p style="margin-top:20px;"> - Cedric</p>
+      <p style="margin-top:20px;"> - The team</p>
     `),
   },
 ];

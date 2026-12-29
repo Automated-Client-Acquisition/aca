@@ -30,7 +30,7 @@ const corsHeaders = {
 
 const CRON_SECRET = Deno.env.get("CRON_SECRET") ?? "";
 const FROM =
-  Deno.env.get("LEAD_MAGNET_FROM") || fromAddress("cedric", "Cedric @ ACA");
+  Deno.env.get("LEAD_MAGNET_FROM") || fromAddress("team");
 const REPLY_TO = Deno.env.get("LEAD_MAGNET_REPLY_TO") || "";
 const THROTTLE_MS = 20 * 60 * 60 * 1000; // ~1/day, tolerant of cron jitter
 const AGENT_SOURCES = SHOWCASES.map((s) => s.key);

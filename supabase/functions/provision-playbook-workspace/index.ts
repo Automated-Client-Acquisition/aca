@@ -16,6 +16,7 @@
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.81.1";
 import { signProvisioningToken } from "../_shared/provisioning-token.ts";
+import { recommendAcquisitionPlaybook, type AcquisitionPlaybookInput } from "../_shared/gtm-plan.ts";
 import { SUPPORT_EMAIL } from "../_shared/site-config.ts";
 import { addContactToResendAudience } from "../_shared/resend-audience.ts";
 import { playbookLinkedInBlueprintFields, playbookLinkedInBlueprintName } from "../_shared/playbook-linkedin-blueprint.ts";
@@ -58,6 +59,7 @@ interface ProvisionPayload {
   source?: string;
   /** First-touch UTMs / click ids captured on the landing page. */
   attribution?: Record<string, unknown>;
+  gtmInput?: AcquisitionPlaybookInput;
   // ICP from wizard
   icp?: ICPInput;
 }
@@ -323,6 +325,7 @@ Deno.serve(async (req) => {
 
     // 5. Insert seed artifact rows. Each is tagged so Batch 2 can replace.
     const tasksDone: Record<string, string> = { account: "done" };
+    const gtmPlan = body.gtmInput && body.source === "get_started" ? recommendAcquisitionPlaybook(body.gtmInput) : null;
 
     // 5a. ICP
     try {
@@ -347,7 +350,8 @@ Deno.serve(async (req) => {
     }
 
     // 5b. Email sequence placeholder - no `description` column on this table.
-    try {
+    if (gtmPlan) tasksDone.sequence = "skipped";
+    else try {
       const { error } = await supabase.from("email_sequences").insert({
         organization_id: orgId,
         name: `${body.niche || "Outbound"} · starter sequence`,
@@ -363,7 +367,8 @@ Deno.serve(async (req) => {
 
     // 5c. Content blueprint - runnable from day one (LinkedIn Post starter);
     // generate-playbook-artifacts later renames it and adds themes.
-    try {
+    if (gtmPlan) tasksDone.blueprint = "skipped";
+    else try {
       const { error } = await supabase.from("blueprints").insert({
         organization_id: orgId,
         name: playbookLinkedInBlueprintName(body.niche),
@@ -473,7 +478,8 @@ Deno.serve(async (req) => {
     }
 
     // 5k. LinkedIn campaign placeholder -------------------------------------
-    try {
+    if (gtmPlan) tasksDone.campaign = "skipped";
+    else try {
       const { error } = await supabase.from("linkedin_campaigns").insert({
         organization_id: orgId,
         name: `${body.niche || body.goal || "Outbound"} · LinkedIn campaign`,
@@ -523,6 +529,7 @@ Deno.serve(async (req) => {
       status,
       current_task: "queued",
       tasks_done: tasksDone,
+      build_state: gtmPlan ? { gtm_plan: gtmPlan, gtm_status: "preparing" } : {},
       provisioning_token: provisioningToken,
       token_expires_at: tokenExpiresAt,
     });
@@ -533,6 +540,12 @@ Deno.serve(async (req) => {
         JSON.stringify({ error: "Failed to record provisioning job" }),
         { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
+    }
+
+    if (gtmPlan) {
+      const { data: planId, error: gtmError } = await supabase.rpc("materialize_gtm_plan", { p_org: orgId, p_key: "onboarding:" + jobId, p_plan: gtmPlan });
+      if (gtmError) console.error("[provision] GTM plan will be retried by builder:", gtmError.message);
+      else await supabase.rpc("merge_provisioning_build_state", { p_job_id: jobId, p_patch: { gtm_plan_id: planId, gtm_status: "ready" } });
     }
 
     // 7. Update lead with org_id

@@ -16,10 +16,12 @@
 import { createClient, SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2.81.1';
 import { decryptApiKey } from '../_shared/unipile-client.ts';
 import { unipileWebhookHeaders } from '../_shared/unipile-webhook-auth.ts';
-import { UnipileV2Client } from '../_shared/unipile/index.ts';
+import { getPlatformUnipileV2ApiKey, UnipileV2Client } from '../_shared/unipile/index.ts';
 import { type ChatUserProvider, type ChatUserSummary, fetchChatUser } from '../_shared/unipile/chat-user-v2.ts';
 import {
   resolveOrgV2Key,
+  ensureV2WebhookEndpoint,
+  V2_WEBHOOK_EVENTS,
   saveV2Account,
   v2ApiKeyForAccount,
   v2ProviderLabel,
@@ -33,6 +35,7 @@ interface V2Event {
   type?: string;
   account_id?: string;
   account_provider?: string;
+  created_at?: string;
   payload?: Record<string, unknown>;
 }
 
@@ -43,7 +46,8 @@ Deno.serve(async (req) => {
   const supabase = createClient(supabaseUrl, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
   const raw = await req.text();
 
-  if (!(await verifySignature(supabase, req.headers.get('unipile-signature'), raw))) {
+  const endpoint = await verifySignature(supabase, req.headers.get('unipile-signature'), raw);
+  if (!endpoint) {
     console.warn('[Unipile v2 Webhook] Rejected: bad or missing signature');
     return json({ error: 'Unauthorized' }, 401);
   }
@@ -55,9 +59,12 @@ Deno.serve(async (req) => {
     return json({ error: 'Invalid JSON' }, 400);
   }
 
-  const work = handleEvent(supabase, supabaseUrl, event).catch((error) => {
-    console.error(`[Unipile v2 Webhook] ${event.type} ${event.id} failed:`, error);
-  });
+  const work = Promise.allSettled([
+    handleEvent(supabase, supabaseUrl, event, endpoint.organization_id).catch((error) => {
+      console.error(`[Unipile v2 Webhook] ${event.type} ${event.id} failed:`, error);
+    }),
+    ensurePlatformEvents(supabase, supabaseUrl, endpoint),
+  ]);
   // deno-lint-ignore no-explicit-any
   const runtime = (globalThis as any).EdgeRuntime;
   if (runtime?.waitUntil) runtime.waitUntil(work);
@@ -66,7 +73,7 @@ Deno.serve(async (req) => {
   return json({ received: true, type: event.type ?? null });
 });
 
-async function handleEvent(supabase: SupabaseClient, supabaseUrl: string, event: V2Event): Promise<void> {
+async function handleEvent(supabase: SupabaseClient, supabaseUrl: string, event: V2Event, endpointOrg: string | null): Promise<void> {
   const type = event.type ?? '';
   const accountId = event.account_id;
   if (!accountId) return;
@@ -115,6 +122,16 @@ async function handleEvent(supabase: SupabaseClient, supabaseUrl: string, event:
       return;
     }
 
+    case 'message.receipt.read':
+      await recordReadReceipt(supabase, accountId, event.payload ?? {}, endpointOrg);
+      return;
+    case 'account.status.degraded':
+    case 'account.status.partial':
+    case 'account.initial_sync.failed':
+    case 'account.initial_sync.completed':
+      await recordV2Health(supabase, accountId, event, endpointOrg);
+      return;
+
     case 'relation.new': {
       const relation = event.payload ?? {};
       const user = (relation.user ?? {}) as Record<string, unknown>;
@@ -124,6 +141,7 @@ async function handleEvent(supabase: SupabaseClient, supabaseUrl: string, event:
         event: 'new_relation',
         id: event.id,
         account_id: accountId,
+        v2_relation_created_at: event.created_at,
         user_provider_id: userId,
         user_full_name: user.display_name,
         user_profile_url: user.profile_url,
@@ -142,6 +160,9 @@ async function handleEvent(supabase: SupabaseClient, supabaseUrl: string, event:
     }
 
     case 'account.status.running':
+      await recordV2Health(supabase, accountId, event, endpointOrg);
+      await setStatus(supabase, accountId, 'active', null);
+      return;
     case 'account.unlocked':
       await setStatus(supabase, accountId, 'active', null);
       return;
@@ -260,9 +281,8 @@ async function recordOwnMessage(
     content_type: 'text',
     external_message_id: messageId,
     external_thread_id: chatId,
-    status: 'delivered',
-    delivered_at: sentAt,
-    metadata: { source: 'unipile_v2_webhook_own_send' },
+    status: 'sent',
+    metadata: { source: 'unipile_v2_webhook_own_send', sent_at: sentAt },
   });
   if (error) {
     // 23505: another writer stored the same provider message id in the meantime.
@@ -346,21 +366,130 @@ async function setStatus(
   if (error) console.error(`[Unipile v2 Webhook] Status update for ${unipileAccountId} failed:`, error.message);
 }
 
-async function verifySignature(supabase: SupabaseClient, header: string | null, raw: string): Promise<boolean> {
-  if (!header) return false;
+type SignedEndpoint = {
+  organization_id: string | null;
+  trigger_events: string[] | null;
+};
+let platformRegistrationAttempt = 0;
+async function ensurePlatformEvents(supabase: SupabaseClient, supabaseUrl: string, endpoint: SignedEndpoint): Promise<void> {
+  if (endpoint.organization_id !== null ||
+      !V2_WEBHOOK_EVENTS.some(item => !(endpoint.trigger_events ?? []).includes(item)) ||
+      Date.now() - platformRegistrationAttempt < 10 * 60 * 1000) return;
+  platformRegistrationAttempt = Date.now();
+  try {
+    // A verified, previously stored platform endpoint triggered this. Ensure updates that endpoint.
+    const result = await ensureV2WebhookEndpoint(supabase, new UnipileV2Client({ apiKey: getPlatformUnipileV2ApiKey() }), null, supabaseUrl);
+    console.log(`[Unipile v2 Webhook] Platform event subscription reconciliation: ${result}`);
+  } catch (error) {
+    console.error('[Unipile v2 Webhook] Could not reconcile platform webhook events:', error instanceof Error ? error.message : 'unknown error');
+  }
+}
+
+function eventTime(value: unknown): string | null {
+  const ms = typeof value === 'string' ? Date.parse(value) : typeof value === 'number' && Number.isFinite(value)
+    ? (value < 10_000_000_000 ? value * 1000 : value) : NaN;
+  return Number.isFinite(ms) && ms > 0 && ms < Date.now() + 300_000 ? new Date(ms).toISOString() : null;
+}
+
+async function recordReadReceipt(supabase: SupabaseClient, accountId: string, payload: Record<string, unknown>, endpointOrg: string | null) {
+  const chatId = str(payload.chat_id);
+  const messageId = str(payload.message_id);
+  const reader = str(payload.user_id);
+  const readAt = eventTime(payload.timestamp);
+  if (!chatId || !messageId || !reader || !readAt) return;
+
+  let accountQuery = supabase.from('unipile_accounts').select('id, organization_id')
+    .eq('unipile_account_id', accountId).eq('api_version', 'v2').in('provider', ['LINKEDIN','INSTAGRAM']);
+  if (endpointOrg) accountQuery = accountQuery.eq('organization_id', endpointOrg);
+  const { data: account, error: accountError } = await accountQuery.maybeSingle();
+  if (accountError) throw accountError;
+  if (!account) return;
+
+  const [delivery, conversation] = await Promise.all([
+    supabase.from('unipile_message_queue').select('lead_id')
+      .eq('organization_id', account.organization_id).eq('account_id', account.id).eq('status', 'sent')
+      .eq('chat_id', chatId).eq('message_id', messageId).eq('recipient_platform_id', reader).maybeSingle(),
+    supabase.from('crm_conversations').select('id')
+      .eq('organization_id', account.organization_id).eq('channel_account_id', account.id)
+      .eq('external_conversation_id', chatId).eq('external_participant_id', reader).maybeSingle(),
+  ]);
+  if (delivery.error) throw delivery.error;
+  if (conversation.error) throw conversation.error;
+
+  if (delivery.data?.lead_id) {
+    const { error } = await supabase.from('unipile_leads').update({ dm_read_at: readAt })
+      .eq('organization_id', account.organization_id).eq('id', delivery.data.lead_id)
+      .eq('sender_account_id', account.id).not('dm_sent_at', 'is', null).is('dm_read_at', null);
+    if (error) throw error;
+  }
+  if (conversation.data?.id) {
+    const { error } = await supabase.from('crm_messages').update({ status: 'read', read_at: readAt })
+      .eq('organization_id', account.organization_id).eq('conversation_id', conversation.data.id)
+      .eq('external_message_id', messageId).eq('direction', 'outbound')
+      .in('status', ['sent', 'delivered', 'read']).is('read_at', null);
+    if (error) throw error;
+  }
+}
+
+type HealthEntry = { state: string; at: string; product: string | null };
+type ProviderHealth = { availability?: HealthEntry; initial_sync?: HealthEntry };
+
+function healthChange(previous: ProviderHealth, event: V2Event): ProviderHealth | null {
+  const type = event.type ?? '';
+  const sync = type.startsWith('account.initial_sync.');
+  const field = sync ? 'initial_sync' : 'availability';
+  const next = type.split('.').at(-1) ?? '';
+  if (!(sync ? ['completed','failed'] : ['running','degraded','partial']).includes(next)) return null;
+  const at = eventTime(event.payload?.timestamp) ?? eventTime(event.created_at);
+  if (!at) return null;
+  const old = previous[field];
+  const product = str(event.payload?.product);
+  if (old && Date.parse(old.at) >= Date.parse(at)) return null;
+  // A product-specific recovery must not hide a different product's warning.
+  if (!sync && next === 'running' && product && old && old.state !== 'running' && old.product !== product) return null;
+  return { ...previous, [field]: { state: next, at, product } };
+}
+
+async function recordV2Health(supabase: SupabaseClient, accountId: string, event: V2Event, endpointOrg: string | null) {
+  for (let i = 0; i < 3; i++) {
+    let q = supabase.from('unipile_accounts').select('id, organization_id, metadata, updated_at')
+      .eq('unipile_account_id', accountId).eq('api_version', 'v2');
+    if (endpointOrg) q = q.eq('organization_id', endpointOrg);
+    const { data: row, error } = await q.maybeSingle();
+    if (error) throw error;
+    if (!row) return;
+    const metadata = (row.metadata ?? {}) as Record<string, unknown>;
+    const previous = (metadata.v2_provider_health ?? {}) as ProviderHealth;
+    if (event.type === 'account.status.running' && !previous.availability) return;
+    const health = healthChange(previous, event);
+    if (!health) return;
+    const update = supabase.from('unipile_accounts')
+      .update({ metadata: { ...metadata, v2_provider_health: health }, updated_at: new Date().toISOString() })
+      .eq('id', row.id).eq('organization_id', row.organization_id);
+    const { data: updated, error: writeError } = await (row.updated_at ? update.eq('updated_at', row.updated_at) : update.is('updated_at', null)).select('id').maybeSingle();
+    if (writeError) throw writeError;
+    if (updated) return;
+  }
+  console.warn('[Unipile v2 Webhook] Account health write could not be reconciled after concurrent updates');
+}
+
+async function verifySignature(supabase: SupabaseClient, header: string | null, raw: string): Promise<SignedEndpoint | null> {
+  if (!header) return null;
   const parts = Object.fromEntries(header.split(',').map((p) => p.trim().split('=') as [string, string]));
   const t = Number(parts.t);
   const v0 = parts.v0;
-  if (!Number.isFinite(t) || !v0) return false;
-  if (Math.abs(Date.now() / 1000 - t) > MAX_SKEW_SECONDS) return false;
+  if (!Number.isFinite(t) || !v0) return null;
+  if (Math.abs(Date.now() / 1000 - t) > MAX_SKEW_SECONDS) return null;
 
-  const { data: endpoints } = await supabase.from('unipile_v2_webhook_endpoints').select('secret_encrypted');
+  const { data: endpoints } = await supabase.from('unipile_v2_webhook_endpoints').select('secret_encrypted,organization_id,trigger_events');
   const encryptionKey = Deno.env.get('ENCRYPTION_KEY')!;
   for (const endpoint of endpoints ?? []) {
     const secret = await decryptApiKey(endpoint.secret_encrypted, encryptionKey);
-    if (timingSafeEqual(await hmacHex(secret, `${parts.t}.${raw}`), v0)) return true;
+    if (timingSafeEqual(await hmacHex(secret, `${parts.t}.${raw}`), v0)) {
+      return { organization_id: endpoint.organization_id, trigger_events: endpoint.trigger_events };
+    }
   }
-  return false;
+  return null;
 }
 
 async function hmacHex(secret: string, message: string): Promise<string> {

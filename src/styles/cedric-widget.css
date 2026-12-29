@@ -386,6 +386,18 @@
   box-shadow: 0 0 0 3px rgba(18, 19, 22, 0.07);
 }
 
+.cfw-contact-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cfw-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
 .cfw-email-input {
   width: 100%;
   height: 38px;
@@ -409,6 +421,19 @@
   outline: none;
   background: #ffffff;
   border-color: var(--cfw-carbon);
+}
+
+.cfw-email-input.is-invalid {
+  border-color: var(--cfw-coral);
+  background: #fffafa;
+}
+
+.cfw-field-error {
+  margin: 0;
+  padding-left: 2px;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--cfw-coral);
 }
 
 /* Screenshot Attach Row */

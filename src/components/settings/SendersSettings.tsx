@@ -1,9 +1,10 @@
+import { SELF_HOSTED } from "@/config/site";
 import { useState, useEffect, useRef } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/EmptyState";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Loader2, Plus, Key } from "lucide-react";
+import { Loader2, Plus, Key, Zap } from "lucide-react";
 import {
   LinkedInIcon,
   WhatsAppIcon,
@@ -43,6 +44,8 @@ import { useFeatureAccess } from "@/hooks/useFeatureAccess";
 import { useOrganizationMembers } from "@/hooks/useOrganizationMembers";
 import { AccountBulkActionsBar } from "@/components/accounts/AccountBulkActionsBar";
 import { LinkedInCampaignsShowcase } from "@/components/showcase/LinkedInCampaignsShowcase";
+import { LiveSenderTrialModal } from "@/components/billing/LiveSenderTrialModal";
+import { useAuth } from "@/contexts/AuthContext";
 
 // Provider display config
 const PROVIDER_OPTIONS = [
@@ -63,6 +66,7 @@ const getProviderLabel = (provider: string) => {
 // LinkedIn & social senders (Unipile accounts). Lives in Settings > Sending;
 // /senders redirects here.
 export function SendersSettings() {
+  const { currentOrganization, isAgency, isSuperAdmin, refreshOrganizationContext } = useAuth();
   const { hasFeature, showUpgradePrompts } = useFeatureAccess();
   const canUseLinkedIn = hasFeature("linkedin_campaigns");
   const { data: accountsData, isLoading, isError, refetch } = useAccountsWithLimits();
@@ -78,7 +82,147 @@ export function SendersSettings() {
   const [limitsSheetOpen, setLimitsSheetOpen] = useState(false);
   const [scheduleSheetOpen, setScheduleSheetOpen] = useState(false);
   const [isConnecting, setIsConnecting] = useState(false);
+  const [isBuyingSeat, setIsBuyingSeat] = useState(false);
+  const [extraSeats, setExtraSeats] = useState<number>(0);
+  const [liveTrialOpen, setLiveTrialOpen] = useState(false);
+  const [liveTrialProvider, setLiveTrialProvider] = useState<string | undefined>(undefined);
   const [searchParams, setSearchParams] = useSearchParams();
+
+  const loadSeatAllowance = async (orgId: string) => {
+    const { data } = await supabase
+      .from('organizations')
+      .select('extra_unipile_seats')
+      .eq('id', orgId)
+      .maybeSingle();
+    const seats = Number((data as { extra_unipile_seats?: number } | null)?.extra_unipile_seats ?? 0);
+    setExtraSeats(Number.isFinite(seats) ? Math.max(0, seats) : 0);
+  };
+
+  useEffect(() => {
+    if (unipileData?.organizationId) {
+      void loadSeatAllowance(unipileData.organizationId);
+    }
+  }, [unipileData?.organizationId]);
+
+  // Confirm Stripe extra-seat checkout on return (?seat_checkout=success&session_id=...)
+  const seatConfirmFired = useRef(false);
+  useEffect(() => {
+    const seatCheckout = searchParams.get('seat_checkout');
+    const sessionId = searchParams.get('session_id');
+    const orgId = unipileData?.organizationId;
+    if (!seatCheckout || !orgId || seatConfirmFired.current) return;
+    seatConfirmFired.current = true;
+
+    const clearSeatParams = () => {
+      searchParams.delete('seat_checkout');
+      searchParams.delete('session_id');
+      setSearchParams(searchParams, { replace: true });
+    };
+
+    if (seatCheckout === 'canceled') {
+      toast('Extra seat checkout was canceled.');
+      clearSeatParams();
+      return;
+    }
+
+    if (seatCheckout === 'success' && sessionId) {
+      void (async () => {
+        try {
+          const { data, error } = await supabase.functions.invoke('unipile-seat-checkout', {
+            body: { action: 'confirm', organizationId: orgId, sessionId },
+          });
+          if (error) throw error;
+          if (data?.confirmed) {
+            setExtraSeats(Number(data.extraSeats ?? 0));
+            toast.success('Extra sender seat unlocked! You can now connect another account.');
+          } else {
+            await loadSeatAllowance(orgId);
+          }
+        } catch (err) {
+          console.error('Failed to confirm seat checkout:', err);
+          await loadSeatAllowance(orgId);
+        } finally {
+          clearSeatParams();
+        }
+      })();
+    }
+  }, [searchParams, setSearchParams, unipileData?.organizationId]);
+
+  // Confirm $9 7-day Live Sender Trial checkout on return (?live_trial=success&session_id=...)
+  const liveTrialConfirmFired = useRef(false);
+  useEffect(() => {
+    const liveTrial = searchParams.get('live_trial');
+    const sessionId = searchParams.get('session_id');
+    const orgId = currentOrganization?.id ?? unipileData?.organizationId;
+    if (!liveTrial || !orgId || liveTrialConfirmFired.current) return;
+    liveTrialConfirmFired.current = true;
+
+    const clearTrialParams = () => {
+      searchParams.delete('live_trial');
+      searchParams.delete('session_id');
+      setSearchParams(searchParams, { replace: true });
+    };
+
+    if (liveTrial === 'canceled') {
+      toast('Live Sender Trial checkout was canceled.');
+      clearTrialParams();
+      return;
+    }
+
+    if (liveTrial === 'success' && sessionId) {
+      void (async () => {
+        try {
+          const { data, error } = await supabase.functions.invoke('create-trial-checkout', {
+            body: { action: 'confirm', organizationId: orgId, sessionId },
+          });
+          if (error) throw error;
+          await refreshOrganizationContext();
+          if (data?.confirmed) {
+            toast.success('Live Sender Trial active! Connect your included sender account below.');
+          }
+        } catch (err) {
+          console.error('Failed to confirm live sender trial:', err);
+          await refreshOrganizationContext();
+        } finally {
+          clearTrialParams();
+        }
+      })();
+    }
+  }, [searchParams, setSearchParams, currentOrganization?.id, unipileData?.organizationId, refreshOrganizationContext]);
+
+  async function handleAddSeat() {
+    if (!unipileData?.organizationId || isBuyingSeat) return;
+    setIsBuyingSeat(true);
+    try {
+      const { data, error } = await supabase.functions.invoke('unipile-seat-checkout', {
+        body: {
+          organizationId: unipileData.organizationId,
+          quantity: 1,
+          origin: window.location.origin,
+        },
+      });
+      if (error) {
+        const errBody = typeof error === 'object' && 'context' in error
+          ? await (error as any).context?.json?.().catch(() => null)
+          : null;
+        throw new Error(errBody?.error || error.message || 'Could not start seat checkout');
+      }
+      if (data?.upgradedImmediately) {
+        setExtraSeats(Number(data.extraSeats ?? extraSeats + 1));
+        toast.success('Extra sender seat added ($15/mo prorated). You can connect your account now.');
+        return;
+      }
+      if (data?.url) {
+        window.location.href = data.url as string;
+        return;
+      }
+      throw new Error(data?.error || 'Could not open checkout');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not add sender seat');
+    } finally {
+      setIsBuyingSeat(false);
+    }
+  }
 
   // Deep link from the /get-started wizard: ?connect=linkedin fires the hosted
   // auth popup as soon as the page has an org, so "Connect LinkedIn" on the
@@ -171,6 +315,14 @@ export function SendersSettings() {
   async function handleConnect(provider: string, reconnectAccountId?: string) {
     if (!unipileData?.organizationId) return;
 
+    // Gate managed v2 sender creation behind the $9 7-day Live Sender Trial
+    // (covers Unipile monthly per-account COGS). BYOK, agencies, and active plans pass through.
+    if (!reconnectAccountId && UNIPILE_V2_PROVIDERS.has(provider) && requiresLiveSenderTrial) {
+      setLiveTrialProvider(getProviderLabel(provider));
+      setLiveTrialOpen(true);
+      return;
+    }
+
     setIsConnecting(true);
     try {
       const body: Record<string, string> = {
@@ -195,6 +347,23 @@ export function SendersSettings() {
         const errBody = typeof error === 'object' && 'context' in error
           ? await (error as any).context?.json?.().catch(() => null)
           : null;
+        if (errBody?.code === 'LIVE_SENDER_TRIAL_REQUIRED') {
+          setLiveTrialProvider(getProviderLabel(provider));
+          setLiveTrialOpen(true);
+          setIsConnecting(false);
+          return;
+        }
+        if (errBody?.code === 'UNIPILE_SEAT_LIMIT_REACHED') {
+          toast.error(errBody.error || 'Sender seat limit reached.', {
+            action: {
+              label: 'Add seat ($15/mo)',
+              onClick: () => void handleAddSeat(),
+            },
+            duration: 8000,
+          });
+          setIsConnecting(false);
+          return;
+        }
         throw new Error(errBody?.error || error.message || 'Connection failed');
       }
 
@@ -271,6 +440,27 @@ export function SendersSettings() {
   );
   // Messenger and X are not on Unipile v2, so they still need the org's own v1 key.
   const hasV1Key = unipileData?.hasBYOK ?? false;
+  const hasOwnV2Key = unipileData?.hasV2Key ?? false;
+  const orgBilling = currentOrganization as unknown as {
+    type?: string | null;
+    subscription_status?: string | null;
+    stripe_subscription_id?: string | null;
+  } | null;
+  const isAgencyOrClient = isAgency || orgBilling?.type === "client";
+  const hasPaidOrCardTrial =
+    orgBilling?.subscription_status === "active" ||
+    (Boolean(orgBilling?.stripe_subscription_id) && orgBilling?.subscription_status !== "canceled");
+  const requiresLiveSenderTrial = !SELF_HOSTED && Boolean(
+    currentOrganization &&
+    !isSuperAdmin &&
+    !isAgencyOrClient &&
+    !hasOwnV2Key &&
+    !hasPaidOrCardTrial
+  );
+  const includedSeats = 1;
+  const allowedSeats = includedSeats + extraSeats;
+  const usedSeats = allAccounts.length;
+  const atSeatLimit = !hasOwnV2Key && !requiresLiveSenderTrial && usedSeats >= allowedSeats;
 
   const handleReconnect = (account: AccountWithLimits) => {
     handleConnect(account.provider, account.unipile_account_id);
@@ -348,12 +538,85 @@ export function SendersSettings() {
         <div>
           <h2 className="text-2xl font-bold">LinkedIn &amp; social accounts</h2>
           <p className="text-muted-foreground">
-            Accounts that send your automations: LinkedIn, WhatsApp, Telegram, Instagram and more.
-            Each one has its own limits and schedule.
+            Connect LinkedIn, Instagram, WhatsApp, or Telegram directly — no API keys needed.
+            {!SELF_HOSTED && !hasOwnV2Key && (
+              <>
+                {" "}1 sender seat is included ({usedSeats} of {allowedSeats} used); extra seats are $15/mo.
+              </>
+            )}
           </p>
         </div>
-        {allAccounts.length > 0 && connectAccountMenu}
+        <div className="flex items-center gap-2">
+          {!SELF_HOSTED && !hasOwnV2Key && !requiresLiveSenderTrial && (
+            <Button
+              variant={atSeatLimit ? "default" : "outline"}
+              className="shrink-0"
+              disabled={!unipileData?.organizationId || isBuyingSeat}
+              onClick={() => void handleAddSeat()}
+            >
+              {isBuyingSeat ? (
+                <>
+                  <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                  Opening...
+                </>
+              ) : (
+                <>
+                  <Plus className="h-4 w-4 mr-2" />
+                  Add sender seat ($15/mo)
+                </>
+              )}
+            </Button>
+          )}
+          {allAccounts.length > 0 && connectAccountMenu}
+        </div>
       </div>
+
+      {requiresLiveSenderTrial && (
+        <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-4 flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-1 max-w-2xl">
+            <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
+              <Zap className="h-4 w-4 text-amber-500 shrink-0" />
+              Go live with LinkedIn, Instagram, or WhatsApp — $9 for 7 days
+            </div>
+            <p className="text-xs text-muted-foreground leading-relaxed">
+              Start the $9 7-day Live Trial to connect your included sender account and message leads (then $67/mo or $490/yr, cancel in 1 click). Already have a Unipile key?{" "}
+              <Link to="/settings?tab=api-keys" className="underline text-foreground/80 hover:text-foreground">
+                Connect it free in API Keys
+              </Link>
+              .
+            </p>
+          </div>
+          <Button
+            size="sm"
+            onClick={() => {
+              setLiveTrialProvider(undefined);
+              setLiveTrialOpen(true);
+            }}
+            className="shrink-0"
+          >
+            Go live for $9
+          </Button>
+        </div>
+      )}
+
+      {(unipileData?.accounts ?? []).map(account => {
+        const health = account.metadata?.v2_provider_health as
+          | { availability?: { state?: string }; initial_sync?: { state?: string } } | undefined;
+        const state = health?.availability?.state;
+        const notices = [
+          state === "degraded" ? "Some provider features are temporarily unavailable." : null,
+          state === "partial" ? "Some provider features need reauthentication." : null,
+          health?.initial_sync?.state === "failed" ? "Initial sync failed; historical data may be incomplete." : null,
+        ].filter(Boolean);
+        if (!notices.length) return null;
+        return (
+          <Alert key={account.id} className="border-amber-300 bg-amber-50">
+            <AlertDescription className="text-amber-800">
+              <strong>{account.display_name || account.username || getProviderLabel(account.provider)}</strong>: {notices.join(" ")}
+            </AlertDescription>
+          </Alert>
+        );
+      })}
 
       {/* The org's own v2 key can't register the webhook, so replies would never arrive */}
       {syncV2.data?.webhook === 'not_permitted' && unipileData?.hasV2Key && (
@@ -416,6 +679,13 @@ export function SendersSettings() {
         onClearSelection={() => setSelectedIds(new Set())}
         onBulkAssignOwner={handleBulkAssignOwner}
         members={orgMembers}
+      />
+
+      <LiveSenderTrialModal
+        open={liveTrialOpen}
+        onOpenChange={setLiveTrialOpen}
+        providerLabel={liveTrialProvider}
+        returnPath="/settings?tab=senders"
       />
     </div>
   );

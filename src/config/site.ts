@@ -51,13 +51,7 @@ export const SUPPORT_EMAIL =
 export const BILLING_EMAIL =
   (env.VITE_BILLING_EMAIL as string | undefined) || "billing@automatedclientacquisition.com";
 
-/**
- * Public storage that hosts ACA's shared assets: starter-pack character
- * images and the sound effects library. It defaults to ACA Cloud's public
- * buckets, which any install can load from; point it elsewhere to self-host
- * the files too.
- */
+/** Public buckets on this install, or a separately configured asset host. */
 export const ACA_ASSETS_URL = trimSlash(
-  (env.VITE_ACA_ASSETS_URL as string | undefined) ||
-    "https://neqyerjlcrxjsgkhxalx.supabase.co/storage/v1/object/public",
+  (env.VITE_ACA_ASSETS_URL as string | undefined) || `${SUPABASE_URL}/storage/v1/object/public`,
 );

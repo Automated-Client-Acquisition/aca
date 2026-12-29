@@ -247,7 +247,7 @@ curl https://api.automatedclientacquisition.com/v1/lists \
 
 ### Self-hosting
 
-Clone, create the database from one baseline migration, deploy the edge functions, then start the
+Clone, apply the database migrations, deploy the edge functions, then start the
 app and the background workers with Docker Compose. The full guide is
 [docs/SELF_HOSTING.md](docs/SELF_HOSTING.md). You'll need:
 

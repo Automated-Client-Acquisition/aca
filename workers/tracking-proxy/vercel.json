@@ -1,0 +1,8 @@
+{
+  "rewrites": [
+    { "source": "/functions/v1/:path*", "destination": "/api/proxy" },
+    { "source": "/u/:token", "destination": "/api/proxy" },
+    { "source": "/registrar-proxy", "destination": "/api/registrar-proxy" },
+    { "source": "/health", "destination": "/api/health" }
+  ]
+}

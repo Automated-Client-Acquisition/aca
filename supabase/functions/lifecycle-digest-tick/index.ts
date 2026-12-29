@@ -32,7 +32,7 @@ const corsHeaders = {
 // Default must be the host the app actually serves from. app.* is not
 // wired up (404s), so an unset APP_URL used to make every link dead.
 const FROM = Deno.env.get("ONBOARDING_DRIP_FROM") ||
-  fromAddress("cedric");
+  fromAddress("team");
 
 const WEEK_MS = 7 * 24 * 3600 * 1000;
 const DORMANCY_SILENCE_MS = 7 * 24 * 3600 * 1000;   // no sends for this long

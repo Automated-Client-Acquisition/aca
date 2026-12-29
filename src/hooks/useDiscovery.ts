@@ -133,7 +133,7 @@ export interface PackRefreshJob {
 }
 
 /**
- * Static signal catalog. Each entry starts with a SignalBase event feed, then
+ * Static signal catalog. Each entry starts with an ACA event feed, then
  * routes matching companies through website resolution, DM discovery, email
  * verification, CRM upsert, smart-list membership, and outreach enrollment.
  */
@@ -144,8 +144,6 @@ export interface PackCatalogEntry {
   description: string;
   defaultCadence: RefreshCadence;
   sources: string[];
-  /** Private BYOK dependency; public Hermes signals never use this provider. */
-  requiresProvider?: "apify";
 }
 
 export const PACK_CATALOG: PackCatalogEntry[] = [
@@ -154,40 +152,36 @@ export const PACK_CATALOG: PackCatalogEntry[] = [
     tier: "signal",
     label: "Just-Funded SaaS",
     description:
-      "Private funding discovery from SignalBase. Connect your own Apify key; ACA keeps the source article, round, amount, investors, company website, decision maker, verified email, and outreach context.",
+      "Track recent funding rounds. ACA keeps the source article, round, amount, investors, company website, decision maker, verified email, and outreach context.",
     defaultCadence: "daily",
-    sources: ["SignalBase via your Apify key"],
-    requiresProvider: "apify",
+    sources: ["ACA Signal Engine"],
   },
   {
     key: "aggressive_hiring",
     tier: "signal",
     label: "Aggressive Hiring",
     description:
-      "Private hiring discovery from SignalBase. Your Apify key funds the source; ACA uses job context to find the company site, decision makers, verified emails, and outreach angle.",
+      "Track hiring activity. ACA uses job context to find the company site, decision makers, verified emails, and outreach angle.",
     defaultCadence: "weekly",
-    sources: ["SignalBase via your Apify key"],
-    requiresProvider: "apify",
+    sources: ["ACA Signal Engine"],
   },
   {
     key: "new_leadership",
     tier: "signal",
     label: "New Leadership",
     description:
-      "Private executive-change discovery from SignalBase. Your Apify key funds the source; ACA verifies the company and preserves the role-change context.",
+      "Track executive changes. ACA verifies the company and preserves the role-change context.",
     defaultCadence: "weekly",
-    sources: ["SignalBase via your Apify key"],
-    requiresProvider: "apify",
+    sources: ["ACA Signal Engine"],
   },
   {
     key: "recent_acquisitions",
     tier: "signal",
     label: "Recent Acquisitions",
     description:
-      "Private M&A discovery from SignalBase. Your Apify key funds the source; ACA keeps evidence and acquisition context before routing the account into contact discovery.",
+      "Track mergers and acquisitions. ACA keeps evidence and acquisition context before routing the account into contact discovery.",
     defaultCadence: "weekly",
-    sources: ["SignalBase via your Apify key"],
-    requiresProvider: "apify",
+    sources: ["ACA Signal Engine"],
   },
   {
     key: "unipile_inbound",
@@ -376,7 +370,7 @@ export function useUpdatePackSubscription() {
 
 /**
  * Edit an existing signal. Updates name, ICP, scoring band, caps, cadence,
- * and the SignalBase trigger config. Pack key + tier are immutable (changing
+ * and the signal trigger config. Pack key + tier are immutable (changing
  * them would change the underlying data type). Smart-list filter is updated
  * if min_icp_score moves so the dynamic list stays consistent with the new
  * threshold.
@@ -633,8 +627,7 @@ export function useTriggerPackRefresh() {
         toast.success(`Refresh complete — ${result?.companies} companies discovered`);
       } else {
         toast.info(
-          "Refresh ran but returned no records. Check your filters " +
-          "(positions/departments/seniorities must match the SignalBase enums).",
+          "Refresh returned no records. Try widening the date range or removing a filter.",
         );
       }
     },
@@ -870,7 +863,7 @@ export interface ReviewQueueRow {
 }
 
 // Total Apify actor runs ever kicked off for this subscription (across all
-// refresh jobs). Used to surface SignalBase spend per signal — wide
+// refresh jobs). Used to surface Apify usage per signal — wide
 // date_preset windows × daily cadence × multi-page kickoffs add up fast
 // and users currently have no visibility into the number.
 export function useApifyRunsTotal(subscriptionId: string | null | undefined) {
@@ -1160,7 +1153,7 @@ export interface CreateSignalInput {
 }
 
 /**
- * Map pack_key → SignalBase signalType used in discovery_metadata.signal_type.
+ * Map pack_key → signal type used in discovery_metadata.signal_type.
  * Used when building the smart list filter criteria.
  */
 function packKeyToSignalType(packKey: string): string {
@@ -1385,7 +1378,7 @@ export interface SignalCompanyRow {
   latest_signal_type: string | null;
   /** Pre-formatted human-readable summary (e.g. "Hiring: Account Rep in Irvine, CA") */
   latest_signal_detail: string | null;
-  /** Full SignalBase record for the latest occurrence — every datapoint */
+  /** Full signal record for the latest occurrence — every datapoint */
   latest_raw_signal: Record<string, unknown> | null;
   /** Top-level evidence_url from the latest signal_activity_log row.
    *  Mostly used as a fallback for older rows where raw_signal is null

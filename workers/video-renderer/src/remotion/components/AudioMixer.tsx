@@ -94,10 +94,10 @@ export const SoundEffect: React.FC<SoundEffectProps> = ({
 /**
  * Map sound effect type to a hosted URL.
  * SFX files are stored in Supabase Storage under content-media/sfx/. The base is
- * ACA_ASSETS_URL (passed in by render.ts as a Remotion env variable), defaulting to
- * ACA Cloud's public bucket so any install can play them.
+ * ACA_ASSETS_URL (passed in by render.ts as a Remotion env variable), falling back to
+ * the local public storage path.
  */
-const DEFAULT_ASSETS_URL = 'https://neqyerjlcrxjsgkhxalx.supabase.co/storage/v1/object/public';
+const DEFAULT_ASSETS_URL = '/storage/v1/object/public';
 
 const SFX_FILES: Record<SoundEffectType, string> = {
   whoosh: 'whoosh.wav',

@@ -1,3 +1,4 @@
+import { SELF_HOSTED } from '../_shared/site-config.ts';
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient, SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.81.1";
 import { UnipileClient } from 'npm:unipile-node-sdk@^1.4';
@@ -48,8 +49,10 @@ serve(async (req) => {
 
     // The service-role client below acts on whatever org the body names, so the
     // caller must be able to access it (a valid anon-key JWT alone is not enough).
+    let isSuperAdmin = false;
     try {
-      await assertOrgAccess(req, supabase, organizationId);
+      const access = await assertOrgAccess(req, supabase, organizationId) as { isSuperAdmin?: boolean } | void;
+      isSuperAdmin = Boolean(access?.isSuperAdmin);
     } catch (authErr) {
       return unauthorized(authErr, corsHeaders);
     }
@@ -87,9 +90,77 @@ serve(async (req) => {
         throw new Error(`${normalizedProvider} is not available on Unipile v2. Add a Unipile v1 API key in Settings > Integrations to connect it.`);
       }
       const encryptionKey = Deno.env.get('ENCRYPTION_KEY')!;
-      const apiKey = reconnectAccountId
-        ? await v2ApiKeyForAccount({ access_token_encrypted: reconnectKeyCopy }, encryptionKey)
-        : (await resolveOrgV2Key(supabase, organizationId, encryptionKey)).apiKey;
+      let apiKey: string;
+      if (reconnectAccountId) {
+        apiKey = await v2ApiKeyForAccount({ access_token_encrypted: reconnectKeyCopy }, encryptionKey);
+      } else {
+        const orgV2Key = await resolveOrgV2Key(supabase, organizationId, encryptionKey);
+        // Enforce platform-managed sender eligibility & seat limit (1 included + paid extra seats at $15/mo).
+        // Orgs using their own BYOK unipile_v2 key (encryptedKey != null) bypass platform billing & seat caps.
+        if (!SELF_HOSTED && !orgV2Key.encryptedKey && !isSuperAdmin) {
+          const [{ count: platformUsedCount }, { data: orgRow }] = await Promise.all([
+            supabase
+              .from('unipile_accounts')
+              .select('id', { count: 'exact', head: true })
+              .eq('organization_id', organizationId)
+              .is('access_token_encrypted', null)
+              .neq('status', 'disconnected'),
+            supabase
+              .from('organizations')
+              .select('type, extra_unipile_seats, subscription_status, stripe_subscription_id')
+              .eq('id', organizationId)
+              .maybeSingle(),
+          ]);
+
+          const orgBilling = orgRow as {
+            type?: string | null;
+            extra_unipile_seats?: number | null;
+            subscription_status?: string | null;
+            stripe_subscription_id?: string | null;
+          } | null;
+
+          // Unipile bills per connected account per month. Require an active plan or
+          // $9 7-day Live Sender Trial before provisioning a managed sender seat.
+          // Agencies, client sub-orgs, comped/active orgs, and BYOK orgs are exempt.
+          const isAgencyOrClient = orgBilling?.type === 'agency' || orgBilling?.type === 'client';
+          const hasPaidOrCardTrial =
+            orgBilling?.subscription_status === 'active' ||
+            (Boolean(orgBilling?.stripe_subscription_id) && orgBilling?.subscription_status !== 'canceled');
+
+          if (!isAgencyOrClient && !hasPaidOrCardTrial) {
+            return new Response(
+              JSON.stringify({
+                error: 'Start the $9 7-day Live Sender Trial to connect your included managed sender seat (or add your own Unipile API key in Settings > API Keys).',
+                code: 'LIVE_SENDER_TRIAL_REQUIRED',
+                trialPriceUsd: 9,
+                trialDays: 7,
+              }),
+              { status: 402, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+            );
+          }
+
+          const includedSeats = 1;
+          const extraSeats = Math.max(0, Number(orgBilling?.extra_unipile_seats ?? 0));
+          const allowedSeats = includedSeats + extraSeats;
+          const usedSeats = platformUsedCount ?? 0;
+
+          if (usedSeats >= allowedSeats) {
+            return new Response(
+              JSON.stringify({
+                error: `You've used ${usedSeats} of ${allowedSeats} included sender seat${allowedSeats === 1 ? '' : 's'}. Add an extra sender seat ($15/mo) to connect another account.`,
+                code: 'UNIPILE_SEAT_LIMIT_REACHED',
+                usedSeats,
+                allowedSeats,
+                includedSeats,
+                extraSeats,
+                seatPriceUsd: 15,
+              }),
+              { status: 402, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+            );
+          }
+        }
+        ({ apiKey } = orgV2Key);
+      }
       const origin = req.headers.get('origin') || req.headers.get('referer')?.split('?')[0].replace(/\/$/, '');
       const authUrl = await createV2HostedAuthLink(
         supabase, new UnipileV2Client({ apiKey }), supabaseUrl, organizationId, origin ?? null,

@@ -1,6 +1,19 @@
 import { assert, assertEquals, assertRejects } from 'https://deno.land/std@0.168.0/testing/asserts.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.81.1';
-import { createTableColumn, listDataTables, listTableColumns, listTableRows, updateTableColumn } from './table-column-api.ts';
+import {
+  addTableRows,
+  createDataTable,
+  createTableColumn,
+  deleteDataTable,
+  deleteTableColumn,
+  deleteTableRows,
+  listDataTables,
+  listTableColumns,
+  listTableRows,
+  updateDataTable,
+  updateTableColumn,
+  updateTableRow,
+} from './table-column-api.ts';
 import { ApiError } from './rest-api.ts';
 
 const ORG = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -157,4 +170,81 @@ Deno.test('column edits return a conflict on concurrent changes', async () => {
   const { supabase } = fixture({ stale: true });
   const result = await assertRejects(() => updateTableColumn(supabase, ORG, TABLE, COLUMN, { hidden: true }), ApiError);
   assertEquals(result.status, 409);
+});
+
+Deno.test('table CRUD and row CRUD scope to workspace and auto-create columns', async () => {
+  const requests: Array<{ method: string; path: string; body: unknown }> = [];
+  const supabase = createClient('https://database.invalid', 'test-key', {
+    global: {
+      fetch: async (input, init) => {
+        const req = new Request(input, init);
+        const url = new URL(req.url);
+        const body = req.body ? await req.json() : null;
+        requests.push({ method: req.method, path: url.pathname, body });
+
+        if (url.pathname.endsWith('/lead_lists')) {
+          if (req.method === 'POST') {
+            return Response.json({ id: TABLE, name: body.name, description: body.description, status: 'active', lead_count: 0 });
+          }
+          if (req.method === 'PATCH') {
+            return Response.json({ id: TABLE, name: body.name ?? 'Updated', status: body.status ?? 'active' });
+          }
+          return Response.json([{ id: TABLE, name: 'Test Table', status: 'active' }]);
+        }
+        if (url.pathname.endsWith('/list_columns')) {
+          if (req.method === 'POST') {
+            const arr = Array.isArray(body) ? body : [body];
+            return Response.json(arr.map((c, i) => ({ id: COLUMN, position: i, ...c })));
+          }
+          if (req.method === 'DELETE') return Response.json([]);
+          return Response.json([existing]);
+        }
+        if (url.pathname.endsWith('/list_rows')) {
+          if (req.method === 'POST') {
+            const arr = Array.isArray(body) ? body : [body];
+            return Response.json(arr.map((r, i) => ({ id: 100 + i, data: r.data, created_at: REVISION, updated_at: REVISION })));
+          }
+          if (req.method === 'GET') {
+            return Response.json([{ id: 100, data: { classification: 'A', company: 'Acme' } }]);
+          }
+          if (req.method === 'PATCH') {
+            return Response.json({ id: 100, data: body.data, created_at: REVISION, updated_at: REVISION });
+          }
+          if (req.method === 'DELETE') {
+            return Response.json([{ id: 100 }]);
+          }
+        }
+        return Response.json([]);
+      },
+    },
+  });
+
+  const created = await createDataTable(supabase, ORG, {
+    name: 'Outreach List',
+    rows: [{ company: 'Acme', email: 'ceo@acme.com' }],
+  });
+  assertEquals(created.id, TABLE);
+  assertEquals(created.rows_added, 1);
+  assertEquals(created.columns.length, 2);
+
+  const updatedTable = await updateDataTable(supabase, ORG, TABLE, { name: 'Renamed' });
+  assertEquals(updatedTable.name, 'Renamed');
+
+  const deletedTable = await deleteDataTable(supabase, ORG, TABLE);
+  assertEquals(deletedTable.status, 'archived');
+
+  const deletedCol = await deleteTableColumn(supabase, ORG, TABLE, COLUMN);
+  assertEquals(deletedCol.deleted, true);
+
+  const added = await addTableRows(supabase, ORG, TABLE, {
+    rows: [{ company: 'Beta', new_col: 'val' }],
+  });
+  assertEquals(added.inserted, 1);
+  assertEquals(added.created_columns.length, 2);
+
+  const updatedRow = await updateTableRow(supabase, ORG, TABLE, 100, { company: 'Acme Inc' });
+  assertEquals(updatedRow.data, { classification: 'A', company: 'Acme Inc' });
+
+  const deletedRows = await deleteTableRows(supabase, ORG, TABLE, { row_ids: [100] });
+  assertEquals(deletedRows.deleted, 1);
 });

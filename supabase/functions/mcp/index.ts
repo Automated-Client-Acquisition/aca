@@ -16107,18 +16107,6 @@ async function handleMcpRequest(
           case "list_lead_lists":
             result = await listLeadLists(supabase, ctx, toolArgs);
             break;
-          case "list_tables":
-          case "list_table_columns":
-          case "get_table_column":
-          case "create_table_column":
-          case "update_table_column": {
-            const scope = TABLE_COLUMN_TOOLS[toolName].scope;
-            if (!ctx.permissions.some((permission) => [scope, "lead-lists:*", "admin:*", "*"].includes(permission))) {
-              throw new Error(`This API key needs ${scope} to use ${toolName}`);
-            }
-            result = await callTableColumnTool(toolName, supabase, getEffectiveOrgId(ctx), toolArgs);
-            break;
-          }
           case "get_lead_list":
             result = await getLeadList(supabase, ctx, toolArgs);
             break;
@@ -16249,6 +16237,14 @@ async function handleMcpRequest(
             break;
 
           default:
+            if (isTableColumnTool(toolName)) {
+              const scope = TABLE_COLUMN_TOOLS[toolName].scope;
+              if (!ctx.permissions.some((permission) => [scope, "lead-lists:*", "admin:*", "*"].includes(permission))) {
+                throw new Error(`This API key needs ${scope} to use ${toolName}`);
+              }
+              result = await callTableColumnTool(toolName, supabase, getEffectiveOrgId(ctx), toolArgs);
+              break;
+            }
             throw new Error(`Unknown tool: ${toolName}`);
         }
 

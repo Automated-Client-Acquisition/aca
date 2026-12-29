@@ -367,7 +367,7 @@ export async function buildIcpLeadTable(args: {
   const peopleColumns = peopleColumnRows(listId, orgId);
   const { error: colErr } = await supabase.from('list_columns').insert([
     ...peopleColumns,
-    { list_id: listId, organization_id: orgId, key: 'buyer_fit_score', name: 'Buyer fit (out of 10)', type: 'number', position: peopleColumns.length, width: 150, config: { built_by: 'onboarding', minimum_score: MIN_BUYER_FIT } },
+    { list_id: listId, organization_id: orgId, key: 'buyer_fit_score', name: 'Buyer fit (out of 10)', type: 'number', position: peopleColumns.length, width: 150, hidden: false, config: { built_by: 'onboarding', minimum_score: MIN_BUYER_FIT } },
   ]);
   if (colErr) throw colErr;
   await ensureColumns(supabase, listId, orgId, rows);
@@ -580,7 +580,7 @@ ${signOffLine((seller.fullName || '').trim().split(/\s+/)[0] || '')}`;
     { name: 'LinkedIn note', type: 'text', description: 'max 280 characters' },
   ];
   const { data: ai, error } = await supabase.from('list_columns').insert({
-    list_id: listId, organization_id: orgId, key: MESSAGE_COLS.why, name: 'Why they fit', type: 'ai', position: pos++, width: 280,
+    list_id: listId, organization_id: orgId, key: MESSAGE_COLS.why, name: 'Why they fit', type: 'ai', position: pos++, width: 280, hidden: false,
     config: {
       use_case: 'content', model: MESSAGE_MODEL, prompt, outputs, built_by: 'onboarding',
       output_columns: { Subject: MESSAGE_COLS.subject, 'Opening email': MESSAGE_COLS.email, 'LinkedIn note': MESSAGE_COLS.linkedin },
@@ -591,9 +591,9 @@ ${signOffLine((seller.fullName || '').trim().split(/\s+/)[0] || '')}`;
     { key: MESSAGE_COLS.subject, name: 'Subject', width: 200 },
     { key: MESSAGE_COLS.email, name: 'Opening email', width: 380 },
     { key: MESSAGE_COLS.linkedin, name: 'LinkedIn note', width: 320 },
-  ].map((c) => ({ list_id: listId, organization_id: orgId, key: c.key, name: c.name, type: 'text', width: c.width, position: pos++, config: { from_column_id: (ai as { id: string }).id } }));
+  ].map((c) => ({ list_id: listId, organization_id: orgId, key: c.key, name: c.name, type: 'text', width: c.width, hidden: false, position: pos++, config: { from_column_id: (ai as { id: string }).id } }));
   const email = {
-    list_id: listId, organization_id: orgId, key: MESSAGE_COLS.work_email, name: 'Work email', type: 'waterfall', width: 230, position: pos++,
+    list_id: listId, organization_id: orgId, key: MESSAGE_COLS.work_email, name: 'Work email', type: 'waterfall', width: 230, hidden: false, position: pos++,
     config: {
       kind: 'email', providers: ['quickenrich'], built_by: 'onboarding',
       inputs: { first_name: 'first_name', last_name: 'last_name', full_name: 'full_name', company_domain: 'company_url', company_name: 'company_name', linkedin_url: 'employee_linkedin' },

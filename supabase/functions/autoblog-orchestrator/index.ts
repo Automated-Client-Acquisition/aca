@@ -24,18 +24,18 @@ import { PUBLIC_SITE_HOST } from "../_shared/site-config.ts";
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
-const REPO_OWNER = "seguelaCedric";
-const REPO_NAME = "screenshot-perfect";
+const REPO_OWNER = Deno.env.get("AUTOBLOG_REPO_OWNER") || "";
+const REPO_NAME = Deno.env.get("AUTOBLOG_REPO_NAME") || "";
 const REPO_BRANCH = "main";
 const MAX_POSTS_PER_RUN = 1;
 
 const NOTION_VERSION = "2022-06-28";
-const PAGES_DS_ID = "a4cd04da-a046-49c0-be73-f64aeb714fdc";
+const PAGES_DS_ID = Deno.env.get("AUTOBLOG_PAGES_DS_ID") || "";
 
 const SITE_HOST = PUBLIC_SITE_HOST;
 const SITE_BASE = `https://${SITE_HOST}`;
 
-const INDEXNOW_KEY = "26b8f520edc7ac289e448fce828276d4";
+const INDEXNOW_KEY = Deno.env.get("AUTOBLOG_INDEXNOW_KEY") || "";
 const INDEXNOW_KEY_LOCATION = `${SITE_BASE}/${INDEXNOW_KEY}.txt`;
 
 const CTA_HREF = "https://www.skool.com/aca-xtreme";
@@ -548,6 +548,7 @@ async function pingGoogleIndexing(serviceRoleKey: string, url: string): Promise<
 }
 
 async function pingIndexNow(slug: string): Promise<boolean> {
+  if (!INDEXNOW_KEY) return false;
   try {
     const resp = await fetch("https://api.indexnow.org/indexnow", {
       method: "POST",
@@ -634,7 +635,7 @@ async function runPipeline(args: PipelineArgs): Promise<void> {
             ...post,
             publishDate: today,
             modifiedDate: today,
-            author: "Cedric Seguela",
+            author: "Editorial team",
             authorRole: "Founder, ACA",
             featured: false,
             ctaHref: CTA_HREF,
@@ -697,6 +698,7 @@ Deno.serve(async (req) => {
 
   const missing: string[] = [];
   if (!openrouterKey) missing.push("OPENROUTER_API_KEY");
+  for (const [name,value] of Object.entries({REPO_OWNER,REPO_NAME,PAGES_DS_ID})) if (!value) missing.push("AUTOBLOG_" + name);
   if (!notionKey) missing.push("NOTION_API_KEY");
   if (!ghToken) missing.push("GITHUB_TOKEN");
   if (!replicateToken) missing.push("REPLICATE_API_TOKEN");

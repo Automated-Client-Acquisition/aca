@@ -22,7 +22,8 @@ Deno.test('a place is checked every 30 min while it has a fresh post, then less 
   assertEquals(placeDue(HOUR, null, now), true);
   assertEquals(placeDue(HOUR, '2026-12-03T09:45:00Z', now), false);
   assertEquals(placeDue(HOUR, '2026-12-03T09:29:00Z', now), true);
-  assertEquals(placeDue(HOUR, '2026-12-03T09:33:00Z', now, 5 * MIN), true);
+  assertEquals(placeDue(HOUR, '2026-12-03T09:33:00Z', now, 5 * MIN), false);
+  assertEquals(placeDue(HOUR, '2026-12-03T09:25:00Z', now, 5 * MIN), true);
 });
 
 Deno.test('a read is due only while the seen counter is ahead of the last read', () => {
@@ -52,4 +53,17 @@ Deno.test('listPlaceCounters maps each listed post to its counter, by activity n
   assertEquals(counters.has('7533000000000000002'), false);
   assertEquals(calls[0].includes('/acc_1/users/ACoAAD/posts'), true);
   assertEquals(commentsCounterOf({ comments_counter: '4' }), 4);
+});
+
+Deno.test('placeCheckInterval scales up when an account watches many company pages', () => {
+  assertEquals(placeCheckInterval(2 * HOUR, 1), 30 * MIN);
+  // Ordinary places share the daily budget of 84 list requests.
+  const interval = (pages: number) => Math.ceil(24 * HOUR * pages / 84);
+  assertEquals(placeCheckInterval(2 * HOUR, 3), interval(3));
+  assertEquals(placeCheckInterval(2 * HOUR, 13), interval(13));
+  assertEquals(placeCheckInterval(12 * HOUR, 13), interval(13));
+  assertEquals(placeDue(2 * HOUR, null, 1000, 0, 13), true);
+  assertEquals(placeDue(2 * HOUR, new Date(1000).toISOString(), 1000 + 60 * MIN, 0, 13), false);
+  assertEquals(placeDue(2 * HOUR, new Date(1000).toISOString(), 1000 + interval(13) - 1, 0, 13), false);
+  assertEquals(placeDue(2 * HOUR, new Date(1000).toISOString(), 1000 + interval(13), 0, 13), true);
 });

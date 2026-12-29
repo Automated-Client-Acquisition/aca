@@ -116,7 +116,7 @@ export default function PublicRecordsPage() {
               <h1 className="text-2xl font-bold">Public records</h1>
             </div>
             <p className="text-sm text-muted-foreground mt-1 max-w-2xl">
-              Review the curated Hermes signal feed before it appears on the public Signals page. Private customer SignalBase packs never appear here.
+              Review the curated Hermes signal feed before it appears on the public Signals page. Private customer packs never appear here.
             </p>
           </div>
           <Button variant="outline" size="sm" asChild>

@@ -13,6 +13,10 @@ export interface UnipileAccountMetadata {
   };
   connection_params?: Record<string, unknown>;
   sources?: unknown[];
+  v2_provider_health?: {
+    availability?: { state?: string; at?: string; product?: string | null };
+    initial_sync?: { state?: string; at?: string; product?: string | null };
+  };
 }
 
 export type UnipileProvider = 'LINKEDIN' | 'INSTAGRAM' | 'EMAIL' | 'WHATSAPP' | 'TELEGRAM' | 'MESSENGER' | 'GOOGLE' | 'OUTLOOK' | 'MAIL' | 'TWITTER';

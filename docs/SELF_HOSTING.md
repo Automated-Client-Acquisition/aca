@@ -39,7 +39,7 @@ openssl rand -hex 32   # INTERNAL_WEBHOOK_SECRET
 
 ## 1. Database
 
-The whole schema is one migration, `supabase/migrations/20261102000000_baseline.sql`.
+Apply every file in `supabase/migrations/` in order. The November baseline alone lacks Tables and campaign planning.
 
 **Supabase Cloud**
 
@@ -183,11 +183,25 @@ infrastructure, so they can't be self-hosted. A self-hosted install can use them
 
 ## Updating
 
+### Upgrading from v0.1.0
+
+Back up the database and test the upgrade on a copy first. Keep the existing migration history. Run `supabase db push --dry-run` against your linked project and check that only the December application sync is pending. Never reset a deployed database.
+
+The upgrade preserves rows in nine retired pool tables and revokes client access to them. It removes the old pool job functions and replaces the conversation function signature. Check any custom SQL that calls those functions before upgrading.
+
+After deploying the functions, compare your Vault entries with [the example](../supabase/sql/vault_secrets.example.sql). Add only missing entries for integrations you use. Review [the cron schedule](../supabase/sql/cron_jobs.sql) and apply only the jobs you need. Check existing jobs separately because scheduling by name leaves unrelated jobs in place.
+
+- **Workflow webhooks** now require a gateway JWT in addition to the workflow token. Update callers before enabling their jobs.
+- **Media** defaults to your project's public storage. Set `VITE_ACA_ASSETS_URL` and `ACA_ASSETS_URL` if you host starter images and sound effects elsewhere.
+- **Optional integrations** use your own settings. For a lead magnet pilot, configure the house organization, matching campaign IDs and pilot records. Leave the pilot disabled unless those records and your delivery rules are ready. The publishing integration needs your own GitHub repository and Notion data source.
+
+### Upgrade commands
+
 ```bash
 git pull
 npm ci
 supabase db push                 # new migrations
 supabase functions deploy
 npm run build                    # then redeploy the app
-docker compose --profile <yours> up -d --build
+docker compose --profile outreach up -d --build  # use your installed profiles
 ```

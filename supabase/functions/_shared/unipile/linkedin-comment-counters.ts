@@ -39,25 +39,49 @@ export function activityKey(id: string | null | undefined): string | null {
 }
 
 /**
- * How long to wait between two counter checks on a place, by its youngest watched post:
- * keyword comments come early, so every 30 min for 6 hours, every 2 hours to a day, then every 6.
+ * Allocate the per-account listing budget across places, reserving 36 calls/day
+ * for places with known high engagement and 48 for the rest (84 max/day).
+ * A hot place remains hot within the monitored 14-day window: a viral post does
+ * not become cold just because it is more than one day old. 429s still back off.
  */
-export function placeCheckInterval(youngestPostAgeMs: number): number {
-  if (youngestPostAgeMs < 6 * HOUR_MS) return 30 * MINUTE_MS;
-  if (youngestPostAgeMs < 24 * HOUR_MS) return 2 * HOUR_MS;
-  return 6 * HOUR_MS;
+const DAY_MS = 24 * HOUR_MS;
+const LIST_REQUESTS_PER_DAY = 84;
+const HOT_REQUESTS_PER_DAY = 36;
+
+export function isHotCommentPlace(rows: Array<{ comments_counter_seen?: number | null; comments_count?: number | null }>): boolean {
+  return rows.some((r) => {
+    const seen = r.comments_counter_seen ?? 0;
+    return seen >= 20 || seen - (r.comments_count ?? 0) >= 5;
+  });
 }
 
-/** Whether a place is due a counter check. `jitterMs` spreads checks so they don't land on the clock. */
+export function placeCheckInterval(youngestPostAgeMs: number, placeCount = 1, hotPlaceCount = 0, hot = false): number {
+  const count = Math.max(1, placeCount);
+  const hotCount = Math.max(0, Math.min(count, hotPlaceCount));
+  const baseline = youngestPostAgeMs < 6 * HOUR_MS ? 30 * MINUTE_MS :
+    youngestPostAgeMs < 24 * HOUR_MS ? 2 * HOUR_MS : 6 * HOUR_MS;
+  if (hot && hotCount > 0) {
+    const budget = hotCount === count ? LIST_REQUESTS_PER_DAY : HOT_REQUESTS_PER_DAY;
+    return Math.max(30 * MINUTE_MS, Math.ceil(DAY_MS * hotCount / budget));
+  }
+  const ordinaryCount = Math.max(1, count - hotCount);
+  const budget = hotCount > 0 ? LIST_REQUESTS_PER_DAY - HOT_REQUESTS_PER_DAY : LIST_REQUESTS_PER_DAY;
+  return Math.max(baseline, Math.ceil(DAY_MS * ordinaryCount / budget));
+}
+
+/** Jitter delays, rather than accelerates, calls against the daily budget. */
 export function placeDue(
   youngestPostAgeMs: number,
   lastCheckedAt: string | null | undefined,
   now = Date.now(),
   jitterMs = 0,
+  placeCount = 1,
+  hotPlaceCount = 0,
+  hot = false,
 ): boolean {
   const last = lastCheckedAt ? Date.parse(lastCheckedAt) : NaN;
   if (!Number.isFinite(last)) return true;
-  return now - last >= placeCheckInterval(youngestPostAgeMs) - jitterMs;
+  return now - last >= placeCheckInterval(youngestPostAgeMs, placeCount, hotPlaceCount, hot) + Math.max(0, jitterMs);
 }
 
 /** True when a counter listing saw more comments than the last read processed. */

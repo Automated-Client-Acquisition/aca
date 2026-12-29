@@ -24,52 +24,52 @@ Deno.test('checkPost flags what would fail, like the composer', () => {
 
 // GHL ids look like <ghl account>_<location>_<LinkedIn page id>_page (or _<member id>_profile).
 const ghl = (id: string, platform: string, name: string): TwinCandidate => ({ id: `65aa_Loc1_${id}`, platform, name, provider: 'ghl' });
-const native = (target: string, name: string, account = 'e9b18763-2669-4541-9ff2-7d9ec5cf9c77'): TwinCandidate =>
+const native = (target: string, name: string, account = '00000000-0000-4000-8000-000000000001'): TwinCandidate =>
   ({ id: `unipile:${account}:${target}`, platform: 'linkedin', name, provider: 'linkedin_native' });
 
 Deno.test('linkedInTarget reads the page or profile out of GHL and native ids', () => {
-  assertEquals(linkedInTarget('67154d44_M6wn_80761922_page'), '80761922');
-  assertEquals(linkedInTarget('67154d44_M6wn_amK0Qry_JS_profile'), 'profile');
-  assertEquals(linkedInTarget('unipile:e9b18763-2669-4541-9ff2-7d9ec5cf9c77:80761922'), '80761922');
-  assertEquals(linkedInTarget('unipile:e9b18763-2669-4541-9ff2-7d9ec5cf9c77:profile'), 'profile');
-  assertEquals(linkedInTarget('65bf98_M6wn_17841461431051665'), null);
+  assertEquals(linkedInTarget('00123456_demo_10000003_page'), '10000003');
+  assertEquals(linkedInTarget('00123456_demo_example_JS_profile'), 'profile');
+  assertEquals(linkedInTarget('unipile:00000000-0000-4000-8000-000000000001:10000003'), '10000003');
+  assertEquals(linkedInTarget('unipile:00000000-0000-4000-8000-000000000001:profile'), 'profile');
+  assertEquals(linkedInTarget('00234567_demo_10000000000000005'), null);
 });
 
 Deno.test('findGhlTwins: a GHL LinkedIn page is replaced by the native page with the same page id, never by name', () => {
   const twins = findGhlTwins([
-    native('111887297', 'Automated Client Acquisition'),
-    native('136944060', 'Automated Client Acquisition'),
-    ghl('111887297_page', 'linkedin', 'Automated Client Acquisition'),
-    ghl('136944060_page', 'linkedin', 'Automated Client Acquisition'),
+    native('100000001', 'Automated Client Acquisition'),
+    native('100000002', 'Automated Client Acquisition'),
+    ghl('100000001_page', 'linkedin', 'Automated Client Acquisition'),
+    ghl('100000002_page', 'linkedin', 'Automated Client Acquisition'),
     // Same name as a native page, but a page the native account does not manage: kept.
     ghl('999_page', 'linkedin', 'Automated Client Acquisition'),
   ]);
   assertEquals(twins, {
-    '65aa_Loc1_111887297_page': 'unipile:e9b18763-2669-4541-9ff2-7d9ec5cf9c77:111887297',
-    '65aa_Loc1_136944060_page': 'unipile:e9b18763-2669-4541-9ff2-7d9ec5cf9c77:136944060',
+    '65aa_Loc1_100000001_page': 'unipile:00000000-0000-4000-8000-000000000001:100000001',
+    '65aa_Loc1_100000002_page': 'unipile:00000000-0000-4000-8000-000000000001:100000002',
   });
 });
 
 Deno.test('findGhlTwins: a GHL LinkedIn profile is replaced by the one native profile with its name', () => {
-  assertEquals(findGhlTwins([native('profile', 'Cedric Seguela'), ghl('amK0Qry_JS_profile', 'linkedin', 'cedric seguela ')]), {
-    '65aa_Loc1_amK0Qry_JS_profile': 'unipile:e9b18763-2669-4541-9ff2-7d9ec5cf9c77:profile',
+  assertEquals(findGhlTwins([native('profile', 'Alex Example'), ghl('example_JS_profile', 'linkedin', 'alex example ')]), {
+    '65aa_Loc1_example_JS_profile': 'unipile:00000000-0000-4000-8000-000000000001:profile',
   });
   // Not sure which one: two native profiles, or two GHL profiles, with the name.
-  const other = 'a0b1c2d3-0000-4000-8000-000000000000';
+  const other = '00000000-0000-4000-8000-000000000002';
   assertEquals(findGhlTwins([native('profile', 'Sam Lee'), native('profile', 'Sam Lee', other), ghl('aa_profile', 'linkedin', 'Sam Lee')]), {});
   assertEquals(findGhlTwins([native('profile', 'Sam Lee'), ghl('aa_profile', 'linkedin', 'Sam Lee'), ghl('bb_profile', 'linkedin', 'Sam Lee')]), {});
   // A page never stands in for a profile, nor a profile for a page.
-  assertEquals(findGhlTwins([native('80761922', 'Sam Lee'), ghl('aa_profile', 'linkedin', 'Sam Lee')]), {});
-  assertEquals(findGhlTwins([native('profile', 'Acme'), ghl('80761922_page', 'linkedin', 'Acme')]), {});
+  assertEquals(findGhlTwins([native('10000003', 'Sam Lee'), ghl('aa_profile', 'linkedin', 'Sam Lee')]), {});
+  assertEquals(findGhlTwins([native('profile', 'Acme'), ghl('10000003_page', 'linkedin', 'Acme')]), {});
 });
 
 Deno.test('findGhlTwins: Zernio twins still match on channel and handle or name; other accounts stay', () => {
   const twins = findGhlTwins([
-    { id: 'zernio:6aeb', platform: 'instagram', name: 'Big Money Genius', username: 'big.moneygenius', provider: 'zernio' },
-    ghl('17841466648160611', 'instagram', 'big.moneygenius'),
-    ghl('000EZBHa8fFbk0I0mIGucus7', 'tiktok', 'big.moneygenius'),
-    ghl('80761922_page', 'linkedin', 'AI for Sales and Marketing'),
-    { id: 'f8abac64', platform: 'twitter', name: 'Cedric', username: 'flyingCedSeg', provider: 'x' },
+    { id: 'zernio:6aeb', platform: 'instagram', name: 'Demo Studio', username: 'demo.studio', provider: 'zernio' },
+    ghl('10000000000000004', 'instagram', 'demo.studio'),
+    ghl('000exampleaccount000001', 'tiktok', 'demo.studio'),
+    ghl('10000003_page', 'linkedin', 'AI for Sales and Marketing'),
+    { id: 'f8abac64', platform: 'twitter', name: 'Alex', username: 'alex_example', provider: 'x' },
   ]);
-  assertEquals(twins, { '65aa_Loc1_17841466648160611': 'zernio:6aeb' });
+  assertEquals(twins, { '65aa_Loc1_10000000000000004': 'zernio:6aeb' });
 });

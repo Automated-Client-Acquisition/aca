@@ -68,6 +68,7 @@ const EmailAnalytics = lazy(() => import("./pages/EmailAnalytics"));
 const LeadLists = lazy(() => import("./pages/LeadLists"));
 const LeadListDetail = lazy(() => import("./pages/LeadListDetail"));
 const Audiences = lazy(() => import("./pages/audiences/Audiences"));
+const GTM = lazy(() => import("./pages/GTM"));
 const TablesHome = lazy(() => import("./pages/tables/TablesHome"));
 const TableDetail = lazy(() => import("./pages/tables/TableDetail"));
 const TableFind = lazy(() => import("./pages/tables/TableFind"));
@@ -410,6 +411,7 @@ function AuthRoutes() {
             </ProtectedRoute>
           }
         />
+        <Route path="/gtm" element={<ProtectedRoute><GTM /></ProtectedRoute>} />
         {/* Tables - Clay-style data tables with AI search */}
         <Route
           path="/tables"

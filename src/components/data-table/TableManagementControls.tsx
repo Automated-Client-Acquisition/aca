@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from "react";
-import { ArrowDownUp, ChevronDown, FileUp, Loader2, Plus, Table2, X } from "lucide-react";
+import { ArrowDown, ArrowDownUp, ArrowUp, ChevronDown, FileUp, GripVertical, Loader2, Plus, RotateCcw, Table2, Trophy, X } from "lucide-react";
 import Papa from "papaparse";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -10,10 +10,15 @@ import {
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
+import { cn } from "@/lib/utils";
 import type { ListColumn } from "@/hooks/useDataTables";
 import {
   CSV_WRITABLE_TYPES, type SavedTableView, type TableSort, type TableViewSettings, type useTableManagement,
 } from "@/hooks/useTableManagement";
+import {
+  defaultSortDirection, reorderSortRules, sortDirectionLabels, suggestedRankColumns,
+} from "@/components/data-table/tableSortUtils";
 
 type Management = ReturnType<typeof useTableManagement>;
 type ManagementDialog = "view" | "rename_view" | "delete_view" | "csv" | "dedupe";
@@ -57,39 +62,302 @@ export function TableViewMenu({ views, active, isBusy, onSelect, onCreate, onUpd
   );
 }
 
-export function TableSortPopover({ columns, sorts, onChange }: {
+const TOP_RANK_PRESETS = [10, 25, 50, 100] as const;
+
+export function TableSortPopover({
+  columns,
+  sorts,
+  onChange,
+  showRanks = true,
+  onShowRanksChange,
+  onSelectTopN,
+  totalRows,
+}: {
   columns: ListColumn[];
   sorts: TableSort[];
   onChange: (value: TableSort[]) => void;
+  showRanks?: boolean;
+  onShowRanksChange?: (show: boolean) => void;
+  onSelectTopN?: (n: number) => void;
+  totalRows?: number;
 }) {
-  const available = columns.filter((column) => !sorts.some((sort) => sort.key === column.key));
+  const [open, setOpen] = useState(false);
+  const [dragIdx, setDragIdx] = useState<number | null>(null);
+  const [dropIdx, setDropIdx] = useState<number | null>(null);
+
+  const available = useMemo(
+    () => columns.filter((column) => !sorts.some((sort) => sort.key === column.key)),
+    [columns, sorts],
+  );
+  const suggested = useMemo(() => suggestedRankColumns(columns, 4), [columns]);
+  const hasSorts = sorts.length > 0;
+  const rankActive = hasSorts && showRanks;
+
+  const addSortForKey = (key: string) => {
+    const col = columns.find((c) => c.key === key);
+    onChange([...sorts, { key, direction: defaultSortDirection(col) }]);
+  };
+
   return (
-    <Popover>
+    <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <Button type="button" variant="ghost" size="sm" className={`h-8 shrink-0 px-2 ${sorts.length ? "text-primary" : "text-muted-foreground"}`} aria-label="Sort rows" title="Sort">
-          <ArrowDownUp className="h-4 w-4" />{sorts.length > 0 && <span className="tabular-nums">{sorts.length}</span>}
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className={cn(
+            "h-8 shrink-0 gap-1.5 px-2 font-normal transition-colors",
+            hasSorts
+              ? "bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary"
+              : "text-muted-foreground hover:text-foreground",
+          )}
+          aria-label="Sort and rank rows"
+          title="Sort & rank"
+        >
+          {rankActive ? <Trophy className="h-3.5 w-3.5" /> : <ArrowDownUp className="h-3.5 w-3.5" />}
+          <span className="text-xs font-medium">{hasSorts ? (rankActive ? "Ranked" : "Sorted") : "Sort"}</span>
+          {sorts.length > 1 && (
+            <span className="grid h-4 min-w-4 place-items-center rounded-full bg-primary px-1 text-[10px] font-semibold tabular-nums text-primary-foreground">
+              {sorts.length}
+            </span>
+          )}
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-[min(360px,calc(100vw-1.5rem))] space-y-3">
-        <p className="text-sm font-medium">Sort rows</p>
-        {sorts.map((sort, index) => (
-          <div className="flex items-center gap-2" key={sort.key}>
-            <span className="min-w-0 flex-1 truncate text-sm">{columns.find((column) => column.key === sort.key)?.name ?? "Removed column"}</span>
-            <Select value={sort.direction} onValueChange={(direction: TableSort["direction"]) => {
-              onChange(sorts.map((item, i) => i === index ? { ...item, direction } : item));
-            }}>
-              <SelectTrigger aria-label={`Sort direction ${index + 1}`} className="h-8 w-[110px]"><SelectValue /></SelectTrigger>
-              <SelectContent><SelectItem value="asc">Ascending</SelectItem><SelectItem value="desc">Descending</SelectItem></SelectContent>
-            </Select>
-            <Button type="button" variant="ghost" size="icon" className="h-7 w-7 shrink-0" aria-label={`Remove sort ${index + 1}`} onClick={() => onChange(sorts.filter((_, i) => i !== index))}><X className="h-3.5 w-3.5" /></Button>
+      <PopoverContent align="start" className="w-[min(430px,calc(100vw-1.5rem))] overflow-hidden p-0">
+        {/* Header */}
+        <div className="flex items-center justify-between border-b px-3.5 py-2.5">
+          <div className="flex items-center gap-2">
+            <ArrowDownUp className="h-3.5 w-3.5 text-muted-foreground" />
+            <span className="text-sm font-semibold tracking-tight">Sort &amp; rank</span>
+            {hasSorts && (
+              <span className="rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground">
+                {sorts.length}/5
+              </span>
+            )}
           </div>
-        ))}
-        <Select value="" onValueChange={(key) => onChange([...sorts, { key, direction: "asc" }])} disabled={!available.length || sorts.length >= 5}>
-          <SelectTrigger aria-label="Add sort column" className="h-8">
-            <span className="flex items-center gap-2"><Plus className="h-3.5 w-3.5" /><SelectValue placeholder="Add sort column" /></span>
-          </SelectTrigger>
-          <SelectContent>{available.map((column) => <SelectItem value={column.key} key={column.id}>{column.name}</SelectItem>)}</SelectContent>
-        </Select>
+          {hasSorts && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-6 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+              onClick={() => onChange([])}
+            >
+              <RotateCcw className="h-3 w-3" /> Clear all
+            </Button>
+          )}
+        </div>
+
+        {/* Body */}
+        <div className="space-y-2.5 p-3.5">
+          {!hasSorts ? (
+            <div className="space-y-2.5">
+              <p className="text-xs text-muted-foreground">
+                Order rows by one or more columns to rank your best matches at the top.
+              </p>
+              {suggested.length > 0 && (
+                <div className="space-y-1.5">
+                  <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground/80">Quick rank by</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {suggested.map((col) => {
+                      const dir = defaultSortDirection(col);
+                      const labels = sortDirectionLabels(col);
+                      return (
+                        <button
+                          key={col.id}
+                          type="button"
+                          onClick={() => onChange([{ key: col.key, direction: dir }])}
+                          className="inline-flex items-center gap-1.5 rounded-md border bg-muted/40 px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:border-primary/40 hover:bg-primary/5 hover:text-primary"
+                        >
+                          <span className="max-w-[140px] truncate">{col.name}</span>
+                          <span className="text-[10.5px] font-normal text-muted-foreground">
+                            {dir === "desc" ? labels.shortDesc : labels.shortAsc}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-1.5">
+              {sorts.map((sort, index) => {
+                const col = columns.find((column) => column.key === sort.key);
+                const labels = sortDirectionLabels(col);
+                const columnChoices = columns.filter(
+                  (c) => c.key === sort.key || !sorts.some((other) => other.key === c.key),
+                );
+                return (
+                  <div
+                    key={sort.key}
+                    draggable={sorts.length > 1}
+                    onDragStart={(e) => {
+                      setDragIdx(index);
+                      e.dataTransfer.effectAllowed = "move";
+                      e.dataTransfer.setData("text/plain", String(index));
+                    }}
+                    onDragOver={(e) => {
+                      if (dragIdx === null || dragIdx === index) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = "move";
+                      if (dropIdx !== index) setDropIdx(index);
+                    }}
+                    onDragLeave={() => { if (dropIdx === index) setDropIdx(null); }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      const from = dragIdx ?? Number(e.dataTransfer.getData("text/plain"));
+                      if (!Number.isNaN(from) && from !== index) {
+                        onChange(reorderSortRules(sorts, from, index));
+                      }
+                      setDragIdx(null);
+                      setDropIdx(null);
+                    }}
+                    onDragEnd={() => { setDragIdx(null); setDropIdx(null); }}
+                    className={cn(
+                      "group flex items-center gap-1.5 rounded-lg border bg-background p-1.5 transition-all",
+                      dragIdx === index && "opacity-40",
+                      dropIdx === index && "border-primary ring-1 ring-primary/30",
+                    )}
+                  >
+                    {sorts.length > 1 ? (
+                      <span
+                        className="flex cursor-grab items-center text-muted-foreground/60 hover:text-muted-foreground active:cursor-grabbing"
+                        title="Drag to reorder priority"
+                      >
+                        <GripVertical className="h-3.5 w-3.5" />
+                      </span>
+                    ) : null}
+                    <span
+                      className="grid h-5 w-5 shrink-0 place-items-center rounded-md bg-muted text-[11px] font-semibold tabular-nums text-muted-foreground"
+                      title={index === 0 ? "Primary sort" : `Tie-breaker #${index}`}
+                    >
+                      {index + 1}
+                    </span>
+
+                    <Select
+                      value={sort.key}
+                      onValueChange={(nextKey) => {
+                        const nextCol = columns.find((c) => c.key === nextKey);
+                        onChange(sorts.map((item, i) => (
+                          i === index ? { key: nextKey, direction: defaultSortDirection(nextCol) } : item
+                        )));
+                      }}
+                    >
+                      <SelectTrigger aria-label={`Sort column ${index + 1}`} className="h-7 min-w-0 flex-1 border-0 bg-transparent px-1.5 text-xs font-medium shadow-none focus:ring-1">
+                        <SelectValue placeholder="Removed column" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {columnChoices.map((c) => (
+                          <SelectItem key={c.id} value={c.key} className="text-xs">{c.name}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+
+                    {/* Segmented direction toggle */}
+                    <div
+                      role="group"
+                      aria-label={`Sort direction for ${col?.name ?? sort.key}`}
+                      className="flex shrink-0 items-center rounded-md bg-muted/70 p-0.5"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onChange(sorts.map((item, i) => (i === index ? { ...item, direction: "desc" } : item)))}
+                        className={cn(
+                          "inline-flex h-6 items-center gap-1 rounded px-2 text-[11px] font-medium transition-all",
+                          sort.direction === "desc"
+                            ? "bg-background text-foreground shadow-sm"
+                            : "text-muted-foreground hover:text-foreground",
+                        )}
+                        title={labels.desc}
+                      >
+                        <ArrowDown className="h-3 w-3" />
+                        <span>{labels.shortDesc}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onChange(sorts.map((item, i) => (i === index ? { ...item, direction: "asc" } : item)))}
+                        className={cn(
+                          "inline-flex h-6 items-center gap-1 rounded px-2 text-[11px] font-medium transition-all",
+                          sort.direction === "asc"
+                            ? "bg-background text-foreground shadow-sm"
+                            : "text-muted-foreground hover:text-foreground",
+                        )}
+                        title={labels.asc}
+                      >
+                        <ArrowUp className="h-3 w-3" />
+                        <span>{labels.shortAsc}</span>
+                      </button>
+                    </div>
+
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="h-6 w-6 shrink-0 text-muted-foreground hover:text-foreground"
+                      aria-label={`Remove sort ${index + 1}`}
+                      onClick={() => onChange(sorts.filter((_, i) => i !== index))}
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Add sort column */}
+          <Select value="" onValueChange={addSortForKey} disabled={!available.length || sorts.length >= 5}>
+            <SelectTrigger aria-label="Add sort column" className="h-8 text-xs">
+              <span className="flex items-center gap-1.5 text-muted-foreground">
+                <Plus className="h-3.5 w-3.5" />
+                <SelectValue placeholder={sorts.length >= 5 ? "Maximum 5 sort rules" : hasSorts ? "Add tie-breaker column…" : "Choose column to sort by…"} />
+              </span>
+            </SelectTrigger>
+            <SelectContent className="max-h-64">
+              {available.map((column) => (
+                <SelectItem value={column.key} key={column.id} className="text-xs">
+                  {column.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+
+        {/* Ranking controls footer */}
+        {hasSorts && (onShowRanksChange || (onSelectTopN && (totalRows ?? 0) > 0)) && (
+          <div className="space-y-2.5 border-t bg-muted/30 px-3.5 py-2.5">
+            {onShowRanksChange && (
+              <label className="flex cursor-pointer items-center justify-between gap-2 text-xs">
+                <span className="flex items-center gap-2 font-medium text-foreground">
+                  <Trophy className="h-3.5 w-3.5 text-amber-500" />
+                  Show rank badges (#1, #2, #3…)
+                </span>
+                <Switch checked={showRanks} onCheckedChange={onShowRanksChange} aria-label="Show rank badges" />
+              </label>
+            )}
+            {onSelectTopN && (totalRows ?? 0) > 0 && (
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs text-muted-foreground">Select top ranked</span>
+                <div className="flex items-center gap-1">
+                  {TOP_RANK_PRESETS.map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      onClick={() => {
+                        onSelectTopN(n);
+                        setOpen(false);
+                      }}
+                      className="h-6 rounded-md border bg-background px-2 text-[11px] font-medium tabular-nums text-foreground transition-colors hover:border-primary/50 hover:bg-primary/5 hover:text-primary"
+                    >
+                      Top {n}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </PopoverContent>
     </Popover>
   );

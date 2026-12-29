@@ -113,6 +113,7 @@ export default function TablesHome() {
           description={hasTables ? <span className="tabular-nums">{tables.length} tables · {nf.format(totalRows)} rows</span> : undefined}
         />
 
+        <Link to="/gtm" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card p-4"><div><strong>Engineer your GTM campaigns</strong><p className="text-sm text-muted-foreground">Configure parallel acquisition motions with one measurable objective.</p></div><ArrowRight size={18}/></Link>
         {hasTables && <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           <Link to="/tables/new/people" className={SOURCE_LINK}>
             <SurfaceCard interactive className={SOURCE_CARD}>

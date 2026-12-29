@@ -15,6 +15,7 @@ import { retrieveOrgChunks, retrieveChunksByDocIds, formatKnowledgeContext } fro
 import { sanitizeAIOutput } from './sanitize-ai-output.ts';
 import { DEFAULT_FAST_TEXT_MODEL } from './default-models.ts';
 import { fetchChatCompletions, isOllamaModel, isAlibabaModel, type LlmFetchOptions } from './llm-client.ts';
+import { extractReplyText } from './signature-phone.ts';
 
 // ============================================================================
 // Types
@@ -121,7 +122,7 @@ export async function draftReply(
   // 1. Fetch full conversation history for context
   const { data: messages } = await supabase
     .from('crm_messages')
-    .select('content, sender_type, created_at, email_subject')
+    .select('content, content_type, sender_type, created_at, email_subject, email_from, email_cc')
     .eq('conversation_id', conversationId)
     .order('created_at', { ascending: false });
 
@@ -130,7 +131,7 @@ export async function draftReply(
   // 2. Fetch contact data
   const { data: contact } = await supabase
     .from('crm_contacts')
-    .select('first_name, last_name, company, job_title, lead_score, tags, enrichment_data')
+    .select('first_name, last_name, company, job_title, company_website, home_page_text, lead_score, tags, enrichment_data')
     .eq('id', contactId)
     .single();
 
@@ -464,26 +465,43 @@ export function buildContactContext(contact: any): string {
   if (name) parts.push(`Name: ${name}`);
   if (contact.company) parts.push(`Company: ${contact.company}`);
   if (contact.job_title) parts.push(`Job Title: ${contact.job_title}`);
+  if (contact.company_website) parts.push(`Website: ${contact.company_website}`);
   if (contact.lead_score != null) parts.push(`Lead Score: ${contact.lead_score}`);
 
   if (contact.tags?.length) {
     parts.push(`Tags: ${contact.tags.join(', ')}`);
   }
 
+  let hasWebsiteContext = false;
+  if (typeof contact.home_page_text === 'string' && contact.home_page_text.trim()) {
+    hasWebsiteContext = true;
+    parts.push(`Website Summary: ${contact.home_page_text.trim().slice(0, 800)}`);
+  }
+
   // Extract key enrichment fields if available
   const enrichment = contact.enrichment_data;
   if (enrichment && typeof enrichment === 'object') {
     if (enrichment.primary_need) parts.push(`Primary Need (unconfirmed hypothesis, do not state as fact): ${enrichment.primary_need}`);
-    if (enrichment.primary_need_evidence) parts.push(`Observed Evidence: ${enrichment.primary_need_evidence}`);
+    if (enrichment.primary_need_evidence) {
+      hasWebsiteContext = true;
+      parts.push(`Observed Evidence: ${enrichment.primary_need_evidence}`);
+    }
     if (enrichment.primary_need_confidence) parts.push(`Confidence: ${enrichment.primary_need_confidence}`);
     if (enrichment.cold_email_angle) parts.push(`Safe Angle: ${enrichment.cold_email_angle}`);
-    if (enrichment.company_niche) parts.push(`Company Niche: ${enrichment.company_niche}`);
+    if (enrichment.company_niche) {
+      hasWebsiteContext = true;
+      parts.push(`Company Niche: ${enrichment.company_niche}`);
+    }
     if (Array.isArray(enrichment.growth_signals) && enrichment.growth_signals.length > 0) {
       const labels = enrichment.growth_signals
         .map((s: unknown) => (s && typeof s === 'object' ? (s as Record<string, unknown>).signal : s))
         .filter(Boolean);
       if (labels.length > 0) parts.push(`Growth Signals: ${labels.join(', ')}`);
     }
+  }
+
+  if (!hasWebsiteContext) {
+    parts.push('Website Content: NOT AVAILABLE — do NOT claim to have checked their website or guess who their buyers are.');
   }
 
   return parts.length > 0 ? parts.join('\n') : 'No contact data available.';
@@ -579,24 +597,67 @@ export function buildChatMessages(
   systemPrompt: string,
   maxMessages = 16,
 ): Array<{ role: 'system' | 'user' | 'assistant'; content: string }> {
-  const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
-    { role: 'system', content: systemPrompt },
-  ];
-
   const relevantMessages = threadMessages.slice(-maxMessages);
 
+  // Surface email subject and latest inbound CC list in the system context
+  // so the model sees thread metadata that isn't inside message bodies.
+  const metadataLines: string[] = [];
+  const subjectMsg = relevantMessages.find((m: any) => typeof m?.email_subject === 'string' && m.email_subject.trim());
+  if (subjectMsg) {
+    metadataLines.push(`EMAIL SUBJECT: ${subjectMsg.email_subject.trim()}`);
+  }
+  const latestInbound = [...relevantMessages].reverse().find((m: any) => m?.sender_type === 'contact');
+  if (Array.isArray(latestInbound?.email_cc) && latestInbound.email_cc.length > 0) {
+    metadataLines.push(`CC ON LATEST REPLY: ${latestInbound.email_cc.join(', ')}`);
+  } else if (latestInbound?.email_from) {
+    metadataLines.push(`CC ON LATEST REPLY: (none captured)`);
+  }
+
+  const fullSystemPrompt = metadataLines.length > 0
+    ? `${systemPrompt}\n\nTHREAD METADATA:\n${metadataLines.join('\n')}`
+    : systemPrompt;
+
+  const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
+    { role: 'system', content: fullSystemPrompt },
+  ];
+
+  // Clean HTML / quoted history and merge consecutive same-role turns so the LLM
+  // sees strictly alternating turns without raw markup or duplicated quotes.
+  const turns: Array<{ role: 'user' | 'assistant'; content: string }> = [];
   for (const msg of relevantMessages) {
     // Only the contact speaks as 'user'. Everything from our side (a person, the AI
     // agent, a campaign/automation send) is 'assistant'; before this, 'ai' and
     // 'automation' messages reached the model as if the lead had written them.
     const role: 'user' | 'assistant' = msg.sender_type === 'contact' ? 'user' : 'assistant';
-    const content = (msg.content || '').slice(0, 2000);
-    if (content.trim()) {
-      messages.push({ role, content });
+    const raw = typeof msg.content === 'string' ? msg.content : '';
+    const cleaned = extractReplyText(raw, msg.content_type) || raw.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    const content = cleaned.slice(0, 2000).trim();
+    if (!content) continue;
+
+    const prev = turns[turns.length - 1];
+    if (prev && prev.role === role) {
+      prev.content = `${prev.content}\n\n---\n\n${content}`;
+    } else {
+      turns.push({ role, content });
     }
   }
 
-  messages.push({ role: 'user', content: '[Draft the next reply in this conversation]' });
+  // If the thread starts with our outbound sequence (assistant), prepend a minimal
+  // user turn so providers requiring user-first alternation don't drop or misread it.
+  if (turns.length > 0 && turns[0].role === 'assistant') {
+    messages.push({ role: 'user', content: '[Outbound outreach thread started]' });
+  }
+
+  for (const turn of turns) {
+    messages.push(turn);
+  }
+
+  const last = messages[messages.length - 1];
+  if (last && last.role === 'user') {
+    last.content = `${last.content}\n\n[Draft the next reply in this conversation]`;
+  } else {
+    messages.push({ role: 'user', content: '[Draft the next reply in this conversation]' });
+  }
 
   return messages;
 }

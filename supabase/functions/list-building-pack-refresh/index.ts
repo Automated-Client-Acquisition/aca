@@ -361,14 +361,7 @@ async function processSubscription(
     return { companies: 0, modules: 0, refreshJobId: null, jobId: null, errors, apify_runs_queued: 0 };
   }
 
-  // Which engine produces this subscription's signals. Existing subscriptions
-  // remain on SignalBase during the shadow rollout. Set
-  // config.provider='aca_engine' on a canary subscription to compare results;
-  // changing the registry default is the eventual cutover action.
-  const packModules = getPackModules(
-    pack,
-    (sub.config as { provider?: string } | null)?.provider,
-  );
+  const packModules = getPackModules(pack);
 
   // Create list_building_jobs row
   const { data: job, error: jobErr } = await supabase
@@ -443,16 +436,6 @@ async function processSubscription(
   for (const mod of packModules) {
     if (typeof mod.kickoff === 'function') {
       try {
-        // Pull from sub.config.max_results_per_refresh. Default lowered from
-        // 500 → 200 because:
-        //   - SignalBase pages = 100/page, so 500 = 5 parallel actor runs
-        //   - Funding/job-changes typically have 30-150 fresh records per
-        //     day, so pages 2-5 frequently return empty (per Apify run
-        //     dashboard report from May 7)
-        //   - 200 = 2 pages = enough headroom for hot days, no waste on
-        //     typical days
-        // Users who want bigger sweeps (e.g. weekly catch-up cadence) can
-        // bump this in sub.config.max_results_per_refresh up to the 1000 cap.
         const cfgMax = (sub.config as { max_results_per_refresh?: number })?.max_results_per_refresh;
         const refreshLimit = typeof cfgMax === 'number' && cfgMax > 0
           ? Math.min(cfgMax, 1000)

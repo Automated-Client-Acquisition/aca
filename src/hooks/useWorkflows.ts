@@ -11,8 +11,10 @@ const db = supabase as any;
 
 export type StepType =
   | "trigger" | "agent" | "ai" | "waterfall" | "condition" | "find_or_create_contact"
-  | "update_contact" | "add_to_list" | "enroll_sequence" | "enroll_campaign" | "company_signals" | "company_investors" | "vc_portfolio" | "slack" | "http" | "delay"
-  | "reply_to_comment" | "send_dm";
+  | "update_contact" | "add_to_list" | "add_to_table" | "enroll_sequence" | "enroll_campaign" | "company_signals" | "company_investors" | "vc_portfolio" | "slack" | "http" | "delay"
+  | "reply_to_comment" | "send_dm"
+  | "linkedin_visit" | "linkedin_like_post" | "linkedin_comment_post" | "linkedin_if_open_profile" | "linkedin_if_connected" | "linkedin_connect" | "linkedin_message" | "linkedin_accept_request" | "linkedin_decline_request"
+  | "send_email" | "instagram_dm" | "whatsapp_message";
 
 export interface WfNode { id: string; type: StepType; label: string; config: Record<string, any>; position: { x: number; y: number } }
 export interface WfEdge { id: string; source: string; target: string; sourceHandle?: "yes" | "no" | null }
@@ -26,7 +28,7 @@ export interface Workflow {
   graph: WfGraph;
   status: "draft" | "live" | "paused";
   live_version: number | null;
-  trigger_type: "manual" | "list_member_added" | "webhook" | "signal" | "comment_keyword";
+  trigger_type: "manual" | "list_member_added" | "webhook" | "signal" | "comment_keyword" | "linkedin_connection_request";
   trigger_list_id: string | null;
   webhook_token: string;
   created_at: string;

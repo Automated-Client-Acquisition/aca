@@ -48,6 +48,7 @@ const SOCIAL_PROVIDERS = new Set(['linkedin', 'whatsapp', 'telegram', 'instagram
 
 export const V2_WEBHOOK_EVENTS = [
   'message.new',
+  'message.receipt.read',
   'relation.new',
   'account.add',
   'account.reconnect',
@@ -55,6 +56,10 @@ export const V2_WEBHOOK_EVENTS = [
   'account.status.disconnected',
   'account.status.running',
   'account.status.errored',
+  'account.status.degraded',
+  'account.status.partial',
+  'account.initial_sync.failed',
+  'account.initial_sync.completed',
   'account.locked',
   'account.unlocked',
 ];

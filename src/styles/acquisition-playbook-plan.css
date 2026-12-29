@@ -1,0 +1,58 @@
+.acq-playbook-plan{min-width:0;color:#18221c}
+.acq-plan-scoreboard{background:radial-gradient(ellipse at 96% 5%,#2c5543,transparent 60%),linear-gradient(135deg,#1a392e,#122b23);color:#fff;border:1px solid #426e59;border-radius:19px;padding:clamp(22px,3.5vw,35px);display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,.72fr);gap:18px;align-items:center;box-shadow:0 14px 32px -24px #153b32}
+.acq-playbook-plan .acq-playbook-plan__eyebrow{display:flex;align-items:center;gap:6px;font-size:11px;color:#c3dfc9;font-weight:700;text-transform:uppercase;letter-spacing:.12em;margin:0 0 12px}
+.acq-plan-goal-label{font-size:10px;color:#b9cfc1;font-weight:650;letter-spacing:.095em;margin:0 0 3px}
+.acq-playbook-plan .acq-plan-scoreboard h2{font-size:clamp(29px,3.8vw,48px);line-height:1.05;letter-spacing:-.045em;margin:0;font-weight:720;color:#fff;overflow-wrap:anywhere}
+.acq-plan-scoreboard h2>span{color:#eccb91}
+.acq-plan-scoreboard__note{font-size:13px;color:#d1e0d4;margin:8px 0 0;line-height:1.45}
+.acq-plan-scoreboard__side{padding-left:20px;border-left:1px solid #678a75;display:grid;gap:5px;align-content:center;font-size:13px;color:#d3e3d8;line-height:1.4;min-width:0}
+.acq-plan-scoreboard__side>strong{color:#fff;font-size:19px;font-weight:670;letter-spacing:-.02em;overflow-wrap:anywhere}
+.acq-plan-tag{display:flex;gap:5px;align-items:center;width:fit-content;border:1px solid #73917c;background:#234435;border-radius:999px;padding:5px 8px;color:#d3e9d8;font-size:11px;font-weight:600;margin-bottom:8px}
+.acq-plan-audience{font-size:12px;color:#c3d7c9;overflow-wrap:anywhere}
+.acq-plan-section-title{display:flex;align-items:end;justify-content:space-between;gap:12px;margin:24px 0 13px;flex-wrap:wrap}
+.acq-plan-section-title>div>span{font-weight:750;font-size:10px;color:#54705d;letter-spacing:.11em}
+.acq-playbook-plan .acq-plan-section-title h3{font-size:22px;line-height:1.25;letter-spacing:-.035em;margin:3px 0 0;color:#202b23;font-weight:680}
+.acq-plan-section-title p{font-size:12px;color:#5d6d61;margin:0}
+.acq-campaign-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:0}
+.acq-campaign-card{--motion-accent:#a64637;--motion-bg:#f6e5df;border:1px solid #d8ded6;border-radius:15px;background:#fff;padding:19px;min-width:0;box-shadow:0 5px 16px #18342408;display:flex;flex-direction:column;gap:11px}
+.acq-campaign-card--inbound{--motion-accent:#37654e;--motion-bg:#e6efe6}
+.acq-campaign-card--activation{--motion-accent:#76613b;--motion-bg:#f3ecd9}
+.acq-campaign-top{display:flex;align-items:center;gap:8px;flex-wrap:wrap;color:var(--motion-accent)}
+.acq-campaign-icon{display:grid;place-items:center;width:36px;height:36px;border-radius:9px;background:var(--motion-bg);color:var(--motion-accent);flex:none}
+.acq-campaign-type{font-size:11px;font-weight:740;text-transform:uppercase;letter-spacing:.08em}
+.acq-campaign-status{margin-left:auto;background:#f4eee2;border:1px solid #e4d8bd;color:#725e30;border-radius:999px;padding:4px 8px;font-size:10px;font-weight:700}
+.acq-campaign-status--draft{background:#e9f1e8;border-color:#c9dcc8;color:#396746}
+.acq-playbook-plan .acq-campaign-card h3{color:#202821;font-size:clamp(19px,2vw,24px);line-height:1.18;font-weight:720;letter-spacing:-.035em;margin:0;overflow-wrap:anywhere}
+.acq-campaign-offer{background:#f5f7f2;border-left:3px solid var(--motion-accent);border-radius:0 9px 9px 0;padding:12px}
+.acq-campaign-offer>span{font-size:10px;letter-spacing:.08em;font-weight:750;color:#53685a}
+.acq-campaign-offer p{font-size:14px;line-height:1.48;color:#26382b;font-weight:600;margin:3px 0 0;overflow-wrap:anywhere}
+.acq-campaign-facts,.acq-campaign-details dl{display:grid;gap:9px;margin:0}
+.acq-campaign-facts dt,.acq-campaign-details dt{font-size:11px;text-transform:uppercase;letter-spacing:.055em;font-weight:700;color:#576c5e}
+.acq-campaign-facts dd,.acq-campaign-details dd{font-size:13px;color:#3c4b40;line-height:1.5;margin:2px 0 0;overflow-wrap:anywhere}
+.acq-campaign-kpi{display:flex;align-items:center;gap:8px;border-top:1px solid #e1e7df;padding-top:12px;margin-top:auto;color:#356247}
+.acq-campaign-kpi small{font-size:10px;font-weight:750;letter-spacing:.07em;display:block;color:#67756b}
+.acq-campaign-kpi strong{font-size:14px;color:#2e6546;font-weight:720;line-height:1.35;display:block;text-transform:none}
+.acq-campaign-actions{display:grid;gap:6px;border-top:1px solid #e1e7df;padding-top:9px}
+.acq-campaign-action-next{font-size:12px;line-height:1.45;color:#526557;margin:0}
+.acq-campaign-action-links{display:flex;gap:6px;flex-wrap:wrap}
+.acq-campaign-action-links a{display:inline-flex;align-items:center;gap:4px;padding:7px 10px;border-radius:7px;border:1px solid #d0d9cf;color:#325b42;font-size:12px;font-weight:640;line-height:1.25;background:#fff;text-decoration:none;min-height:33px}
+.acq-campaign-action-links a:first-child{background:#224b37;color:#fff;border-color:#224b37}
+.acq-campaign-action-links a:hover{border-color:#62816a;background:#ebf2e8;color:#254831}
+.acq-campaign-details{border-top:1px solid #e4e8e1;padding-top:9px;color:#304f3c;margin-top:1px}
+.acq-campaign-details summary,.acq-plan-math summary{cursor:pointer;font-size:13px;font-weight:650;line-height:1.5;min-height:28px}
+.acq-campaign-details dl{margin:10px 0 0}
+.acq-plan-math{background:#f3f5f0;border:1px solid #d5ded3;border-radius:11px;margin-top:14px;padding:13px 16px;color:#3d6048}
+.acq-plan-math p{font-size:15px;font-weight:670;color:#304e3a;margin:9px 0 5px}
+.acq-plan-math small{font-size:12px;line-height:1.55;display:block;color:#57685a}
+.acq-playbook-layout{display:grid;grid-template-columns:minmax(0,1fr);align-items:start;gap:20px;width:min(100%,1120px);margin-inline:auto}
+.acq-playbook-plan--compact .acq-plan-scoreboard{grid-template-columns:1fr}
+.acq-playbook-plan--compact .acq-plan-scoreboard__side{border-left:0;border-top:1px solid #678a75;padding:13px 0 0}
+@media(min-width:900px){.acq-playbook-layout{grid-template-columns:minmax(0,1fr) minmax(290px,352px)}.acq-playbook-layout>.ob-card{position:sticky;top:96px}}
+@media(max-width:700px){.acq-plan-scoreboard{grid-template-columns:1fr;gap:14px}.acq-plan-scoreboard__side{padding-left:0;padding-top:14px;border-left:0;border-top:1px solid #678a75}.acq-campaign-grid{grid-template-columns:1fr}.acq-campaign-card{padding:16px}.acq-plan-section-title{margin-top:20px}.acq-playbook-plan .acq-plan-section-title h3{font-size:19px}}
+.acq-playbook-plan--compact .acq-campaign-grid{grid-template-columns:1fr}
+.acq-playbook-plan:not(.acq-playbook-plan--compact) { container-type: inline-size; }
+@container (min-width: 990px) {
+  .acq-campaign-grid:has(> :nth-child(3):last-child) {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}

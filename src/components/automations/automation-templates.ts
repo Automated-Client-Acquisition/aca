@@ -233,7 +233,7 @@ const RAW: Array<Omit<AutomationTemplate, "preview">> = [
     d: "Someone comments your keyword on a post. Reply, DM them the resource once connected, then find a work email for the ones who fit your ICP.",
     build: workflow(() => line(onComment(),
       n("reply", "reply_to_comment", "Reply to the comment", { mode: "point_to_dm", link_type: "email_gate", link_url: "" }),
-      n("dm", "send_dm", "Send DM", { message: "Hey {name}, here it is: {link}", wait_for_connection: true, ai_enabled: false, link_url: "" }),
+      n("dm", "send_dm", "Send DM", { message: "Hey {name}, thanks for asking! Here’s the resource: {link}\n\nWhat are you trying to improve in client acquisition right now: finding the right buyers, getting replies, or turning replies into calls?", wait_for_connection: true, ai_enabled: true, link_url: "" }),
       n("fit", "ai", "Judge the fit", { use_case: "classify", categories: ["Fit", "Not a fit"], prompt: COMMENTER_FIT_PROMPT }),
       isFit(),
       findWorkEmail(),

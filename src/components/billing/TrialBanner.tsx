@@ -50,10 +50,10 @@ export function TrialBanner() {
   const daysLeft = Math.max(0, Math.ceil(hoursLeft / 24));
 
   let urgency: string;
-  if (hoursLeft <= 0) urgency = "Trial ended · add a card to keep your pipeline running";
-  else if (hoursLeft <= 24) urgency = `Trial ends in ${hoursLeft}h · keep your pipeline running`;
-  else if (daysLeft === 1) urgency = "1 day left on your free trial";
-  else urgency = `${daysLeft} days left on your free trial`;
+  if (hoursLeft <= 0) urgency = "Free trial ended";
+  else if (hoursLeft <= 24) urgency = `Free trial ends in ${hoursLeft}h`;
+  else if (daysLeft === 1) urgency = "1 day left in your free trial";
+  else urgency = `${daysLeft} days left in your free trial`;
 
   async function startCheckout(plan: "monthly" | "yearly") {
     setLoading(true);
@@ -65,7 +65,8 @@ export function TrialBanner() {
         body: {
           organizationId: org!.id,
           plan,
-          successUrl: `${window.location.origin}/settings/billing?activated=1`,
+          mode: "live_sender_trial",
+          successUrl: `${window.location.origin}/settings?tab=billing&activated=1&session_id={CHECKOUT_SESSION_ID}`,
           cancelUrl: window.location.href,
         },
       });
@@ -87,7 +88,9 @@ export function TrialBanner() {
           <p className="text-sm text-foreground truncate">
             <span className="font-semibold">{urgency}.</span>{" "}
             <span className="text-muted-foreground">
-              Add a card now and never lose a beat - $67/mo or save 39% on yearly ($490).
+              {hoursLeft <= 0
+                ? "Subscribe to keep your pipeline running — $67/mo or save 39% on yearly ($490/yr)."
+                : "Go live for $9 today — unlocks LinkedIn, IG & WhatsApp + 7 full days before $67/mo or $490/yr."}
             </span>
           </p>
         </div>
@@ -100,7 +103,7 @@ export function TrialBanner() {
             disabled={loading}
             onClick={() => startCheckout("monthly")}
           >
-            Monthly
+            {hoursLeft <= 0 ? "Monthly · $67" : "Monthly ($9)"}
           </Button>
           <Button
             size="sm"
@@ -111,7 +114,7 @@ export function TrialBanner() {
             {loading ? (
               <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" />
             ) : null}
-            Add card · save 39%
+            {hoursLeft <= 0 ? "Subscribe · save 39%" : "Go live · $9"}
           </Button>
           <Button
             variant="ghost"

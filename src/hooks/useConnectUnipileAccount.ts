@@ -9,7 +9,11 @@ import { useAuth } from "@/contexts/AuthContext";
  * popup, the same call Settings → Senders makes for a new v2 account. When the
  * popup closes the account lists refetch.
  */
-export function useConnectUnipileAccount() {
+interface UseConnectUnipileAccountOptions {
+  onLiveTrialRequired?: (provider: string) => void;
+}
+
+export function useConnectUnipileAccount(options?: UseConnectUnipileAccountOptions) {
   const { currentOrganization } = useAuth();
   const queryClient = useQueryClient();
   const [connecting, setConnecting] = useState(false);
@@ -23,8 +27,13 @@ export function useConnectUnipileAccount() {
       });
       if (error) {
         const body = typeof error === "object" && "context" in error
-          ? await (error as { context?: { json?: () => Promise<{ error?: string }> } }).context?.json?.().catch(() => null)
+          ? await (error as { context?: { json?: () => Promise<{ error?: string; code?: string }> } }).context?.json?.().catch(() => null)
           : null;
+        if (body?.code === "LIVE_SENDER_TRIAL_REQUIRED" && options?.onLiveTrialRequired) {
+          options.onLiveTrialRequired(provider);
+          setConnecting(false);
+          return;
+        }
         throw new Error(body?.error || error.message || "Connection failed");
       }
       if (!data?.authUrl) throw new Error(data?.error || "No sign-in link came back");

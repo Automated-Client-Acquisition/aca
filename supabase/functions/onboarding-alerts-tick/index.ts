@@ -32,8 +32,8 @@ const corsHeaders = {
 
 // app.automatedclientacquisition.com has no live Vercel deployment (see
 // lifecycle-digest-tick / reply-notification-tick, fixed the same way) - www is the real app.
-const PRIMARY_FROM = Deno.env.get("ONBOARDING_DRIP_FROM") || "Cedric <cedric@automatedclientacquisition.com>";
-const FALLBACK_FROM = fromAddress("cedric", "Cedric");
+const PRIMARY_FROM = Deno.env.get("ONBOARDING_DRIP_FROM") || fromAddress("team");
+const FALLBACK_FROM = fromAddress("team");
 const REPLY_TO = Deno.env.get("LEAD_NOTIFY_EMAIL") || Deno.env.get("SUPPORT_EMAIL") || "";
 
 interface AlertCtx {
@@ -210,7 +210,7 @@ const ALERTS: Alert[] = [
         <li><em>"I forgot."</em> Honestly the most common. No judgment - open the workspace, do the 5-min daily playbook, you'll be back in flow.</li>
       </ul>
       <p>Hit reply with whatever's blocking. Even one word.</p>
-      <p style="margin-top:20px;"> - Cedric</p>
+      <p style="margin-top:20px;"> - The team</p>
     `),
   },
 
@@ -295,7 +295,7 @@ const ALERTS: Alert[] = [
       <p>One click fixes this:</p>
       <p style="margin:24px 0;">${btn("Update payment now", `${APP_URL}/settings/billing`)}</p>
       <p>If you're not coming back, no worries - reply "cancel" and I'll close it without locking you out first.</p>
-      <p style="margin-top:20px;"> - Cedric</p>
+      <p style="margin-top:20px;"> - The team</p>
     `),
   },
 ];

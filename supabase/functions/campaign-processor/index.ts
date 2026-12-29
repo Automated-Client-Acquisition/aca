@@ -30,6 +30,8 @@ import { accountPath, isUnipileApiError, UnipileV2Client } from '../_shared/unip
 import * as linkedinV2 from '../_shared/unipile/linkedin-v2.ts';
 import { sendDirectMessage, whatsAppUserId } from '../_shared/unipile/messaging-v2.ts';
 import { v2ApiKeyForAccount } from '../_shared/unipile/v2-accounts.ts';
+import { v2ProfileCooldownUntil, v2ProfileRetryAt } from '../_shared/lead-magnet-linkedin-recovery.ts';
+import { patchAccountMetadata } from '../_shared/linkedin-page-cache.ts';
 import { normalizeDashes, sanitizeAIEmailBody, sanitizeAIOutput } from '../_shared/sanitize-ai-output.ts';
 import { UnipileClient } from 'npm:unipile-node-sdk@^1.4';
 import { applyAIFilters as applyRuleBasedFilters } from '../_shared/ai-lead-filter.ts';
@@ -6405,7 +6407,7 @@ async function resolveLinkedInIdentity(
   for (const accountId of orderedSenders) {
     const { data: account } = await supabase
       .from('unipile_accounts')
-      .select('unipile_account_id, access_token_encrypted, dsn_url, api_version')
+      .select('unipile_account_id, access_token_encrypted, dsn_url, api_version, metadata')
       .eq('id', accountId)
       .eq('status', 'active')
       .single();
@@ -6418,6 +6420,10 @@ async function resolveLinkedInIdentity(
     attemptedAnySender = true;
 
     if (account.api_version === 'v2') {
+      if (v2ProfileCooldownUntil(account.metadata)) {
+        senderOutage = true;
+        continue;
+      }
       try {
         const client = new UnipileV2Client({ apiKey: await v2ApiKeyForAccount(account, encryptionKey) });
         const p = await linkedinV2.getProfile(client, account.unipile_account_id, identifier);
@@ -6439,6 +6445,12 @@ async function resolveLinkedInIdentity(
         };
       } catch (error) {
         const message = linkedinV2.v2ErrorString(error);
+        const retryAt = v2ProfileRetryAt(error);
+        if (retryAt !== null) {
+          await patchAccountMetadata(supabase, accountId, { v2_profile_reads_paused_until: new Date(retryAt).toISOString() });
+          senderOutage = true;
+          continue;
+        }
         if (isDisconnectedAccountError(message)) {
           await markAccountDisconnectedFromSendError(supabase, accountId, message);
           senderOutage = true;

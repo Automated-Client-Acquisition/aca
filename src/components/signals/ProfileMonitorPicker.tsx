@@ -419,6 +419,7 @@ function ImportCreatorsDialog({
 export function ProfileMonitorPicker({ value, onChange, recommendedMax = 10 }: ProfileMonitorPickerProps) {
   const [pasteOpen, setPasteOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [quickUrl, setQuickUrl] = useState("");
   const { creators } = useCreators();
 
   // Index creators by their normalized LinkedIn URL so chips can show
@@ -440,6 +441,31 @@ export function ProfileMonitorPicker({ value, onChange, recommendedMax = 10 }: P
     onChange(next);
   };
 
+  const handleQuickAdd = () => {
+    const raw = quickUrl.trim();
+    if (!raw) return;
+    // Allow pasting multiple comma/space/newline-separated URLs right in the inline bar too.
+    const parts = raw.split(/[\n,\s]+/).map((p) => p.trim()).filter(Boolean);
+    const valid: string[] = [];
+    let dupes = 0;
+    let invalid = 0;
+    for (const p of parts) {
+      const norm = normalizeLinkedinUrl(p);
+      if (!norm) { invalid += 1; continue; }
+      if (value.includes(norm) || valid.includes(norm)) { dupes += 1; continue; }
+      valid.push(norm);
+    }
+    if (valid.length === 0) {
+      toast.error(dupes > 0 ? "That profile is already in the list" : "Paste a LinkedIn profile (/in/...) or company (/company/...) URL");
+      return;
+    }
+    addUrls(valid);
+    setQuickUrl("");
+    if (invalid > 0) {
+      toast.success(`Added ${valid.length} ${valid.length === 1 ? "profile" : "profiles"} (skipped ${invalid} invalid)`);
+    }
+  };
+
   const removeUrl = (url: string) => {
     onChange(value.filter((u) => u !== url));
   };
@@ -454,19 +480,29 @@ export function ProfileMonitorPicker({ value, onChange, recommendedMax = 10 }: P
   const overLimit = value.length > recommendedMax;
 
   return (
-    <div className="space-y-3">
-      {/* Selected profiles — primary surface */}
-      {value.length === 0 ? (
-        <div className="border border-dashed rounded-md p-6 text-center space-y-1.5">
-          <Linkedin className="h-6 w-6 text-muted-foreground/40 mx-auto" />
-          <p className="text-sm text-muted-foreground">
-            No profiles yet. Add competitors or thought-leaders to monitor.
-          </p>
-          <p className="text-xs text-muted-foreground">
-            Each refresh, we check their recent posts and surface every commenter / reactor.
-          </p>
-        </div>
-      ) : (
+    <div className="space-y-2.5">
+      {/* Inline quick-add bar — paste a URL and press Enter, no modal needed */}
+      <div className="flex items-center gap-2">
+        <Input
+          className="h-9 flex-1"
+          placeholder="Paste a LinkedIn profile or company URL…"
+          value={quickUrl}
+          onChange={(e) => setQuickUrl(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              handleQuickAdd();
+            }
+          }}
+        />
+        <Button type="button" size="sm" className="h-9 shrink-0" disabled={!quickUrl.trim()} onClick={handleQuickAdd}>
+          <Plus className="h-3.5 w-3.5 mr-1" />
+          Add
+        </Button>
+      </div>
+
+      {/* Selected profiles */}
+      {value.length > 0 && (
         <div className="space-y-2">
           <div className="grid sm:grid-cols-2 gap-1.5">
             {value.map((url) => (
@@ -499,14 +535,14 @@ export function ProfileMonitorPicker({ value, onChange, recommendedMax = 10 }: P
         </div>
       )}
 
-      {/* Action row */}
+      {/* Secondary bulk/import actions */}
       <div className="flex items-center gap-2">
-        <Button variant="outline" size="sm" onClick={() => setPasteOpen(true)}>
-          <Plus className="h-3.5 w-3.5 mr-1.5" />
-          Paste URLs
+        <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs text-muted-foreground" onClick={() => setPasteOpen(true)}>
+          <Plus className="h-3 w-3 mr-1" />
+          Paste multiple
         </Button>
-        <Button variant="outline" size="sm" onClick={() => setImportOpen(true)}>
-          <Library className="h-3.5 w-3.5 mr-1.5" />
+        <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs text-muted-foreground" onClick={() => setImportOpen(true)}>
+          <Library className="h-3 w-3 mr-1" />
           Import from Creators
         </Button>
       </div>

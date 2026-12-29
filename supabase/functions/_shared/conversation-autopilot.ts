@@ -31,7 +31,7 @@ const LINKED_HISTORY_LIMIT = 12;
 // deno-lint-ignore no-explicit-any
 export async function loadThreadWithLinked(supabase: any, conversationId: string): Promise<any[]> {
   const [{ data: messages }, { data: conv }] = await Promise.all([
-    supabase.from('crm_messages').select('content, content_type, sender_type, created_at, email_subject')
+    supabase.from('crm_messages').select('content, content_type, sender_type, created_at, email_subject, email_from, email_cc')
       .eq('conversation_id', conversationId).order('created_at', { ascending: false }),
     supabase.from('crm_conversations').select('metadata').eq('id', conversationId).maybeSingle(),
   ]);
@@ -1546,7 +1546,7 @@ async function generateAgentDraft(
   // Fetch full contact context via buildContactContext
   const { data: contact } = await supabase
     .from('crm_contacts')
-    .select('first_name, last_name, company, job_title, lead_score, tags, enrichment_data')
+    .select('first_name, last_name, company, job_title, company_website, home_page_text, lead_score, tags, enrichment_data')
     .eq('id', input.contactId)
     .single();
 
@@ -1648,17 +1648,17 @@ ADDITIONAL INSTRUCTIONS:
 ${config.system_instructions || '(none)'}
 
 RULES:
-1. Your reply MUST directly address what the contact said in their latest message — read it carefully
-2. Ground your reply in the actual conversation history — reference earlier points when relevant to show continuity
-3. Steer toward the GOAL naturally, but only when it fits what the contact is discussing
+1. Your reply MUST directly address what the contact said in their latest message — including any conditions, caveats, business-model constraints (e.g. partnership/commission only), handoffs to colleagues, or objections. Never ignore what they wrote to push a canned script
+2. Ground your reply strictly in the actual offer and topic from our outbound messages in this thread. NEVER pitch or reference a different offer (e.g. "2 free calls", a demo, an audit) that was not offered in this thread
+3. Steer toward the GOAL naturally, but only when it fits what the contact is discussing and matches the thread's offer
 4. Match the tone reference closely (if provided), otherwise match the contact's tone
-5. Use KNOWLEDGE BASE facts when relevant — never fabricate information
+5. Use KNOWLEDGE BASE and CONTACT CONTEXT facts when relevant — NEVER fabricate information, and NEVER claim "from your site" or "we checked your website" unless Website Summary / Observed Evidence is actually present in CONTACT CONTEXT
 6. Follow the CHANNEL formatting guidance above — emails are structured, all other channels are short chat messages
 7. ${config.ghl_calendar_id
     ? 'When the contact wants to schedule a meeting or confirms a time, DO NOT say the meeting is "booked", "locked in", "confirmed", or "scheduled". Instead, ask for their preferred time if not yet discussed, or say something like "Great, let me check availability for that time" or "Perfect, I\'ll get that set up for you right now". The booking system handles the actual scheduling separately — you must NOT claim it\'s already done.'
     : 'NEVER agree to specific meeting times, propose time slots, confirm availability, or promise to send calendar invites. You do NOT have calendar access. If the contact wants to schedule a meeting, say you\'d love to find a time and that you\'ll have someone follow up with booking details shortly.'}
 8. Never share pricing unless explicitly instructed
-9. If unsure or uncomfortable, suggest connecting with the team
+9. If the contact hands off to a colleague (e.g. "I added X, talk to X"), respond to that handoff directly instead of asking the original sender to qualify or confirm details. Never promise to follow up with a colleague unless their email is actually on the thread (CC)
 10. Return ONLY the reply text — no JSON, no explanation, no signatures
 
 After the conversation messages below, draft the next reply.`;
@@ -1681,6 +1681,7 @@ After the conversation messages below, draft the next reply.`;
         messages: chatMessages,
         temperature: 0.7,
         max_tokens: 600,
+        reasoning: { enabled: false },
       }),
       signal: controller.signal,
     });
@@ -1728,7 +1729,7 @@ async function generateCalendlyDraft(
   // Fetch full contact context
   const { data: contact } = await supabase
     .from('crm_contacts')
-    .select('first_name, last_name, company, job_title, lead_score, tags, enrichment_data')
+    .select('first_name, last_name, company, job_title, company_website, home_page_text, lead_score, tags, enrichment_data')
     .eq('id', input.contactId)
     .single();
 
@@ -1793,6 +1794,7 @@ After the conversation messages below, draft a reply that naturally includes the
         messages: chatMessages,
         temperature: 0.7,
         max_tokens: 600,
+        reasoning: { enabled: false },
       }),
       signal: controller.signal,
     });
@@ -2500,6 +2502,7 @@ After the conversation messages below, draft a reply suggesting available meetin
         messages: chatMessages,
         temperature: 0.7,
         max_tokens: 600,
+        reasoning: { enabled: false },
       }),
       signal: controller.signal,
     });

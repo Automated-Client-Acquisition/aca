@@ -1,11 +1,14 @@
 /**
- * Scrape & Analyze ICP — generate a `library_icps` row from two anchors:
- *   1. Website URL (what the user sells) → crawl4ai
- *   2. LinkedIn profile URL (one ideal customer) → harvestapi
+ * Scrape & Analyze ICP — generate a `library_icps` row from any combination of:
+ *   1. Plain-English audience description (`description`)
+ *   2. Website URL (what the user sells) → crawl4ai
+ *   3. LinkedIn profile URL (one ideal customer) → harvestapi (optional)
+ *
+ * At least one of `description` or `websiteUrl` is required.
  *
  * SSE streaming mirrors `scrape-and-analyze-product` for UI parity. Falls
  * back gracefully if the LinkedIn scrape fails (sparse profile, no Apify
- * token) — produces a website-only ICP rather than erroring out.
+ * token) — produces an ICP from the remaining inputs rather than erroring out.
  *
  * Output: a flat JSON object that maps 1:1 to library_icps columns. The
  * caller (useScrapeAndCreateIcp) does the actual INSERT so RLS sees the
@@ -194,20 +197,21 @@ async function getApifyToken(supabase: SupabaseClient<any>, orgId: string): Prom
 // ----------------------------------------------------------------------------
 // AI prompt
 // ----------------------------------------------------------------------------
-const SYSTEM_PROMPT = `You are an expert B2B audience strategist building an Ideal Customer Profile (ICP) for a SaaS product.
+const SYSTEM_PROMPT = `You are an expert B2B audience strategist building an Ideal Customer Profile (ICP) for outbound prospecting and buying-signal scoring.
 
-You are given two anchors:
-1. **What the user sells** — text scraped from their product/company website.
-2. **Who the user wants to reach** — a real LinkedIn profile that represents their ideal customer (this may be sparse if the profile is private).
+You are given one or more inputs from the user:
+- A plain-English description of who they want to target (and/or what they sell)
+- Optionally, text scraped from their product/company website
+- Optionally, a real LinkedIn profile that represents an ideal customer
 
-Synthesize them into a structured ICP that will be used for cold outreach scoring.
+Synthesize these into a sharp, structured ICP that will be used for lead and signal scoring.
 
 Return ONLY a valid JSON object with this exact flat shape:
 
 {
-  "name": "Short label, max 60 chars (e.g. 'B2B SaaS marketing leaders at 10-200 person companies')",
+  "name": "Short label, max 60 chars (e.g. 'Series A-B B2B SaaS VP Sales (US/EU)')",
   "summary": "1-2 sentence elevator pitch describing the ideal buyer",
-  "description": "3-5 sentences expanding on who this person is, what they do, what they care about",
+  "description": "3-5 sentences expanding on who this person is, what they do, what they care about, and firmographic fit",
   "pain_points": ["3-7 specific problems this buyer faces"],
   "desires": ["3-7 outcomes/aspirations they want"],
   "objections": ["2-5 likely reasons they'd push back on outreach"],
@@ -222,8 +226,8 @@ Return ONLY a valid JSON object with this exact flat shape:
 
 RULES:
 - Use the exact enum values listed for target_seniorities and target_departments — anything else will be rejected.
-- If the LinkedIn profile data is sparse (private/empty), say so in decision_maker_notes and rely more heavily on the website.
-- Do not invent specific numbers (revenue, funding) — those go in tags as ranges if relevant.
+- Stay faithful to any explicit constraints in the user's plain-English description (industry, company size, funding stage, geography, roles, exclusions).
+- Do not invent specific numbers (revenue, funding) unless stated — those go in tags as ranges if relevant.
 - Be specific about WHO this person is, not generic "modern professionals". Aim for the kind of detail a sales rep would use to qualify a lead.
 - Return ONLY the JSON object, no markdown formatting, no commentary.`;
 
@@ -234,12 +238,16 @@ serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { status: 200, headers: corsHeaders });
 
   try {
-    const { websiteUrl, linkedinProfileUrl } = await req.json();
-    if (!websiteUrl || typeof websiteUrl !== 'string') {
-      throw new Error('websiteUrl is required');
-    }
-    if (!linkedinProfileUrl || typeof linkedinProfileUrl !== 'string') {
-      throw new Error('linkedinProfileUrl is required');
+    const body = await req.json();
+    const description = typeof body.description === 'string' ? body.description.trim() : '';
+    const rawWebsiteUrl = typeof body.websiteUrl === 'string' ? body.websiteUrl.trim() : '';
+    const websiteUrl = rawWebsiteUrl
+      ? (/^https?:\/\//i.test(rawWebsiteUrl) ? rawWebsiteUrl : `https://${rawWebsiteUrl}`)
+      : '';
+    const linkedinProfileUrl = typeof body.linkedinProfileUrl === 'string' ? body.linkedinProfileUrl.trim() : '';
+
+    if (!description && !websiteUrl) {
+      throw new Error('Provide a plain-English description or a website URL');
     }
 
     const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
@@ -293,56 +301,59 @@ serve(async (req) => {
         };
 
         try {
-          // Step 1 — website
-          sendEvent({ status: 'fetching_website', message: 'Reading your website…' });
-          const websiteText = await fetchWebsiteText(websiteUrl);
-          if (!websiteText) {
-            throw new Error(
-              'Could not read the website. Try a simpler URL (homepage, about page) or check it loads in an incognito tab.',
-            );
+          // Step 1 — website (optional if plain-English description is provided)
+          let websiteText: string | null = null;
+          if (websiteUrl) {
+            sendEvent({ status: 'fetching_website', message: 'Reading your website…' });
+            websiteText = await fetchWebsiteText(websiteUrl);
+            if (!websiteText && !description) {
+              throw new Error(
+                'Could not read the website. Try a simpler URL (homepage, about page) or describe your audience in plain English.',
+              );
+            }
           }
 
           // Step 2 — LinkedIn (optional)
-          sendEvent({ status: 'fetching_linkedin', message: 'Reading the LinkedIn profile…' });
           let profile: LinkedInProfileSummary | null = null;
-          if (apifyToken) {
-            profile = await fetchLinkedinProfile(apifyToken, linkedinProfileUrl);
-          }
-
-          if (!profile) {
-            sendEvent({
-              status: 'fetching_linkedin',
-              message: 'LinkedIn unavailable — building ICP from website only.',
-            });
+          if (linkedinProfileUrl) {
+            sendEvent({ status: 'fetching_linkedin', message: 'Reading the LinkedIn profile…' });
+            if (apifyToken) {
+              profile = await fetchLinkedinProfile(apifyToken, linkedinProfileUrl);
+            }
+            if (!profile) {
+              sendEvent({
+                status: 'fetching_linkedin',
+                message: 'LinkedIn unavailable — continuing with your other inputs.',
+              });
+            }
           }
 
           // Step 3 — AI synthesis
-          sendEvent({ status: 'analyzing', message: 'Synthesising your ICP with AI…' });
+          sendEvent({ status: 'analyzing', message: 'Building your ICP with AI…' });
 
-          const userPrompt = `WEBSITE URL: ${websiteUrl}
+          const promptSections: string[] = [];
+          if (description) {
+            promptSections.push(`USER'S PLAIN-ENGLISH TARGET DESCRIPTION:\n${description}`);
+          }
+          if (websiteUrl && websiteText) {
+            promptSections.push(`WEBSITE URL: ${websiteUrl}\n\nWEBSITE CONTENT (truncated):\n${websiteText}`);
+          }
+          if (linkedinProfileUrl && profile) {
+            promptSections.push(
+              `LINKEDIN PROFILE URL: ${linkedinProfileUrl}\n\nLINKEDIN PROFILE DATA:\n${JSON.stringify({
+                fullName: profile.fullName,
+                headline: profile.headline,
+                currentTitle: profile.position,
+                currentCompany: profile.currentCompany,
+                location: profile.location,
+                about: profile.about,
+                industry: profile.industry,
+                experienceTitles: profile.experienceTitles,
+              }, null, 2)}`,
+            );
+          }
 
-WEBSITE CONTENT (truncated):
-${websiteText}
-
----
-
-LINKEDIN PROFILE URL: ${linkedinProfileUrl}
-
-LINKEDIN PROFILE DATA:
-${profile
-  ? JSON.stringify({
-      fullName: profile.fullName,
-      headline: profile.headline,
-      currentTitle: profile.position,
-      currentCompany: profile.currentCompany,
-      location: profile.location,
-      about: profile.about,
-      industry: profile.industry,
-      experienceTitles: profile.experienceTitles,
-    }, null, 2)
-  : '(LinkedIn data unavailable — base the ICP primarily on the website. In decision_maker_notes, acknowledge that no example profile was provided.)'}
-
-Now generate the ICP JSON.`;
+          const userPrompt = `${promptSections.join('\n\n---\n\n')}\n\nNow generate the ICP JSON.`;
 
           const aiResponse = await fetchChatCompletions({
             model: defaultModel,

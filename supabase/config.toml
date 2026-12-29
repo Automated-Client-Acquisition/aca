@@ -7,10 +7,10 @@ verify_jwt = false
 [functions.m365-consent-callback]
 verify_jwt = false
 
-# Workflows engine. The public webhook trigger (?token=) is called without a JWT;
-# user actions check the caller with assertOrgAccess, the worker needs the service role.
+# Workflow webhook callers also supply the workflow token. Workers use the service role.
+# Require a gateway JWT in addition to the runner’s action-level authorization.
 [functions.workflow-runner]
-verify_jwt = false
+verify_jwt = true
 
 # Zapier -> Skool new member. Gated by SKOOL_WEBHOOK_SECRET, not a user JWT.
 [functions.skool-member-webhook]

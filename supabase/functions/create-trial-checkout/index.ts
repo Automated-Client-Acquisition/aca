@@ -1,8 +1,9 @@
+import { hostedOnlyResponse } from "../_shared/site-config.ts";
 // ============================================================================
 // create-trial-checkout
 // ----------------------------------------------------------------------------
-// Creates a Stripe Checkout session for the operator plan with a 3-day free
-// trial. Card is collected up front so trial-to-paid converts automatically.
+// Starts the no-card 3-day sandbox or creates the Operator Checkout session.
+// Eligible customers pay the one-time live-sender fee and renew after 7 days.
 //
 // Gated by the HMAC provisioning token issued by provision-playbook-workspace
 // so the page can call this anonymously right after onboarding without
@@ -29,12 +30,18 @@ interface Payload {
   // creating the Stripe Checkout session.
   organizationId?: string;
   plan?: "monthly" | "yearly";
+  /** "live_sender_trial": $9 today for a 7-day full live trial that unlocks the
+   *  included managed Unipile sender seat (7-day subscription trial, recurring
+   *  Operator plan starts after 7 days). Protects Unipile per-seat monthly COGS. */
+  mode?: "default" | "live_sender_trial";
   successUrl?: string;
   cancelUrl?: string;
-  /** "confirm": the visitor is back from Stripe. Read the session and write
-   *  the trial onto the org right now, so the app opens without waiting on
-   *  the webhook. Idempotent with stripe-webhook (same fields, same values). */
-  action?: "create" | "confirm";
+  /**
+   * - "create": open Stripe Checkout ($9 7-day Live Trial, or immediate billing if trial expired/canceled)
+   * - "confirm": reconcile a completed Checkout session immediately on return
+   * - "start_sandbox": activate the free 3-day no-card sandbox (pending_checkout -> trialing +3d)
+   */
+  action?: "create" | "confirm" | "start_sandbox";
   sessionId?: string;
 }
 
@@ -45,12 +52,28 @@ function json(body: unknown, status = 200) {
   });
 }
 
+// First-party operational telemetry: no card details, email, checkout URL,
+// token or raw provider error. Never let a reporting failure block access.
+async function activationEvent(db: ReturnType<typeof createClient>, orgId: string, eventType: string, detailCode?: string) {
+  try {
+    const { error } = await db.from("aca_activation_events").insert({
+      organization_id: orgId, event_type: eventType, detail_code: detailCode ?? null,
+    });
+    if (error) console.warn("[create-trial-checkout] activation event failed", eventType, error.code);
+  } catch {
+    console.warn("[create-trial-checkout] activation event failed", eventType);
+  }
+}
+
 Deno.serve(async (req) => {
+  const unavailable = hostedOnlyResponse("Managed sender billing");
+  if (unavailable) return unavailable;
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   const hostedOnly = hostedOnlyResponse("Checkout", corsHeaders);
   if (hostedOnly) return hostedOnly;
 
 
+  let telemetry: { db: ReturnType<typeof createClient>; orgId: string; event: string } | null = null;
   try {
     const body: Payload = await req.json();
     const action = body.action || "create";
@@ -91,7 +114,17 @@ Deno.serve(async (req) => {
         .select("organization_id")
         .eq("id", userData.user.id)
         .maybeSingle();
-      if (!member || member.organization_id !== body.organizationId) {
+      let isMember = member?.organization_id === body.organizationId;
+      if (!isMember) {
+        const { data: orgMember } = await svc
+          .from("organization_members")
+          .select("id")
+          .eq("user_id", userData.user.id)
+          .eq("organization_id", body.organizationId)
+          .maybeSingle();
+        isMember = Boolean(orgMember);
+      }
+      if (!isMember) {
         return json({ error: "Not a member of this organization" }, 403);
       }
       organizationId = body.organizationId;
@@ -114,10 +147,43 @@ Deno.serve(async (req) => {
 
     const { data: org } = await supabase
       .from("organizations")
-      .select("id, name, stripe_customer_id, stripe_subscription_id, subscription_status, attribution")
+      .select("id, name, stripe_customer_id, stripe_subscription_id, subscription_status, trial_ends_at, attribution")
       .eq("id", organizationId)
       .maybeSingle();
     if (!org) return json({ error: "Organization not found" }, 404);
+    telemetry = { db: supabase, orgId: org.id, event: action === "create" ? "checkout_error" : action === "confirm" ? "checkout_confirm_error" : "sandbox_error" };
+
+    if (action === "start_sandbox") {
+      // Already active or has a Stripe subscription -> let them straight in.
+      if (org.stripe_subscription_id || org.subscription_status === "active") {
+        return json({ alreadyActive: true, started: true });
+      }
+      // If they already have an active unexpired sandbox trial, return it idempotently.
+      const existingEndsAt = org.trial_ends_at ? new Date(org.trial_ends_at).getTime() : null;
+      if (org.subscription_status === "trialing" && existingEndsAt && existingEndsAt > Date.now()) {
+        return json({ started: true, trialEndsAt: org.trial_ends_at });
+      }
+      // Never grant a second free sandbox to an org whose trial expired or was canceled.
+      if (org.subscription_status === "canceled" || (existingEndsAt !== null && existingEndsAt <= Date.now())) {
+        return json({ error: "Your free sandbox trial has already been used.", trialAlreadyUsed: true }, 402);
+      }
+
+      const sandboxEndsAt = new Date(Date.now() + 3 * 24 * 3600 * 1000).toISOString();
+      const { error: sandboxErr } = await supabase
+        .from("organizations")
+        .update({
+          subscription_status: "trialing",
+          trial_ends_at: sandboxEndsAt,
+        })
+        .eq("id", org.id);
+      if (sandboxErr) {
+        await activationEvent(supabase, org.id, "sandbox_error", "workspace_update_failed");
+        console.error("[create-trial-checkout] start_sandbox update failed:", sandboxErr);
+        return json({ error: "Could not start your free sandbox - try again in a moment" }, 500);
+      }
+      await activationEvent(supabase, org.id, "sandbox_started");
+      return json({ started: true, trialEndsAt: sandboxEndsAt });
+    }
 
     if (action === "confirm") {
       if (!body.sessionId) return json({ error: "sessionId required" }, 400);
@@ -128,17 +194,45 @@ Deno.serve(async (req) => {
         return json({ confirmed: false, status: session.status });
       }
       const sub = session.subscription as Stripe.Subscription;
+      if (session.metadata?.source === "live_sender_trial") {
+        // Never activate an unpaid or mismatched Checkout session. A fully
+        // discounted authorized promo can legitimately need no payment.
+        if (session.payment_status !== "paid" && session.payment_status !== "no_payment_required") {
+          return json({ confirmed: false, status: session.payment_status });
+        }
+        if (sub.metadata?.organization_id !== org.id || sub.metadata?.source !== "live_sender_trial") {
+          return json({ error: "Subscription does not match workspace" }, 403);
+        }
+        if (org.stripe_subscription_id && org.stripe_subscription_id !== sub.id) {
+          return json({ error: "Workspace already has another subscription" }, 409);
+        }
+        if (!org.stripe_subscription_id && org.subscription_status === "active") {
+          return json({ error: "Workspace already has active access" }, 409);
+        }
+        if (sub.status !== "trialing" && sub.status !== "active") {
+          return json({ confirmed: false, status: sub.status });
+        }
+      }
       const update: Record<string, unknown> = {
         stripe_customer_id: session.customer as string,
         stripe_subscription_id: sub.id,
         subscription_status: sub.status,
         trial_ends_at: sub.trial_end ? new Date(sub.trial_end * 1000).toISOString() : null,
       };
-      const { error: updErr } = await supabase.from("organizations").update(update).eq("id", org.id);
+      if (session.metadata?.plan_tier) {
+        update.plan_tier = session.metadata.plan_tier;
+      }
+      let reconciliation = supabase.from("organizations").update(update).eq("id", org.id);
+      if (session.metadata?.source === "live_sender_trial") {
+        reconciliation = reconciliation.or(`stripe_subscription_id.is.null,stripe_subscription_id.eq.${sub.id}`);
+      }
+      const { error: updErr } = await reconciliation;
       if (updErr) {
+        await activationEvent(supabase, org.id, "checkout_confirm_error", "workspace_update_failed");
         console.error("[create-trial-checkout] confirm update failed:", updErr);
         return json({ error: "Could not activate the trial yet - try again in a moment" }, 500);
       }
+      await activationEvent(supabase, org.id, "checkout_confirmed", sub.status);
       return json({ confirmed: true, status: sub.status, trialEndsAt: update.trial_ends_at });
     }
 
@@ -150,23 +244,24 @@ Deno.serve(async (req) => {
       return json({ alreadyActive: true });
     }
 
-    // Everyone gets 3 days. The difference for traffic we paid for is that
-    // they must put a card down to start it, at the point where the wizard has
-    // just shown them their ICP, their prospects and their sequence. $67 up
-    // front was too big an ask of a stranger arriving from an ad.
-    //
-    // Derived from the ORG, never from the request body - a client-supplied
+    // Derive eligibility from the ORG, never from the request body - a client-supplied
     // trial length would let anyone grant themselves one.
-    const isPaidTraffic = (org.attribution as { paid?: boolean } | null)?.paid === true;
-    const trialDays = 3;
+    const priorTrialEndsAtMs = org.trial_ends_at ? new Date(org.trial_ends_at).getTime() : null;
+    const hasExpiredTrial = priorTrialEndsAtMs !== null && priorTrialEndsAtMs <= Date.now();
+    const wasCanceled = org.subscription_status === "canceled";
+    // Never grant a second trial to an org whose trial already expired or
+    // whose subscription was previously canceled — bill the plan immediately.
+    const chargeImmediately = hasExpiredTrial || wasCanceled;
 
-    // Optional paid trial. Set STRIPE_PRICE_TRIAL_FEE to a ONE-TIME $1 price
-    // and the trial becomes "$1 today, $67 in 3 days" instead of free-with-card.
-    // A token charge validates the card and filters tyre-kickers, which a $0
-    // authorisation does not. Absent the env var we simply run the free trial -
-    // the copy is driven off the same flag, so it can never promise a $1 charge
-    // that Stripe is not actually taking.
-    const trialFeePrice = Deno.env.get("STRIPE_PRICE_TRIAL_FEE");
+    // Unified single trial offer across the entire app:
+    // - Active sandbox / fresh signup -> $9 today for a 7-day Live Trial
+    //   (covers Unipile monthly per-account COGS and unlocks the included sender seat),
+    //   then $67/mo or $490/yr starting on day 7.
+    // - Expired trial or canceled org -> immediate billing ($67/mo or $490/yr today).
+    const isLiveSenderTrial = !chargeImmediately;
+    const trialDays = isLiveSenderTrial ? 7 : 0;
+
+    const liveSenderTrialPrice = Deno.env.get("STRIPE_PRICE_LIVE_SENDER_TRIAL")?.trim();
 
     // Look up the email from any member so Stripe can prefill it.
     const { data: member } = await supabase
@@ -183,32 +278,51 @@ Deno.serve(async (req) => {
     const successUrl = body.successUrl || `${origin}/get-started?step=ready&session_id={CHECKOUT_SESSION_ID}`;
     const cancelUrl = body.cancelUrl || `${origin}/get-started?step=billing&canceled=1`;
 
-    // Two shapes of 3-day trial:
-    //
-    //   free  - trial_period_days, nothing charged today, $67 on day 3.
-    //   $1    - no trial_period_days. Instead the billing cycle is anchored 3
-    //           days out with proration off, so the recurring charge starts
-    //           then, and the one-time fee rides on the invoice Stripe raises
-    //           immediately. That is what actually takes $1 today; a trial with
-    //           an added invoice item would defer the fee to the trial's end.
-    const anchor = Math.floor((Date.now() + trialDays * 24 * 3600 * 1000) / 1000);
-    const lineItems = trialFeePrice
-      ? [{ price: priceId, quantity: 1 }, { price: trialFeePrice, quantity: 1 }]
-      : [{ price: priceId, quantity: 1 }];
+    // Stripe Checkout supports one-time prices on the first subscription invoice
+    // during a recurring-price trial. A no-proration billing anchor with a
+    // one-time line is rejected by Stripe. Charge the $9 line now, and begin
+    // the recurring plan at the end of the actual seven-day trial.
 
+    const lineItems: Stripe.Checkout.SessionCreateParams.LineItem[] = [
+      { price: priceId, quantity: 1 },
+    ];
+    if (isLiveSenderTrial) {
+      lineItems.push(
+        liveSenderTrialPrice
+          ? { price: liveSenderTrialPrice, quantity: 1 }
+          : {
+              price_data: {
+                currency: "usd",
+                unit_amount: 900,
+                product_data: {
+                  name: "7-Day Live Sender Trial",
+                  description:
+                    "Unlocks 1 included managed sender seat (LinkedIn, Instagram, WhatsApp, or Email) for a full 7-day live trial.",
+                },
+              },
+              quantity: 1,
+            },
+      );
+    }
+
+    const checkoutSource = chargeImmediately ? "direct_upgrade" : "live_sender_trial";
+    const subSource = chargeImmediately ? "direct_upgrade" : "live_sender_trial";
+    const trialShape = chargeImmediately ? "immediate_billing" : "live_sender_9_dollar_7d";
+
+    await activationEvent(supabase, org.id, "checkout_attempted", trialShape);
     const session = await stripe.checkout.sessions.create({
       mode: "subscription",
       payment_method_types: ["card"],
       line_items: lineItems,
       subscription_data: {
-        ...(trialFeePrice
-          ? { billing_cycle_anchor: anchor, proration_behavior: "none" }
-          : { trial_period_days: trialDays }),
+        ...(isLiveSenderTrial
+          ? { trial_period_days: trialDays }
+          : {}),
         metadata: {
           organization_id: org.id,
           plan_tier: planTier,
-          source: isPaidTraffic ? "onboarding_paid_traffic" : "onboarding",
-          trial_shape: trialFeePrice ? "paid_1_dollar" : "free_card_required",
+          source: subSource,
+          trial_shape: trialShape,
         },
       },
       customer: org.stripe_customer_id || undefined,
@@ -220,12 +334,15 @@ Deno.serve(async (req) => {
       metadata: {
         organization_id: org.id,
         plan_tier: planTier,
-        source: "onboarding",
+        source: checkoutSource,
+        trial_shape: trialShape,
       },
     });
 
+    await activationEvent(supabase, org.id, "checkout_created", trialShape);
     return json({ url: session.url, sessionId: session.id });
   } catch (e) {
+    if (telemetry) await activationEvent(telemetry.db, telemetry.orgId, telemetry.event, "handler_exception");
     console.error("[create-trial-checkout] error:", e);
     return json({ error: e instanceof Error ? e.message : "Unknown error" }, 500);
   }

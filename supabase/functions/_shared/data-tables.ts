@@ -322,9 +322,18 @@ export function applyRowFilter(q: any, f: RowFilterSpec) {
     if (x.op === 'empty') q = q.or(`${col}.is.null,${col}.eq.""`);
     else if (x.op === 'not_empty') q = q.neq(col, '');
     else if (x.op === 'equals' && v) q = q.eq(col, v);
+    else if (x.op === 'not_equals' && v) q = q.neq(col, v);
     // PostgREST treats * as a wildcard for ilike. Use a literal regex substring instead.
     else if (x.op === 'contains' && v) q = q.filter(col, 'imatch', v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-    else if (x.op === 'boolean') {
+    else if (x.op === 'not_contains' && v) q = q.not(col, 'imatch', v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    else if ((x.op === 'lt' || x.op === 'lte' || x.op === 'gt' || x.op === 'gte') && /^-?[0-9]+(\.[0-9]+)?$/.test(v)) {
+      const jsonCol = `data->${x.key}`;
+      const n = Number(v);
+      if (x.op === 'lt') q = q.lt(jsonCol, n);
+      else if (x.op === 'lte') q = q.lte(jsonCol, n);
+      else if (x.op === 'gt') q = q.gt(jsonCol, n);
+      else q = q.gte(jsonCol, n);
+    } else if (x.op === 'boolean') {
       if (v === 'true') q = q.in(col, ['true', '1']);
       else if (v === 'false') q = q.not(col, 'in', '("true","1","")');
       else throw new Error('Invalid checkbox filter value');

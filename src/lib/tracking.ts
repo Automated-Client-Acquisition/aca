@@ -38,6 +38,9 @@ const LINKEDIN_CONVERSIONS: Partial<Record<FunnelEvent, string | undefined>> = {
 export type FunnelEvent =
   | "outreach_preview_started"
   | "outreach_preview_ready"
+  | "sandbox_started"
+  | "playbook_recommended"
+  | "buyer_table_ready"
   | "prospect_preview_ready"
   | "checkout_open_failed"
   | "wizard_viewed"      // landed on /get-started

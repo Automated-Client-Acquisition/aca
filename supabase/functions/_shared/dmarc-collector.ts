@@ -41,7 +41,7 @@ export async function getActiveDmarcCollectorEmail(
  * that function's real production credential resolution (an org's Porkbun
  * key lives encrypted in `api_keys`, not in a Deno.env secret — there is no
  * PORKBUN_API_KEY env var in this project). Only works today because the one
- * collector mailbox in use (dmarc-reports@qualificationlab.com) sits on a
+ * collector mailbox in use (person1@examplecompany17.test) sits on a
  * Porkbun-hosted zone with a valid `api_keys` row for `organizationId`; if
  * the collector ever moves to a Cloudflare-hosted domain this needs whatever
  * `create_dns_record`-equivalent Cloudflare gets, since registrar-dns only

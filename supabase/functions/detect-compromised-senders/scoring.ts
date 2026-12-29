@@ -72,7 +72,7 @@ export function registrableDomain(host: string): string {
   return MULTI_PART_SUFFIXES.has(lastTwo) ? parts.slice(-3).join('.') : lastTwo;
 }
 
-/** "lanceapartner.com" → "lanceapartner", "elatestaff.co.uk" → "elatestaff". */
+/** "examplecompany7.test" → "lanceapartner", "examplecompany8.co.uk" → "elatestaff". */
 export function domainLabel(reg: string): string {
   return reg.split('.')[0] ?? reg;
 }
@@ -99,8 +99,8 @@ const FREE_MAIL_DOMAINS = new Set([
 export const AUTOMATED_SENDER_RE = /^[^@]*(no-?reply|do-?not-?reply|notifications?)[^@]*@|^(mailer-daemon|postmaster)@/i;
 
 /**
- * Our own Message-IDs carry our sending domain (<uuid@fast-deals-ai.com>), sometimes
- * mangled by the receiving gateway (…@fastdealsai.com-alert). True when any of the
+ * Our own Message-IDs carry our sending domain (<person1@demo-sales-ai.test>), sometimes
+ * mangled by the receiving gateway (…@demosalesai.test-alert). True when any of the
  * In-Reply-To / References ids points at one of the org's domains.
  */
 export function threadIdsPointAtOwnDomain(ids: string[], ownDomains: Set<string>): boolean {
@@ -236,7 +236,7 @@ function levenshtein(a: string, b: string): number {
 }
 
 /**
- * A domain one or two edits from the sender's (lanceapartner.com → lanceapartners.org).
+ * A domain one or two edits from the sender's (examplecompany7.test → examplecompany7s.org).
  * The same name on another TLD (webinarjam.net / webinarjam.com, valentin-chambraud /
  * valentinchambraud) is how real companies hold their brand, so it does not count.
  */

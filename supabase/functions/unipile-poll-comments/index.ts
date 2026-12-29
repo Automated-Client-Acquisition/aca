@@ -13,7 +13,7 @@ import { isUnipileApiError } from '../_shared/unipile/errors.ts';
 import { v2ApiKeyForAccount } from '../_shared/unipile/v2-accounts.ts';
 import { listPostComments, resolveMessagingId } from '../_shared/unipile/instagram-v2.ts';
 import { commentPagesFor, linkedInV2PollPlan, listLinkedInComments } from '../_shared/unipile/linkedin-comments-v2.ts';
-import { activityKey, getPostCounter, listPlaceCounters, needsCommentRead, placeDue } from '../_shared/unipile/linkedin-comment-counters.ts';
+import { activityKey, getPostCounter, listPlaceCounters, needsCommentRead, placeDue, isHotCommentPlace } from '../_shared/unipile/linkedin-comment-counters.ts';
 import { patchAccountMetadata } from '../_shared/linkedin-page-cache.ts';
 import { retryAfterFromMessage } from '../_shared/invoke-error.ts';
 import { isServiceRoleRequest } from '../_shared/org-access.ts';
@@ -476,7 +476,7 @@ serve(async (req) => {
               sender_account_id: account.id,
               commenter_headline: commenterHeadline || null,
               // The comment payload says when they're already a 1st-degree connection; delivery trusts it.
-              ...(networkDistance === 'FIRST_DEGREE' || networkDistance === 'DISTANCE_1' ? { is_connected: true, connection_checked_at: new Date().toISOString() } : {}),
+              ...(networkDistance === 'FIRST_DEGREE' || networkDistance === 'DISTANCE_1' ? { is_connected: true, connection_source: 'comment_payload', connection_checked_at: new Date().toISOString() } : {}),
             })
             .select()
             .single();
@@ -600,7 +600,7 @@ async function logJob(
  * A 429 on the listing parks it for the account (metadata.v2_post_list_paused_until).
  */
 async function refreshV2LinkedInCounters(supabase: SupabaseClient, now = Date.now()): Promise<string[]> {
-  const since = new Date(now - 3 * 24 * 60 * 60 * 1000).toISOString();
+  const since = new Date(now - 14 * 24 * 60 * 60 * 1000).toISOString();
   const { data: rows, error } = await supabase
     .from('unipile_monitored_posts')
     .select('id, post_id, social_id, linkedin_page_id, post_created_at, comments_checked_at, comments_counter_seen, comments_count, source_account_id, campaign:unipile_campaigns(account_id, status, is_active)')
@@ -639,29 +639,74 @@ async function refreshV2LinkedInCounters(supabase: SupabaseClient, now = Date.no
       const place = r.linkedin_page_id || 'profile';
       places.set(place, [...(places.get(place) ?? []), r]);
     }
-    for (const [place, placeRows] of places) {
+    const placeCount = places.size;
+    const hotPlaces = new Set([...places.entries()].filter(([, rows]) => isHotCommentPlace(rows)).map(([place]) => place));
+    // Keep an attempted listing timestamp separate from the observed post
+    // counter. A missing/failed counter must not make a post look caught up,
+    // yet a failed listing must not be reattempted every two-minute tick.
+    const rawAttempts = meta.v2_counter_place_attempts;
+    const attempts: Record<string, string> = rawAttempts && typeof rawAttempts === 'object' && !Array.isArray(rawAttempts)
+      ? Object.fromEntries(Object.entries(rawAttempts).filter(([k, v]) => places.has(k) && typeof v === 'string')) as Record<string, string>
+      : {};
+    const DAY_MS = 24 * 60 * 60_000;
+    const windowReads = (value: unknown) => Array.isArray(value)
+      ? value.filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v > now - DAY_MS && v <= now)
+      : [];
+    const listReads = windowReads(meta.v2_counter_list_reads);
+    const getReads = windowReads(meta.v2_counter_get_reads);
+    const orderedPlaces = [...places.entries()].sort(([a], [b]) =>
+      Number(hotPlaces.has(b)) - Number(hotPlaces.has(a)) || (a === 'profile' ? -1 : b === 'profile' ? 1 : 0));
+    // A single counter fallback budget for this account/run; separate GET post
+    // requests must not be multiplied by campaigns or an absent first page.
+    const fallbackPausedUntil = typeof meta.v2_post_counter_paused_until === 'string' ? Date.parse(meta.v2_post_counter_paused_until) : 0;
+    let fallbackReads = fallbackPausedUntil > now ? 2 : 0;
+    for (const [place, placeRows] of orderedPlaces) {
       const youngest = Math.min(...placeRows.map((r) => now - Date.parse(r.post_created_at)));
-      const lastChecked = placeRows.map((r) => r.comments_checked_at).filter(Boolean).sort().pop() ?? null;
-      if (!placeDue(youngest, lastChecked, now, Math.random() * 5 * 60_000)) continue;
+      const lastChecked = [...placeRows.map((r) => r.comments_checked_at), attempts[place]].filter(Boolean).sort().pop() ?? null;
+      const hot = hotPlaces.has(place);
+      if (!placeDue(youngest, lastChecked, now, Math.random() * 5 * 60_000, placeCount, hotPlaces.size, hot)) continue;
       const userId = place === 'profile' ? memberId : place;
       if (!userId) continue;
+      if (listReads.length >= 84) break;
+      attempts[place] = new Date(now).toISOString();
+      listReads.push(now);
+      await patchAccountMetadata(supabase, account.id, { v2_counter_place_attempts: attempts, v2_counter_list_reads: listReads });
       try {
         const { counters, items } = await listPlaceCounters(client, account.unipile_account_id, userId);
         console.log(`[Poll Comments] Counters for ${account.id} ${place}: ${items} posts listed, ${counters.size} ids with counters`);
         const checkedAt = new Date(now).toISOString();
         const byPost = new Map<string, Row[]>();
         for (const r of placeRows) byPost.set(r.post_id, [...(byPost.get(r.post_id) ?? []), r]);
-        for (const [postId, postRows] of byPost) {
+        // A missing active/viral post gets the first fallback rather than a cold row.
+        const orderedPosts = [...byPost.entries()].sort(([, a], [, b]) =>
+          Number(isHotCommentPlace(b)) - Number(isHotCommentPlace(a)));
+        for (const [postId, postRows] of orderedPosts) {
           const key = activityKey(postRows[0].social_id) ?? activityKey(postId);
           let counter = key ? counters.get(key) : undefined;
-          if (counter === undefined) {
-            // Not in the listing (older than its first page, or an id form we don't match): ask the post.
-            try { counter = (await getPostCounter(client, account.unipile_account_id, postId)) ?? undefined; } catch { /* next check */ }
+          if (counter === undefined && fallbackReads < 2 && getReads.length < 60) {
+            fallbackReads++;
+            getReads.push(now);
+            await patchAccountMetadata(supabase, account.id, { v2_counter_get_reads: getReads });
+            try { counter = (await getPostCounter(client, account.unipile_account_id, postId)) ?? undefined; }
+            catch (err) {
+              // Preserve any provider cooldown on the get-post route; the
+              // periodic listing is still valid, but do not keep probing.
+              fallbackReads = 2;
+              if (isUnipileApiError(err) && err.code === 'RATE_LIMITED') {
+                const message = err instanceof Error ? err.message : String(err);
+                const waitSeconds = err.retryAfterSeconds ?? retryAfterFromMessage(message) ?? 60 * 60;
+                await patchAccountMetadata(supabase, account.id, { v2_post_counter_paused_until: new Date(now + waitSeconds * 1000).toISOString() });
+              }
+              console.warn(`[Poll Comments] Counter fallback failed for ${postId}: ${err instanceof Error ? err.message : String(err)}`);
+            }
           }
-          const patch: Record<string, unknown> = { comments_checked_at: checkedAt };
-          if (counter !== undefined) patch.comments_counter_seen = counter;
+          if (counter === undefined) {
+            console.warn(`[Poll Comments] No observed counter for ${postId}; leaving observation stale`);
+            continue;
+          }
+          const patch = { comments_checked_at: checkedAt, comments_counter_seen: counter };
           await supabase.from('unipile_monitored_posts').update(patch).in('id', postRows.map((r) => r.id));
-          if (counter !== undefined && counter > (postRows[0].comments_count ?? 0)) {
+          if (postRows.some((r) => counter! > (r.comments_count ?? 0))) {
             due.add(postId);
             console.log(`[Poll Comments] ${postId} has ${counter} comments (read up to ${postRows[0].comments_count ?? 0}): reading`);
           }

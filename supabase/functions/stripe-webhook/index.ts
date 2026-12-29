@@ -24,6 +24,42 @@ const supabase = createClient(
   Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!,
 );
 
+// Reconcile the live-sender subscription from Stripe's current state, not the
+// order of webhook deliveries. An unpaid first invoice must not unlock a sender.
+async function reconcileLiveSender(stripe: Stripe, subId: string, checkoutPaid = false) {
+  const sub = await stripe.subscriptions.retrieve(subId, { expand: ['latest_invoice'] });
+  const orgId = sub.metadata?.organization_id;
+  if (!orgId || sub.metadata?.source !== 'live_sender_trial' || sub.metadata?.kind === 'unipile_seat' || isTenantOrderSubscription(sub.metadata)) return;
+  const { data: prior, error: priorError } = await supabase
+    .from('organizations')
+    .select('stripe_subscription_id, subscription_status, past_due_since')
+    .eq('id', orgId)
+    .maybeSingle();
+  if (priorError) throw priorError;
+  if (!prior) return;
+  if (prior.stripe_subscription_id && prior.stripe_subscription_id !== sub.id) return;
+  const linked = prior.stripe_subscription_id === sub.id;
+  if (!linked) {
+    if (prior.subscription_status === 'active') return;
+    if (sub.status !== 'trialing' && sub.status !== 'active') return;
+    const invoice = typeof sub.latest_invoice === 'object' ? sub.latest_invoice : null;
+    // A verified, paid Checkout completion or a paid initial invoice with a
+    // saved payment method is required before linking the workspace.
+    if (!checkoutPaid && !(invoice?.paid && sub.default_payment_method)) return;
+  }
+  const update: Record<string, unknown> = {
+    stripe_customer_id: sub.customer as string,
+    stripe_subscription_id: sub.id,
+    subscription_status: sub.status,
+    trial_ends_at: sub.trial_end ? new Date(sub.trial_end * 1000).toISOString() : null,
+    past_due_since: sub.status === 'past_due' ? prior.past_due_since ?? new Date().toISOString() : null,
+  };
+  if (sub.metadata?.plan_tier) update.plan_tier = sub.metadata.plan_tier;
+  const { error } = await supabase.from('organizations').update(update).eq('id', orgId)
+    .or(`stripe_subscription_id.is.null,stripe_subscription_id.eq.${sub.id}`);
+  if (error) throw error;
+}
+
 serve(async (req) => {
   const hostedOnly = hostedOnlyResponse("Stripe webhooks", {});
   if (hostedOnly) return hostedOnly;
@@ -90,6 +126,27 @@ serve(async (req) => {
           break;
         }
 
+        // Platform-managed Unipile extra sender seats ($15/mo add-on subscription).
+        if (session.metadata?.kind === 'unipile_seat' && onboardingOrgId) {
+          const subId = typeof session.subscription === 'string' ? session.subscription : session.subscription?.id ?? null;
+          let qty = Math.max(1, Number(session.metadata?.seats || 1));
+          if (subId) {
+            try {
+              const seatSub = await stripe.subscriptions.retrieve(subId);
+              qty = Math.max(1, seatSub.items.data[0]?.quantity ?? qty);
+            } catch (e) {
+              console.warn('[stripe-webhook] could not retrieve unipile_seat sub:', e);
+            }
+          }
+          const seatUpdate: Record<string, unknown> = {
+            extra_unipile_seats: qty,
+            ...(subId ? { unipile_seat_subscription_id: subId } : {}),
+            ...(session.customer ? { stripe_customer_id: session.customer as string } : {}),
+          };
+          await supabase.from('organizations').update(seatUpdate).eq('id', onboardingOrgId);
+          break;
+        }
+
         if (tenantOrderId) {
           await supabase
             .from('tenant_orders')
@@ -122,11 +179,18 @@ serve(async (req) => {
           break;
         }
 
-        if (onboardingSource === 'onboarding' && onboardingOrgId) {
+        if (onboardingSource === 'live_sender_trial' && onboardingOrgId) {
+          const subId = typeof session.subscription === 'string' ? session.subscription : session.subscription?.id;
+          if (!subId || session.status !== 'complete' || (session.payment_status !== 'paid' && session.payment_status !== 'no_payment_required')) break;
+          await reconcileLiveSender(stripe, subId, true);
+          break;
+        }
+
+        if ((onboardingSource === 'onboarding' || onboardingSource === 'direct_upgrade') && onboardingOrgId) {
           const onboardUpdate: Record<string, unknown> = {
             stripe_customer_id: session.customer as string,
             stripe_subscription_id: session.subscription as string,
-            subscription_status: 'trialing',
+            subscription_status: onboardingSource === 'onboarding' ? 'trialing' : 'active',
           };
           // Guard (same rationale as subscription.updated): never blank an
           // existing plan_tier when checkout metadata omits it.
@@ -147,9 +211,29 @@ serve(async (req) => {
       case 'customer.subscription.created':
       case 'customer.subscription.updated': {
         const sub = event.data.object as Stripe.Subscription;
+        // Unipile extra seat add-on subscriptions must never overwrite the main app plan.
+        if (sub.metadata?.kind === 'unipile_seat') {
+          const seatOrgId = sub.metadata?.organization_id;
+          if (seatOrgId) {
+            const active = sub.status === 'active' || sub.status === 'trialing';
+            const qty = active ? Math.max(0, sub.items.data[0]?.quantity ?? 0) : 0;
+            await supabase
+              .from('organizations')
+              .update({
+                extra_unipile_seats: qty,
+                unipile_seat_subscription_id: active ? sub.id : null,
+              })
+              .eq('id', seatOrgId);
+          }
+          break;
+        }
         // Tenant purchases carry organization_id for ownership, but must never
         // replace the organization's app plan subscription or billing state.
         if (isTenantOrderSubscription(sub.metadata)) break;
+        if (sub.metadata?.source === 'live_sender_trial') {
+          await reconcileLiveSender(stripe, sub.id);
+          break;
+        }
         const orgId = sub.metadata?.organization_id;
         if (!orgId) break;
         const trialEndsAt = sub.trial_end ? new Date(sub.trial_end * 1000).toISOString() : null;
@@ -195,6 +279,12 @@ serve(async (req) => {
         // Tenant readiness is reconciled from Pax8; even an accepted order
         // can still be provisioning when its Stripe invoice is paid.
         if (tenantSubscription) break;
+        // A paid one-time trial invoice is not the first recurring renewal.
+        // Invoice events carry the subscription metadata snapshot in this API.
+        if (invoice.subscription_details?.metadata?.source === 'live_sender_trial') {
+          await reconcileLiveSender(stripe, subId);
+          break;
+        }
         // Payment recovered: clear the past_due_since stamp.
         await supabase
           .from('organizations')
@@ -209,6 +299,10 @@ serve(async (req) => {
         console.warn('[stripe-webhook] payment_failed for sub:', subId);
         if (subId) {
           if (await hasTenantOrderForSubscription(supabase, subId)) break;
+          if (invoice.subscription_details?.metadata?.source === 'live_sender_trial') {
+            await reconcileLiveSender(stripe, subId);
+            break;
+          }
           // Only stamp past_due_since the FIRST time it fails. Subsequent
           // retries within the same dunning cycle shouldn't reset the clock.
           const { data: org } = await supabase
@@ -229,6 +323,13 @@ serve(async (req) => {
 
       case 'customer.subscription.deleted': {
         const sub = event.data.object as Stripe.Subscription;
+        if (sub.metadata?.kind === 'unipile_seat') {
+          await supabase
+            .from('organizations')
+            .update({ extra_unipile_seats: 0, unipile_seat_subscription_id: null })
+            .eq('unipile_seat_subscription_id', sub.id);
+          break;
+        }
         const tenantSubscription = isTenantOrderSubscription(sub.metadata)
           || await hasTenantOrderForSubscription(supabase, sub.id);
         if (!tenantSubscription) {

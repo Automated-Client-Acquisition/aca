@@ -100,26 +100,37 @@ const MEETING_BOOKED_PATTERNS = [
   /\bbook\s+me\s+in\s+for\s+\d{1,2}/i,                   // "book me in for 3PM", "book me in for 10"
 ];
 
+// Automated marketing drips, newsletters, and common phishing/spam lures that
+// are NOT genuine human replies to our outreach. Classified as `auto_reply` so
+// autopilot never drafts a sales pitch to a newsletter or phishing email.
+const UNSOLICITED_OR_MARKETING_PATTERNS = [
+  /if you no longer wish to receive these emails/i,
+  /you(?:'re| are) receiving this email because/i,
+  /(?:manage|update) your (?:email|subscription) preferences/i,
+  /\bpdf\s+passcode\s*[:\-]/i,
+  /kindly\s+review\s+the\s+project\s+documentation\s+provided\s+and\s+submit\s+a\s+formal\s+quotation/i,
+];
+
 const SYSTEM_PROMPT = `You classify email replies from sales outreach sequences.
 Given the reply email and optionally the original outbound subject, classify the intent.
 
 Categories:
-- interested: Asks questions, requests info/demo/call, positive engagement, wants to learn more
+- interested: Asks questions, requests info/demo/call, positive engagement, wants to learn more (without attaching a major unresolved business-model or approval condition)
 - meeting_booked: Confirms meeting/call time, accepts calendar invite, agrees to schedule
 - not_interested: Clearly declines the offer, says it is irrelevant, or says they do not want to proceed at this time
 - out_of_office: Away/vacation/leave notices (temporary)
-- auto_reply: Automated responses, ticketing systems, delivery receipts
+- auto_reply: Automated responses, ticketing systems, delivery receipts, marketing newsletters/drips from the recipient's own CRM (e.g. "If you no longer wish to receive these emails you may unsubscribe"), or unrelated spam/phishing/unsolicited RFP blasts (e.g. "PDF PASSCODE", "submit a formal quotation") that are clearly NOT responding to our outreach
 - do_not_contact: Hostile, threatens legal action, demands removal, aggressive tone
 - unsubscribe: The lead themselves is explicitly asking to be removed from YOUR outreach or mailing list
-- neutral: Unclear intent, simple acknowledgments, forwarding notices, asks who you are, or expresses conditional willingness while an approval or compatibility requirement is unresolved
+- neutral: Unclear intent, simple acknowledgments, forwarding/handoff notices, asks who you are, or expresses conditional willingness while an approval, partnership/commission model, or compatibility requirement is unresolved
 
-CRITICAL: The word "unsubscribe" often appears in email footers, forwarded newsletters, or quoted HTML (e.g. "unsubscribe from this mailing list"). This does NOT mean the lead wants to unsubscribe from your outreach. Only classify as "unsubscribe" when the lead's own message clearly requests removal. Ignore footer/boilerplate text.
+CRITICAL: The word "unsubscribe" often appears in email footers, forwarded newsletters, or quoted HTML (e.g. "unsubscribe from this mailing list"). This does NOT mean the lead wants to unsubscribe from your outreach. If the entire email is a marketing drip or newsletter FROM them (not a reply to our outreach), classify as "auto_reply". Only classify as "unsubscribe" when the lead's own message clearly requests removal. Ignore footer/boilerplate text.
 
 If conversation thread context is provided, use it to understand the reply's intent relative to the ongoing discussion. For example, a short reply like "sounds good" after discussing a meeting time is "meeting_booked", not just "interested".
 
 Classify the lead's overall stance toward the offer, not the literal answer to the last question. A short "No" or "Not yet" that answers a logistics question mid-conversation (e.g. "do you have a calendar link?", "is Tuesday ok?") is NOT a decline when the lead has already agreed or engaged — classify it as "interested". Only use "not_interested" when the lead turns down the offer itself.
 
-A condition is not a rejection. "I would give it a try, but both my firm and broker-dealer need to approve the advertising first" is "neutral". Treat regulatory, technical, budget, or internal approval requirements the same way when the lead is open to proceeding but hasn't committed. An explicit decline such as "We can't use this service, so we'll pass" is "not_interested". A concrete next step such as "Please send the details so I can submit them for approval" is "interested".
+A condition is not a rejection — and not unconditional interest. "I would give it a try, but both my firm and broker-dealer need to approve the advertising first" is "neutral". Similarly, a handoff with a business-model condition like "I added Yogesh, we work on partnership or collaboration format, if you are open to that connect with him" is "neutral" (unresolved compatibility requirement), NOT "interested". Treat regulatory, technical, budget, partnership/rev-share, or internal approval requirements the same way when the lead hasn't committed to our offer as pitched. An explicit decline such as "We can't use this service, so we'll pass" is "not_interested". A concrete next step toward our actual offer such as "Please send the details so I can submit them for approval" or "Send the video" is "interested".
 
 IMPORTANT: Return ONLY valid JSON. No markdown, no code blocks.
 Return JSON: { "intent": "...", "confidence": 0.0-1.0, "reasoning": "1 sentence" }`;
@@ -271,9 +282,21 @@ export async function classifyReply(
     };
   }
 
-  // Use the full context when a response mentions an approval requirement.
-  const mentionsApproval = /\b(?:approv(?:al|als|e[ds]?)|sign[ -]?off|compliance review|security review)\b/i.test(fullText);
-  if (!mentionsApproval) {
+  // ---- Fast path 3: Unsolicited marketing drips / spam / phishing ----
+  for (const pattern of UNSOLICITED_OR_MARKETING_PATTERNS) {
+    if (pattern.test(fullText)) {
+      return {
+        intent: 'auto_reply',
+        confidence: 0.95,
+        reasoning: 'Matched automated marketing drip or unsolicited spam/phishing pattern',
+        needs_human_review: false,
+      };
+    }
+  }
+
+  // Use the full LLM context when a response mentions an approval or business-model condition.
+  const hasConditionOrCaveat = /\b(?:approv(?:al|als|e[ds]?)|sign[ -]?off|compliance review|security review|partnership|collaboration|commission|rev[- ]?share)\b/i.test(fullText);
+  if (!hasConditionOrCaveat) {
     // ---- Fast path 4: Meeting booked / scheduling confirmation ----
     for (const pattern of MEETING_BOOKED_PATTERNS) {
       if (pattern.test(fullText)) {
@@ -344,6 +367,7 @@ Classify this reply.`;
         ],
         temperature: 0.2,
         max_tokens: 200,
+        reasoning: { enabled: false },
         response_format: { type: 'json_object' },
       }),
       signal: controller.signal,

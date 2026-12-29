@@ -39,6 +39,26 @@ import { aiEngine, queueInline } from '../_shared/agent-research.ts';
 import { signalForMember, signalsForCompany } from '../_shared/signal-context.ts';
 import { findInvestors, investorsLabel, scrapeFund, SENIORITY_LABEL, vcContext } from '../_shared/vc-referrals.ts';
 import { replyToLeadComment, sendLeadDm } from '../_shared/lead-magnet-delivery.ts';
+import { assertLeadMagnetCanaryOperator, leadMagnetCanary } from '../_shared/lead-magnet-canary.ts';
+import { leadMagnetRetrySeconds } from '../_shared/lead-magnet-linkedin-recovery.ts';
+import { ChannelRouter } from '../_shared/channels/router.ts';
+import { createUnipileV2Client } from '../_shared/unipile/v2-client.ts';
+import {
+  acceptRelationRequest as acceptV2RelationRequest,
+  cancelRelationRequest as cancelV2RelationRequest,
+  commentOnPost as commentV2Post,
+  declineRelationRequest as declineV2RelationRequest,
+  getProfile as getV2LinkedInProfile,
+  listPendingSentRequests as listV2PendingSentRequests,
+  listReceivedRelationRequests as listV2ReceivedRequests,
+  listUserPosts as listV2UserPosts,
+  reactToPost as reactV2Post,
+  sendLinkedInMessage as sendV2LinkedInMessage,
+  sendRelationRequest as sendV2RelationRequest,
+  viewProfile as viewV2LinkedInProfile,
+} from '../_shared/unipile/linkedin-v2.ts';
+import { v2ApiKeyForAccount } from '../_shared/unipile/v2-accounts.ts';
+import { normalizeDsnUrl } from '../_shared/unipile-client.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -85,7 +105,7 @@ const fill = (tpl: unknown, ctx: Ctx) => String(tpl ?? '').replace(/\{\{\s*([^}]
 // ---------------------------------------------------------------------------
 // Node execution
 
-type StepResult = { output: any; next?: 'yes' | 'no'; wait_until?: string; skip?: boolean };
+type StepResult = { output: any; next?: 'yes' | 'no'; wait_until?: string; retry_at?: string; skip?: boolean };
 
 async function loadContact(supabase: any, orgId: string, id: string | null | undefined) {
   if (!id) return null;
@@ -111,6 +131,348 @@ async function leadForStep(supabase: any, org: string, ctx: Ctx) {
     .eq('id', String(leadId)).eq('organization_id', org).maybeSingle();
   if (!lead) throw new Error('That commenter is not in this workspace.');
   return lead;
+}
+
+async function resolveUnipileAccount(supabase: any, org: string, providers: string[], explicitId?: string) {
+  let q = supabase
+    .from('unipile_accounts')
+    .select('id, unipile_account_id, provider, display_name, username, status, api_version, dsn_url, access_token_encrypted')
+    .eq('organization_id', org);
+  if (explicitId) {
+    const { data } = await q.eq('id', explicitId).maybeSingle();
+    return data ?? null;
+  }
+  const { data } = await q.in('provider', providers).in('status', ['active', 'connected', 'OK']).order('created_at', { ascending: true }).limit(1).maybeSingle();
+  return data ?? null;
+}
+
+function extractLinkedInSlug(raw: string): string {
+  const m = raw.trim().match(/linkedin\.com\/in\/([^/?#]+)/i);
+  if (m) return decodeURIComponent(m[1]).replace(/\/+$/, '');
+  return raw.trim().replace(/^@/, '');
+}
+
+function extractInstagramHandle(raw: string): string {
+  const m = raw.trim().match(/instagram\.com\/([^/?#]+)/i);
+  if (m) return m[1].replace(/\/+$/, '');
+  return raw.trim().replace(/^@/, '');
+}
+
+function makeChannelRouter(supabase: any) {
+  return new ChannelRouter(supabase, Deno.env.get('ENCRYPTION_KEY') ?? '');
+}
+
+async function sendLinkedInConnection(supabase: any, org: string, account: any, linkedinUrl: string, note: string) {
+  const slug = extractLinkedInSlug(linkedinUrl);
+  if (!slug) throw new Error('Invalid LinkedIn URL.');
+  const trimmedNote = note.trim().slice(0, 300);
+
+  if (account.api_version === 'v2') {
+    const apiKey = await v2ApiKeyForAccount(supabase, org, account.id);
+    if (!apiKey) throw new Error('Unipile v2 API key not configured.');
+    const client = createUnipileV2Client({ apiKey });
+    const profile = await getV2LinkedInProfile(client, account.unipile_account_id, slug, false);
+    const providerId = profile?.id;
+    if (!providerId) throw new Error(`Could not resolve LinkedIn profile "${slug}".`);
+    const res = await sendV2RelationRequest(client, account.unipile_account_id, providerId, trimmedNote || undefined);
+    if (!res.success) throw new Error(res.error || 'LinkedIn connection request failed.');
+    return { external_id: res.externalId ?? null, recipient_id: providerId };
+  }
+
+  // Unipile v1 fallback
+  const dsn = normalizeDsnUrl(account.dsn_url || Deno.env.get('UNIPILE_DSN') || '');
+  const apiKey = Deno.env.get('UNIPILE_API_KEY') || '';
+  if (!dsn || !apiKey) throw new Error('Unipile v1 DSN/API key not configured.');
+  const profRes = await fetch(`${dsn}/api/v1/users/${encodeURIComponent(slug)}?account_id=${encodeURIComponent(account.unipile_account_id)}`, {
+    headers: { 'X-API-KEY': apiKey, Accept: 'application/json' },
+  });
+  if (!profRes.ok) throw new Error(`LinkedIn profile lookup failed (${profRes.status}).`);
+  const prof = await profRes.json();
+  const providerId = prof?.provider_id || prof?.id;
+  if (!providerId) throw new Error(`Could not resolve LinkedIn user "${slug}".`);
+  const invRes = await fetch(`${dsn}/api/v1/users/invite`, {
+    method: 'POST',
+    headers: { 'X-API-KEY': apiKey, 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({
+      provider_id: providerId,
+      account_id: account.unipile_account_id,
+      ...(trimmedNote ? { message: trimmedNote } : {}),
+    }),
+  });
+  if (!invRes.ok) {
+    const txt = await invRes.text();
+    if (/already/i.test(txt)) return { external_id: null, recipient_id: providerId, already_invited: true };
+    throw new Error(`LinkedIn invite failed (${invRes.status}): ${txt.slice(0, 200)}`);
+  }
+  const inv = await invRes.json();
+  return { external_id: inv?.invitation_id ?? inv?.id ?? null, recipient_id: providerId };
+}
+
+async function visitLinkedInProfile(supabase: any, org: string, account: any, linkedinUrl: string) {
+  const slug = extractLinkedInSlug(linkedinUrl);
+  if (!slug) throw new Error('Invalid LinkedIn URL.');
+
+  if (account.api_version === 'v2') {
+    const apiKey = await v2ApiKeyForAccount(supabase, org, account.id);
+    if (!apiKey) throw new Error('Unipile v2 API key not configured.');
+    const client = createUnipileV2Client({ apiKey });
+    const profile = await viewV2LinkedInProfile(client, account.unipile_account_id, slug);
+    return { recipient_id: profile?.id ?? null };
+  }
+
+  // Unipile v1 fallback: notify=true triggers a LinkedIn profile view notification
+  const dsn = normalizeDsnUrl(account.dsn_url || Deno.env.get('UNIPILE_DSN') || '');
+  const apiKey = Deno.env.get('UNIPILE_API_KEY') || '';
+  if (!dsn || !apiKey) throw new Error('Unipile v1 DSN/API key not configured.');
+  const res = await fetch(`${dsn}/api/v1/users/${encodeURIComponent(slug)}?account_id=${encodeURIComponent(account.unipile_account_id)}&notify=true`, {
+    headers: { 'X-API-KEY': apiKey, Accept: 'application/json' },
+  });
+  if (!res.ok) throw new Error(`LinkedIn profile visit failed (${res.status}).`);
+  const prof = await res.json();
+  return { recipient_id: prof?.provider_id || prof?.id || null };
+}
+
+async function inspectLinkedInProfile(supabase: any, org: string, account: any, linkedinUrl: string) {
+  const slug = extractLinkedInSlug(linkedinUrl);
+  if (!slug) throw new Error('Invalid LinkedIn URL.');
+
+  if (account.api_version === 'v2') {
+    const apiKey = await v2ApiKeyForAccount(supabase, org, account.id);
+    if (!apiKey) throw new Error('Unipile v2 API key not configured.');
+    const client = createUnipileV2Client({ apiKey });
+    const prof = await getV2LinkedInProfile(client, account.unipile_account_id, slug, true);
+    const sp = (prof?.specifics ?? {}) as Record<string, unknown>;
+    const rawAny = prof as unknown as Record<string, unknown>;
+    const distance = String(sp.network_distance ?? rawAny.network_distance ?? '').toUpperCase() || null;
+    const isConnected = distance === 'FIRST_DEGREE' || distance === 'DISTANCE_1' || distance === '1ST' || sp.is_relationship === true || rawAny.is_relationship === true;
+    const isOpenProfile = Boolean(sp.is_open_profile ?? sp.open_profile ?? rawAny.is_open_profile ?? rawAny.open_profile);
+    const isPending = String(sp.relation_request_status ?? '').toUpperCase() === 'PENDING' || Boolean(sp.relation_request?.id) || rawAny.pending_invitation === true;
+    const isPremium = Boolean(sp.is_premium ?? rawAny.is_premium);
+    return {
+      is_connected: isConnected,
+      is_open_profile: isOpenProfile,
+      is_pending: isPending,
+      is_premium: isPremium,
+      network_distance: distance,
+      headline: prof?.description ?? null,
+      recipient_id: prof?.id ?? null,
+    };
+  }
+
+  // Unipile v1 fallback
+  const dsn = normalizeDsnUrl(account.dsn_url || Deno.env.get('UNIPILE_DSN') || '');
+  const apiKey = Deno.env.get('UNIPILE_API_KEY') || '';
+  if (!dsn || !apiKey) throw new Error('Unipile v1 DSN/API key not configured.');
+  const res = await fetch(`${dsn}/api/v1/users/${encodeURIComponent(slug)}?account_id=${encodeURIComponent(account.unipile_account_id)}`, {
+    headers: { 'X-API-KEY': apiKey, Accept: 'application/json' },
+  });
+  if (!res.ok) throw new Error(`LinkedIn profile check failed (${res.status}).`);
+  const prof = await res.json();
+  const distance = String(prof?.network_distance ?? '').toUpperCase() || null;
+  const isConnected = distance === 'FIRST_DEGREE' || distance === 'DISTANCE_1' || distance === '1ST' || prof?.is_relationship === true;
+  const isOpenProfile = Boolean(prof?.is_open_profile ?? prof?.open_profile);
+  const isPending = Boolean(prof?.pending_invitation || prof?.invitation_status === 'PENDING');
+  const isPremium = Boolean(prof?.is_premium);
+  return {
+    is_connected: isConnected,
+    is_open_profile: isOpenProfile,
+    is_pending: isPending,
+    is_premium: isPremium,
+    network_distance: distance,
+    headline: prof?.headline ?? null,
+    recipient_id: prof?.provider_id || prof?.id || null,
+  };
+}
+
+async function listReceivedLinkedInRequests(supabase: any, org: string, account: any) {
+  if (account.api_version === 'v2') {
+    const apiKey = await v2ApiKeyForAccount(supabase, org, account.id);
+    if (!apiKey) return [];
+    const client = createUnipileV2Client({ apiKey });
+    const reqs = await listV2ReceivedRequests(client, account.unipile_account_id, 1);
+    return reqs.map((r) => ({
+      request_id: r.id,
+      sender_provider_id: r.user.id,
+      sender_public_id: r.user.public_identifier,
+      sender_name: r.user.display_name,
+      sender_headline: r.user.headline ?? null,
+      sender_linkedin_url: r.user.profile_url || (r.user.public_identifier ? `https://www.linkedin.com/in/${r.user.public_identifier}` : null),
+      invitation_message: r.message ?? null,
+    }));
+  }
+
+  const dsn = normalizeDsnUrl(account.dsn_url || Deno.env.get('UNIPILE_DSN') || '');
+  const apiKey = Deno.env.get('UNIPILE_API_KEY') || '';
+  if (!dsn || !apiKey) return [];
+  const res = await fetch(`${dsn}/api/v1/users/invite/received?account_id=${encodeURIComponent(account.unipile_account_id)}&limit=50`, {
+    headers: { 'X-API-KEY': apiKey, Accept: 'application/json' },
+  });
+  if (!res.ok) return [];
+  const data = await res.json();
+  const items = Array.isArray(data?.items) ? data.items : Array.isArray(data?.data) ? data.data : [];
+  return items.filter((i: any) => i?.id).map((i: any) => {
+    const pubId = i.inviter_public_identifier || i.inviter?.public_identifier || null;
+    return {
+      request_id: String(i.id),
+      sender_provider_id: i.inviter_id || i.inviter?.id || null,
+      sender_public_id: pubId,
+      sender_name: i.inviter_name || i.inviter?.name || i.inviter?.display_name || null,
+      sender_headline: i.inviter_description || i.inviter?.headline || null,
+      sender_linkedin_url: pubId ? `https://www.linkedin.com/in/${pubId}` : null,
+      invitation_message: i.invitation_text || i.message || null,
+    };
+  });
+}
+
+async function respondLinkedInRequest(supabase: any, org: string, account: any, requestId: string, action: 'accept' | 'decline') {
+  if (account.api_version === 'v2') {
+    const apiKey = await v2ApiKeyForAccount(supabase, org, account.id);
+    if (!apiKey) throw new Error('Unipile v2 API key not configured.');
+    const client = createUnipileV2Client({ apiKey });
+    const res = action === 'accept'
+      ? await acceptV2RelationRequest(client, account.unipile_account_id, requestId)
+      : await declineV2RelationRequest(client, account.unipile_account_id, requestId);
+    if (!res.success) throw new Error(res.error || `Failed to ${action} connection request.`);
+  } else {
+    const dsn = normalizeDsnUrl(account.dsn_url || Deno.env.get('UNIPILE_DSN') || '');
+    const apiKey = Deno.env.get('UNIPILE_API_KEY') || '';
+    if (!dsn || !apiKey) throw new Error('Unipile v1 DSN/API key not configured.');
+    const res = await fetch(`${dsn}/api/v1/users/invite/received/${encodeURIComponent(requestId)}`, {
+      method: 'POST',
+      headers: { 'X-API-KEY': apiKey, 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ provider: 'LINKEDIN', account_id: account.unipile_account_id, action }),
+    });
+    if (!res.ok) {
+      const txt = await res.text();
+      throw new Error(`Failed to ${action} connection request (${res.status}): ${txt.slice(0, 200)}`);
+    }
+  }
+  await supabase.from('linkedin_received_requests')
+    .update({ status: action === 'accept' ? 'accepted' : 'declined', handled_at: new Date().toISOString() })
+    .eq('account_id', account.id)
+    .eq('request_id', requestId);
+  return { handled: true, action, request_id: requestId };
+}
+
+async function withdrawLinkedInInvite(supabase: any, org: string, account: any, linkedinUrl: string, recipientId?: string | null) {
+  const slug = extractLinkedInSlug(linkedinUrl);
+  if (account.api_version === 'v2') {
+    const apiKey = await v2ApiKeyForAccount(supabase, org, account.id);
+    if (!apiKey) return { withdrawn: false, reason: 'Unipile v2 API key not configured' };
+    const client = createUnipileV2Client({ apiKey });
+    let targetId = recipientId ?? null;
+    if (!targetId && slug) {
+      const prof = await getV2LinkedInProfile(client, account.unipile_account_id, slug, false).catch(() => null);
+      targetId = prof?.id ?? null;
+    }
+    if (!targetId) return { withdrawn: false, reason: 'Could not resolve recipient ID' };
+    const pending = await listV2PendingSentRequests(client, account.unipile_account_id, 5);
+    const reqId = pending.get(targetId);
+    if (!reqId) return { withdrawn: false, reason: 'No pending sent invite found' };
+    const res = await cancelV2RelationRequest(client, account.unipile_account_id, reqId);
+    return { withdrawn: res.success, request_id: reqId, ...(res.error ? { error: res.error } : {}) };
+  }
+
+  // Unipile v1 fallback
+  const dsn = normalizeDsnUrl(account.dsn_url || Deno.env.get('UNIPILE_DSN') || '');
+  const apiKey = Deno.env.get('UNIPILE_API_KEY') || '';
+  if (!dsn || !apiKey) return { withdrawn: false, reason: 'Unipile v1 DSN/API key not configured' };
+  const listRes = await fetch(`${dsn}/api/v1/users/invite/sent?account_id=${encodeURIComponent(account.unipile_account_id)}&limit=100`, {
+    headers: { 'X-API-KEY': apiKey, Accept: 'application/json' },
+  });
+  if (!listRes.ok) return { withdrawn: false, reason: `Sent invites lookup failed (${listRes.status})` };
+  const data = await listRes.json();
+  const items = Array.isArray(data?.items) ? data.items : Array.isArray(data?.data) ? data.data : [];
+  const match = items.find((i: any) =>
+    (recipientId && (i.invited_user_id === recipientId || i.user_id === recipientId)) ||
+    (slug && String(i.invited_user_public_id || i.public_identifier || '').toLowerCase() === slug.toLowerCase()),
+  );
+  if (!match?.id) return { withdrawn: false, reason: 'No pending sent invite found' };
+  const delRes = await fetch(`${dsn}/api/v1/users/invite/sent/${encodeURIComponent(match.id)}?account_id=${encodeURIComponent(account.unipile_account_id)}`, {
+    method: 'DELETE',
+    headers: { 'X-API-KEY': apiKey, Accept: 'application/json' },
+  });
+  return { withdrawn: delRes.ok, request_id: String(match.id) };
+}
+
+async function engageLatestLinkedInPost(
+  supabase: any,
+  org: string,
+  account: any,
+  linkedinUrl: string,
+  opts: { mode: 'like' | 'comment'; reaction?: string; comment?: string; postIdOverride?: string; maxAgeDays?: number },
+) {
+  const slug = extractLinkedInSlug(linkedinUrl);
+  if (!slug && !opts.postIdOverride) throw new Error('Invalid LinkedIn URL.');
+  const maxAgeMs = Math.max(1, Number(opts.maxAgeDays) || 30) * 86_400_000;
+  const isFresh = (iso: string | null) => !iso || (Date.now() - new Date(iso).getTime()) <= maxAgeMs;
+  const reaction = (['like', 'celebrate', 'support', 'love', 'insightful', 'funny'].includes(String(opts.reaction || '').toLowerCase())
+    ? String(opts.reaction).toLowerCase()
+    : 'like') as 'like' | 'celebrate' | 'support' | 'love' | 'insightful' | 'funny';
+
+  if (account.api_version === 'v2') {
+    const apiKey = await v2ApiKeyForAccount(supabase, org, account.id);
+    if (!apiKey) throw new Error('Unipile v2 API key not configured.');
+    const client = createUnipileV2Client({ apiKey });
+    let post: { id: string; text: string; url: string | null; created_at: string | null } | null = opts.postIdOverride
+      ? { id: opts.postIdOverride, text: '', url: null, created_at: null }
+      : null;
+    if (!post) {
+      const prof = await getV2LinkedInProfile(client, account.unipile_account_id, slug, false);
+      const userId = prof?.id || slug;
+      const posts = await listV2UserPosts(client, account.unipile_account_id, userId, 5);
+      post = posts.find((p) => isFresh(p.created_at)) ?? null;
+      if (!post) return { skipped: true, reason: `No LinkedIn post in the last ${Math.max(1, Number(opts.maxAgeDays) || 30)} days` };
+    }
+    const res = opts.mode === 'like'
+      ? await reactV2Post(client, account.unipile_account_id, post.id, reaction)
+      : await commentV2Post(client, account.unipile_account_id, post.id, opts.comment || '');
+    if (!res.success) throw new Error(res.error || `Failed to ${opts.mode} LinkedIn post.`);
+    return { skipped: false, post_id: post.id, post_url: post.url, post_text: post.text.slice(0, 1500), external_id: res.externalId ?? null };
+  }
+
+  // Unipile v1 fallback
+  const dsn = normalizeDsnUrl(account.dsn_url || Deno.env.get('UNIPILE_DSN') || '');
+  const apiKey = Deno.env.get('UNIPILE_API_KEY') || '';
+  if (!dsn || !apiKey) throw new Error('Unipile v1 DSN/API key not configured.');
+  let post: { id: string; text: string; url: string | null; created_at: string | null } | null = opts.postIdOverride
+    ? { id: opts.postIdOverride, text: '', url: null, created_at: null }
+    : null;
+  if (!post) {
+    const profRes = await fetch(`${dsn}/api/v1/users/${encodeURIComponent(slug)}?account_id=${encodeURIComponent(account.unipile_account_id)}`, {
+      headers: { 'X-API-KEY': apiKey, Accept: 'application/json' },
+    });
+    if (!profRes.ok) throw new Error(`LinkedIn profile lookup failed (${profRes.status}).`);
+    const prof = await profRes.json();
+    const providerId = prof?.provider_id || prof?.id;
+    if (!providerId) throw new Error(`Could not resolve LinkedIn user "${slug}".`);
+    const postsRes = await fetch(`${dsn}/api/v1/users/${encodeURIComponent(providerId)}/posts?account_id=${encodeURIComponent(account.unipile_account_id)}&limit=5`, {
+      headers: { 'X-API-KEY': apiKey, Accept: 'application/json' },
+    });
+    if (!postsRes.ok) throw new Error(`LinkedIn posts lookup failed (${postsRes.status}).`);
+    const pData = await postsRes.json();
+    const items = Array.isArray(pData?.items) ? pData.items : Array.isArray(pData?.data) ? pData.data : [];
+    const found = items.find((p: any) => (p?.social_id || p?.id) && isFresh(p?.date || p?.created_at || null));
+    if (!found) return { skipped: true, reason: `No LinkedIn post in the last ${Math.max(1, Number(opts.maxAgeDays) || 30)} days` };
+    post = { id: String(found.social_id || found.id), text: String(found.text || ''), url: found.share_url || found.url || null, created_at: found.date || found.created_at || null };
+  }
+  if (opts.mode === 'like') {
+    const res = await fetch(`${dsn}/api/v1/posts/reaction`, {
+      method: 'POST',
+      headers: { 'X-API-KEY': apiKey, 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ account_id: account.unipile_account_id, post_id: post.id, reaction_type: reaction }),
+    });
+    if (!res.ok) throw new Error(`LinkedIn reaction failed (${res.status}): ${(await res.text()).slice(0, 200)}`);
+    return { skipped: false, post_id: post.id, post_url: post.url, post_text: post.text.slice(0, 1500) };
+  }
+  const res = await fetch(`${dsn}/api/v1/posts/${encodeURIComponent(post.id)}/comments`, {
+    method: 'POST',
+    headers: { 'X-API-KEY': apiKey, 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ account_id: account.unipile_account_id, text: opts.comment || '' }),
+  });
+  if (!res.ok) throw new Error(`LinkedIn comment failed (${res.status}): ${(await res.text()).slice(0, 200)}`);
+  const out = await res.json();
+  return { skipped: false, post_id: post.id, post_url: post.url, post_text: post.text.slice(0, 1500), external_id: out?.comment_id ?? out?.id ?? null };
 }
 
 async function execNode(supabase: any, run: any, node: Node, ctx: Ctx, keysCache: Map<string, ProviderKeys>): Promise<StepResult> {
@@ -219,6 +581,51 @@ async function execNode(supabase: any, run: any, node: Node, ctx: Ctx, keysCache
       if (error) throw new Error(error.message);
       return { output: { added: (Array.isArray(data) ? data[0]?.added : data?.added) ?? 0 } };
     }
+    case 'add_to_table': {
+      if (!c.table_id) throw new Error('Pick a table.');
+      const { data: targetList } = await supabase
+        .from('lead_lists')
+        .select('id, source_type')
+        .eq('id', c.table_id)
+        .eq('organization_id', org)
+        .maybeSingle();
+      if (!targetList) throw new Error('The table was deleted.');
+      if (targetList.source_type !== 'table') {
+        if (!ctx.contact?.id) throw new Error('No contact in this run.');
+        const { data, error } = await supabase.rpc('add_list_members', { p_organization_id: org, p_list_id: c.table_id, p_contact_ids: [ctx.contact.id] });
+        if (error) throw new Error(error.message);
+        return { output: { added: ((Array.isArray(data) ? data[0]?.added : data?.added) ?? 0) > 0, table_id: c.table_id } };
+      }
+      const rowData: Record<string, unknown> = {};
+      const cName = ctx.contact?.display_name || ctx.trigger?.sender_name || '';
+      const cLinkedin = ctx.contact?.primary_linkedin_url || ctx.trigger?.sender_linkedin_url || ctx.trigger?.row?.linkedin_url || '';
+      const cEmail = ctx.contact?.primary_email || ctx.trigger?.email || ctx.trigger?.row?.email || '';
+      const cTitle = ctx.contact?.job_title || ctx.trigger?.sender_headline || '';
+      const cCompany = ctx.contact?.company || '';
+      if (cName) rowData.name = cName;
+      if (cLinkedin) rowData.linkedin_url = cLinkedin;
+      if (cEmail) rowData.email = cEmail;
+      if (cTitle) rowData.headline = cTitle;
+      if (cCompany) rowData.company = cCompany;
+      if (ctx.trigger?.invitation_message) rowData.invitation_message = ctx.trigger.invitation_message;
+      for (const m of (c.fields ?? []) as Array<{ key: string; value: string }>) {
+        if (m?.key) {
+          const val = fill(m.value ?? '', ctx).trim();
+          if (val) rowData[m.key] = val;
+        }
+      }
+      const dedupeKey = String(cLinkedin || cEmail || ctx.contact?.id || crypto.randomUUID()).toLowerCase().trim();
+      const { data: row, error } = await supabase
+        .from('list_rows')
+        .upsert(
+          { list_id: c.table_id, organization_id: org, data: rowData, cell_meta: {}, dedupe_key: dedupeKey, contact_id: ctx.contact?.id ?? null },
+          { onConflict: 'list_id,dedupe_key' },
+        )
+        .select('id')
+        .single();
+      if (error) throw new Error(error.message);
+      return { output: { added: true, table_id: c.table_id, row_id: row?.id ?? null, fields: Object.keys(rowData) } };
+    }
     case 'enroll_sequence': {
       if (!ctx.contact?.id) throw new Error('No contact in this run.');
       if (!c.sequence_id) throw new Error('Pick a sequence.');
@@ -258,13 +665,364 @@ async function execNode(supabase: any, run: any, node: Node, ctx: Ctx, keysCache
     }
     case 'reply_to_comment': {
       const lead = await leadForStep(supabase, org, ctx);
-      const r = await replyToLeadComment(supabase, lead.id, c);
-      return { output: { replied: r.done, status: r.status, detail: r.detail, person: lead.commenter_name }, skip: !!r.skipped };
+      try {
+        const r = await replyToLeadComment(supabase, lead.id, c);
+        return { output: { replied: r.done, status: r.status, detail: r.detail, person: lead.commenter_name }, skip: !!r.skipped };
+      } catch (error) {
+        const seconds = run.trigger_type === 'comment_keyword' ? leadMagnetRetrySeconds(error) : null;
+        const retryAt = Date.now() + (seconds ?? 0) * 1000;
+        if (seconds !== null && retryAt < Date.parse(run.created_at) + 24 * 60 * 60 * 1000) {
+          return { output: { replied: false, detail: 'LinkedIn rate limit; waiting to retry' }, retry_at: new Date(retryAt).toISOString() };
+        }
+        throw error;
+      }
     }
     case 'send_dm': {
       const lead = await leadForStep(supabase, org, ctx);
       const r = await sendLeadDm(supabase, lead.id, c);
-      return { output: { sent: r.done, status: r.status, detail: r.detail, person: lead.commenter_name }, skip: !!r.skipped };
+      const output = { sent: r.done, status: r.status, detail: r.detail, person: lead.commenter_name };
+      if (run.trigger_type === 'comment_keyword' && c.wait_for_connection) {
+        const { data: delivery, error } = await supabase.from('unipile_leads')
+          .select('dm_sent_at, status').eq('id', lead.id).eq('organization_id', org).maybeSingle();
+        if (error) throw error;
+        if (!delivery) throw new Error('Lead magnet delivery record no longer exists.');
+        if (delivery.dm_sent_at) return { output: { ...output, sent: true } };
+        if (['dm_failed', 'skipped'].includes(delivery.status)) throw new Error('The resource DM did not send. No follow-up was started.');
+        const intervalMinutes = delivery.status === 'awaiting_connection' ? 30 : 5;
+        const retryAt = Date.now() + intervalMinutes * 60 * 1000;
+        if (retryAt >= Date.parse(run.created_at) + 7 * 24 * 60 * 60 * 1000) {
+          throw new Error('The connection and delivery window closed. No follow-up was started.');
+        }
+        return { output: { ...output, sent: false, detail: 'Waiting for the resource DM to send' }, retry_at: new Date(retryAt).toISOString() };
+      }
+      return { output, skip: !!r.skipped };
+    }
+    case 'linkedin_visit': {
+      const linkedinUrl = String(ctx.contact?.primary_linkedin_url || ctx.trigger?.sender_linkedin_url || ctx.trigger?.row?.linkedin_url || '').trim();
+      if (!linkedinUrl) return { output: { visited: false, reason: 'No LinkedIn URL on the contact' }, skip: true };
+      const account = await resolveUnipileAccount(supabase, org, ['LINKEDIN', 'linkedin'], c.account_id || undefined);
+      if (!account) throw new Error('No connected LinkedIn account. Connect one in Settings → Senders.');
+      const res = await visitLinkedInProfile(supabase, org, account, linkedinUrl);
+      return { output: { visited: true, channel: 'linkedin', action: 'visit_profile', to: linkedinUrl, account: account.display_name || account.username, ...res } };
+    }
+    case 'linkedin_like_post': {
+      const linkedinUrl = String(ctx.contact?.primary_linkedin_url || ctx.trigger?.sender_linkedin_url || ctx.trigger?.row?.linkedin_url || '').trim();
+      const postIdOverride = fill(c.post_id ?? '', ctx).trim() || undefined;
+      if (!linkedinUrl && !postIdOverride) return { output: { reacted: false, reason: 'No LinkedIn URL on the contact' }, skip: true };
+      const account = await resolveUnipileAccount(supabase, org, ['LINKEDIN', 'linkedin'], c.account_id || undefined);
+      if (!account) throw new Error('No connected LinkedIn account. Connect one in Settings → Senders.');
+      const res = await engageLatestLinkedInPost(supabase, org, account, linkedinUrl, {
+        mode: 'like', reaction: c.reaction || 'like', postIdOverride, maxAgeDays: Number(c.max_age_days) || 30,
+      });
+      if (res.skipped) return { output: { reacted: false, reason: res.reason }, skip: true };
+      return { output: { reacted: true, reaction: c.reaction || 'like', channel: 'linkedin', to: linkedinUrl, account: account.display_name || account.username, post_id: res.post_id, post_url: res.post_url, post_text: res.post_text } };
+    }
+    case 'linkedin_comment_post': {
+      const linkedinUrl = String(ctx.contact?.primary_linkedin_url || ctx.trigger?.sender_linkedin_url || ctx.trigger?.row?.linkedin_url || '').trim();
+      const postIdOverride = fill(c.post_id ?? '', ctx).trim() || undefined;
+      if (!linkedinUrl && !postIdOverride) return { output: { commented: false, reason: 'No LinkedIn URL on the contact' }, skip: true };
+      const comment = fill(c.comment ?? '', ctx).trim();
+      if (!comment) throw new Error('Write a comment (or reference an AI step output).');
+      const account = await resolveUnipileAccount(supabase, org, ['LINKEDIN', 'linkedin'], c.account_id || undefined);
+      if (!account) throw new Error('No connected LinkedIn account. Connect one in Settings → Senders.');
+      const res = await engageLatestLinkedInPost(supabase, org, account, linkedinUrl, {
+        mode: 'comment', comment, postIdOverride, maxAgeDays: Number(c.max_age_days) || 30,
+      });
+      if (res.skipped) return { output: { commented: false, reason: res.reason }, skip: true };
+      return { output: { commented: true, comment, channel: 'linkedin', to: linkedinUrl, account: account.display_name || account.username, post_id: res.post_id, post_url: res.post_url, post_text: res.post_text } };
+    }
+    case 'linkedin_if_open_profile': {
+      const linkedinUrl = String(ctx.contact?.primary_linkedin_url || ctx.trigger?.sender_linkedin_url || ctx.trigger?.row?.linkedin_url || '').trim();
+      if (!linkedinUrl) return { output: { is_open_profile: false, reason: 'No LinkedIn URL on the contact' }, next: 'no' };
+      const account = await resolveUnipileAccount(supabase, org, ['LINKEDIN', 'linkedin'], c.account_id || undefined);
+      if (!account) throw new Error('No connected LinkedIn account. Connect one in Settings → Senders.');
+      const info = await inspectLinkedInProfile(supabase, org, account, linkedinUrl);
+      return { output: { ...info, to: linkedinUrl, account: account.display_name || account.username }, next: info.is_open_profile ? 'yes' : 'no' };
+    }
+    case 'linkedin_if_connected': {
+      const linkedinUrl = String(ctx.contact?.primary_linkedin_url || ctx.trigger?.sender_linkedin_url || ctx.trigger?.row?.linkedin_url || '').trim();
+      if (!linkedinUrl) return { output: { is_connected: false, reason: 'No LinkedIn URL on the contact' }, next: 'no' };
+      const account = await resolveUnipileAccount(supabase, org, ['LINKEDIN', 'linkedin'], c.account_id || undefined);
+      if (!account) throw new Error('No connected LinkedIn account. Connect one in Settings → Senders.');
+      const info = await inspectLinkedInProfile(supabase, org, account, linkedinUrl);
+      const waitDays = Math.max(0, Math.min(60, Number(c.wait_days ?? 0)));
+      const withdrawOnTimeout = c.withdraw_on_timeout !== false;
+
+      if (info.is_connected) {
+        return { output: { ...info, accepted: true, to: linkedinUrl, account: account.display_name || account.username }, next: 'yes' };
+      }
+
+      // Single-step test (run.id === null) or immediate check (wait_days === 0): evaluate right away.
+      if (!run.id || waitDays <= 0) {
+        return {
+          output: {
+            ...info,
+            to: linkedinUrl,
+            account: account.display_name || account.username,
+            wait_days: waitDays,
+            withdraw_on_timeout: withdrawOnTimeout,
+          },
+          next: 'no',
+        };
+      }
+
+      // Live run with a wait window: check every 6h until accepted or deadline passes.
+      const stateKey = `__wait_${node.id}`;
+      const existing = ctx[stateKey] as { deadline?: number; checks?: number } | undefined;
+      const now = Date.now();
+      const deadline = existing?.deadline ?? (now + waitDays * 86_400_000);
+      const checks = (existing?.checks ?? 0) + 1;
+      ctx[stateKey] = { deadline, checks };
+
+      if (now < deadline) {
+        const nextCheckMs = Math.min(deadline, now + 6 * 3600_000);
+        return {
+          output: {
+            ...info,
+            waiting: true,
+            checks,
+            wait_days: waitDays,
+            deadline: new Date(deadline).toISOString(),
+            next_check_at: new Date(nextCheckMs).toISOString(),
+            to: linkedinUrl,
+            account: account.display_name || account.username,
+          },
+          retry_at: new Date(nextCheckMs).toISOString(),
+        };
+      }
+
+      // Deadline reached without acceptance: optionally withdraw the pending invite, then route to 'no'.
+      let withdrawResult: Record<string, unknown> = { withdrawn: false };
+      if (withdrawOnTimeout) {
+        withdrawResult = await withdrawLinkedInInvite(supabase, org, account, linkedinUrl, info.recipient_id).catch((e) => ({
+          withdrawn: false,
+          error: (e as Error).message,
+        }));
+      }
+      delete ctx[stateKey];
+      return {
+        output: {
+          ...info,
+          timed_out: true,
+          waited_days: waitDays,
+          checks,
+          ...withdrawResult,
+          to: linkedinUrl,
+          account: account.display_name || account.username,
+        },
+        next: 'no',
+      };
+    }
+    case 'linkedin_accept_request':
+    case 'linkedin_decline_request': {
+      const action = node.type === 'linkedin_accept_request' ? 'accept' : 'decline';
+      const accountId = c.account_id || ctx.trigger?.account_id || undefined;
+      const account = await resolveUnipileAccount(supabase, org, ['LINKEDIN', 'linkedin'], accountId);
+      if (!account) throw new Error('No connected LinkedIn account. Connect one in Settings → Senders.');
+      let requestId = String(fill(c.request_id ?? '', ctx) || ctx.trigger?.request_id || '').trim();
+      if (!requestId) {
+        const linkedinUrl = String(ctx.contact?.primary_linkedin_url || ctx.trigger?.sender_linkedin_url || ctx.trigger?.row?.linkedin_url || '').trim();
+        const slug = linkedinUrl ? extractLinkedInSlug(linkedinUrl).toLowerCase() : '';
+        if (slug) {
+          const pending = await listReceivedLinkedInRequests(supabase, org, account);
+          const match = pending.find((p) => (p.sender_public_id || '').toLowerCase() === slug);
+          if (match) requestId = match.request_id;
+        }
+      }
+      if (!requestId) return { output: { handled: false, action, reason: 'No pending connection request found for this contact' }, skip: true };
+      const res = await respondLinkedInRequest(supabase, org, account, requestId, action);
+      return { output: { ...res, channel: 'linkedin', account: account.display_name || account.username } };
+    }
+    case 'linkedin_connect': {
+      const linkedinUrl = String(ctx.contact?.primary_linkedin_url || ctx.trigger?.sender_linkedin_url || ctx.trigger?.row?.linkedin_url || '').trim();
+      if (!linkedinUrl) return { output: { sent: false, reason: 'No LinkedIn URL on the contact' }, skip: true };
+      const account = await resolveUnipileAccount(supabase, org, ['LINKEDIN', 'linkedin'], c.account_id || undefined);
+      if (!account) throw new Error('No connected LinkedIn account. Connect one in Settings → Senders.');
+      const note = fill(c.note ?? '', ctx).trim().slice(0, 300);
+      const res = await sendLinkedInConnection(supabase, org, account, linkedinUrl, note);
+      return { output: { sent: true, channel: 'linkedin', action: 'connect', to: linkedinUrl, note: note || null, account: account.display_name || account.username, ...res } };
+    }
+    case 'linkedin_message': {
+      const linkedinUrl = String(ctx.contact?.primary_linkedin_url || ctx.trigger?.sender_linkedin_url || ctx.trigger?.row?.linkedin_url || '').trim();
+      if (!linkedinUrl) return { output: { sent: false, reason: 'No LinkedIn URL on the contact' }, skip: true };
+      const message = fill(c.message ?? '', ctx).trim();
+      if (!message) throw new Error('Write a LinkedIn message.');
+      const account = await resolveUnipileAccount(supabase, org, ['LINKEDIN', 'linkedin'], c.account_id || undefined);
+      if (!account) throw new Error('No connected LinkedIn account. Connect one in Settings → Senders.');
+      if (c.inmail) {
+        const subject = fill(c.subject ?? '', ctx).trim() || undefined;
+        const slug = extractLinkedInSlug(linkedinUrl);
+        if (!slug) throw new Error('Invalid LinkedIn URL.');
+        if (account.api_version === 'v2') {
+          const apiKey = await v2ApiKeyForAccount(supabase, org, account.id);
+          if (!apiKey) throw new Error('Unipile v2 API key not configured.');
+          const client = createUnipileV2Client({ apiKey });
+          const prof = await getV2LinkedInProfile(client, account.unipile_account_id, slug, false);
+          if (!prof?.id) throw new Error(`Could not resolve LinkedIn profile "${slug}".`);
+          const res = await sendV2LinkedInMessage(client, account.unipile_account_id, prof.id, message, { inmail: true, subject });
+          if (!res.success) throw new Error(res.error || 'Failed to send LinkedIn InMail.');
+          return { output: { sent: true, channel: 'linkedin', inmail: true, subject: subject ?? null, to: linkedinUrl, external_id: res.externalId ?? null, account: account.display_name || account.username } };
+        }
+        const dsn = normalizeDsnUrl(account.dsn_url || Deno.env.get('UNIPILE_DSN') || '');
+        const apiKey = Deno.env.get('UNIPILE_API_KEY') || '';
+        if (!dsn || !apiKey) throw new Error('Unipile v1 DSN/API key not configured.');
+        const profRes = await fetch(`${dsn}/api/v1/users/${encodeURIComponent(slug)}?account_id=${encodeURIComponent(account.unipile_account_id)}`, {
+          headers: { 'X-API-KEY': apiKey, Accept: 'application/json' },
+        });
+        if (!profRes.ok) throw new Error(`LinkedIn profile lookup failed (${profRes.status}).`);
+        const prof = await profRes.json();
+        const providerId = prof?.provider_id || prof?.id;
+        if (!providerId) throw new Error(`Could not resolve LinkedIn user "${slug}".`);
+        const fd = new FormData();
+        fd.append('account_id', account.unipile_account_id);
+        fd.append('attendees_ids', providerId);
+        fd.append('text', message);
+        fd.append('linkedin[inmail]', 'true');
+        if (subject) fd.append('subject', subject);
+        const sendRes = await fetch(`${dsn}/api/v1/chats`, { method: 'POST', headers: { 'X-API-KEY': apiKey }, body: fd });
+        if (!sendRes.ok) throw new Error(`LinkedIn InMail failed (${sendRes.status}): ${(await sendRes.text()).slice(0, 200)}`);
+        const sent = await sendRes.json();
+        return { output: { sent: true, channel: 'linkedin', inmail: true, subject: subject ?? null, to: linkedinUrl, external_id: sent?.chat_id ?? null, account: account.display_name || account.username } };
+      }
+      const router = makeChannelRouter(supabase);
+      const res = await router.sendMessage(account.id, {
+        id: crypto.randomUUID(),
+        organizationId: org,
+        contactId: ctx.contact?.id ?? '',
+        channel: 'linkedin',
+        recipientExternalId: linkedinUrl,
+        recipientDisplayName: ctx.contact?.display_name ?? undefined,
+        content: message,
+        contentType: 'text',
+        senderType: 'automation',
+        metadata: { workflow_id: run.workflow_id, workflow_run_id: run.id },
+      });
+      if (!res.success) throw new Error(res.error?.message || 'Failed to send LinkedIn message.');
+      return { output: { sent: true, channel: 'linkedin', inmail: false, to: linkedinUrl, external_id: res.externalMessageId ?? null, account: account.display_name || account.username } };
+    }
+    case 'send_email': {
+      const email = String(ctx.contact?.primary_email || ctx.trigger?.email || ctx.trigger?.row?.email || '').trim();
+      if (!email) return { output: { sent: false, reason: 'No email on the contact' }, skip: true };
+      const subject = fill(c.subject ?? '', ctx).trim();
+      const body = fill(c.body ?? '', ctx).trim();
+      if (!subject || !body) throw new Error('Set both email subject and body.');
+      const router = makeChannelRouter(supabase);
+      const senderSpec = String(c.sender_id ?? '').trim();
+
+      if (senderSpec.startsWith('unipile:')) {
+        const accountId = senderSpec.slice('unipile:'.length);
+        const res = await router.sendMessage(accountId, {
+          id: crypto.randomUUID(),
+          organizationId: org,
+          contactId: ctx.contact?.id ?? '',
+          channel: 'email',
+          recipientExternalId: email,
+          recipientDisplayName: ctx.contact?.display_name ?? undefined,
+          emailSubject: subject,
+          content: body,
+          contentType: 'text',
+          senderType: 'automation',
+          metadata: { workflow_id: run.workflow_id, workflow_run_id: run.id },
+        });
+        if (!res.success) throw new Error(res.error?.message || 'Failed to send email.');
+        return { output: { sent: true, channel: 'email', to: email, subject, external_id: res.externalMessageId ?? null } };
+      }
+
+      // SMTP mailbox (explicit mailbox:<id> or first active mailbox; falls back to first Unipile email account)
+      let mailboxId = senderSpec.startsWith('mailbox:') ? senderSpec.slice('mailbox:'.length) : '';
+      if (!mailboxId) {
+        const { data: mb } = await supabase
+          .from('email_mailboxes')
+          .select('id')
+          .eq('organization_id', org)
+          .in('status', ['active', 'connected', 'verified'])
+          .order('created_at', { ascending: true })
+          .limit(1)
+          .maybeSingle();
+        mailboxId = mb?.id ?? '';
+      }
+      if (mailboxId) {
+        const res = await router.sendViaSMTP({
+          id: crypto.randomUUID(),
+          organizationId: org,
+          contactId: ctx.contact?.id ?? '',
+          channel: 'email',
+          recipientExternalId: email,
+          recipientDisplayName: ctx.contact?.display_name ?? undefined,
+          emailSubject: subject,
+          content: body,
+          contentType: 'text',
+          senderType: 'automation',
+          metadata: { mailboxId, workflow_id: run.workflow_id, workflow_run_id: run.id },
+        });
+        if (!res.success) throw new Error(res.error?.message || 'Failed to send email via mailbox.');
+        return { output: { sent: true, channel: 'email', to: email, subject, mailbox_id: mailboxId, external_id: res.externalMessageId ?? null } };
+      }
+
+      const unipileEmail = await resolveUnipileAccount(supabase, org, ['GOOGLE', 'OUTLOOK', 'MAIL', 'EMAIL', 'google', 'outlook', 'mail', 'email']);
+      if (!unipileEmail) throw new Error('No active email mailbox or connected email account. Add one in Settings → Email.');
+      const res = await router.sendMessage(unipileEmail.id, {
+        id: crypto.randomUUID(),
+        organizationId: org,
+        contactId: ctx.contact?.id ?? '',
+        channel: 'email',
+        recipientExternalId: email,
+        recipientDisplayName: ctx.contact?.display_name ?? undefined,
+        emailSubject: subject,
+        content: body,
+        contentType: 'text',
+        senderType: 'automation',
+        metadata: { workflow_id: run.workflow_id, workflow_run_id: run.id },
+      });
+      if (!res.success) throw new Error(res.error?.message || 'Failed to send email.');
+      return { output: { sent: true, channel: 'email', to: email, subject, external_id: res.externalMessageId ?? null } };
+    }
+    case 'instagram_dm': {
+      const rawIg = String(ctx.contact?.instagram_url || ctx.trigger?.row?.instagram_url || '').trim();
+      if (!rawIg) return { output: { sent: false, reason: 'No Instagram handle/URL on the contact' }, skip: true };
+      const message = fill(c.message ?? '', ctx).trim();
+      if (!message) throw new Error('Write an Instagram DM.');
+      const account = await resolveUnipileAccount(supabase, org, ['INSTAGRAM', 'instagram'], c.account_id || undefined);
+      if (!account) throw new Error('No connected Instagram account. Connect one in Settings → Senders.');
+      const handle = extractInstagramHandle(rawIg);
+      const router = makeChannelRouter(supabase);
+      const res = await router.sendMessage(account.id, {
+        id: crypto.randomUUID(),
+        organizationId: org,
+        contactId: ctx.contact?.id ?? '',
+        channel: 'instagram',
+        recipientExternalId: handle,
+        recipientDisplayName: ctx.contact?.display_name ?? undefined,
+        content: message,
+        contentType: 'text',
+        senderType: 'automation',
+        metadata: { workflow_id: run.workflow_id, workflow_run_id: run.id },
+      });
+      if (!res.success) throw new Error(res.error?.message || 'Failed to send Instagram DM.');
+      return { output: { sent: true, channel: 'instagram', to: handle, external_id: res.externalMessageId ?? null, account: account.display_name || account.username } };
+    }
+    case 'whatsapp_message': {
+      const phone = String(ctx.contact?.primary_phone || ctx.trigger?.row?.phone || '').trim();
+      if (!phone) return { output: { sent: false, reason: 'No phone number on the contact' }, skip: true };
+      const message = fill(c.message ?? '', ctx).trim();
+      if (!message) throw new Error('Write a WhatsApp message.');
+      const account = await resolveUnipileAccount(supabase, org, ['WHATSAPP', 'whatsapp'], c.account_id || undefined);
+      if (!account) throw new Error('No connected WhatsApp account. Connect one in Settings → Senders.');
+      const router = makeChannelRouter(supabase);
+      const res = await router.sendMessage(account.id, {
+        id: crypto.randomUUID(),
+        organizationId: org,
+        contactId: ctx.contact?.id ?? '',
+        channel: 'whatsapp',
+        recipientExternalId: phone,
+        recipientDisplayName: ctx.contact?.display_name ?? undefined,
+        content: message,
+        contentType: 'text',
+        senderType: 'automation',
+        metadata: { workflow_id: run.workflow_id, workflow_run_id: run.id },
+      });
+      if (!res.success) throw new Error(res.error?.message || 'Failed to send WhatsApp message.');
+      return { output: { sent: true, channel: 'whatsapp', to: phone, external_id: res.externalMessageId ?? null, account: account.display_name || account.username } };
     }
     case 'company_signals': {
       // Recent buying signals for the contact's company (public signal library).
@@ -326,7 +1084,7 @@ async function execNode(supabase: any, run: any, node: Node, ctx: Ctx, keysCache
       return { output: { status: res.status, response: parsed } };
     }
     case 'delay': {
-      const minutes = Math.min(60 * 24 * 7, Math.max(1, Number(c.minutes) || 60));
+      const minutes = Math.min(60 * 24 * 30, Math.max(1, Number(c.minutes) || 60));
       return { output: { minutes }, wait_until: new Date(Date.now() + minutes * 60_000).toISOString() };
     }
     default:
@@ -338,7 +1096,12 @@ async function execNode(supabase: any, run: any, node: Node, ctx: Ctx, keysCache
 // Single-step test (the ▶ Test on each step). Steps that only read or compute run for real;
 // steps that write (contacts, lists, outreach, Slack, HTTP) show what they would do instead.
 
-const WRITE_STEPS = new Set(['find_or_create_contact', 'update_contact', 'add_to_list', 'enroll_sequence', 'enroll_campaign', 'slack', 'http', 'delay']);
+const WRITE_STEPS = new Set([
+  'find_or_create_contact', 'update_contact', 'add_to_list', 'add_to_table', 'enroll_sequence', 'enroll_campaign',
+  'linkedin_visit', 'linkedin_like_post', 'linkedin_comment_post', 'linkedin_connect', 'linkedin_message', 'linkedin_accept_request', 'linkedin_decline_request',
+  'send_email', 'instagram_dm', 'whatsapp_message',
+  'slack', 'http', 'delay',
+]);
 
 async function previewNode(supabase: any, org: string, node: Node, ctx: Ctx): Promise<StepResult> {
   const c = node.config ?? {};
@@ -363,6 +1126,11 @@ async function previewNode(supabase: any, org: string, node: Node, ctx: Ctx): Pr
       if (!c.list_id) throw new Error('Pick a list.');
       const { data: l } = await supabase.from('lead_lists').select('name').eq('id', c.list_id).eq('organization_id', org).maybeSingle();
       return { output: { preview: true, would_add_to: l?.name ?? 'Deleted list', contact: ctx.contact?.display_name ?? null } };
+    }
+    case 'add_to_table': {
+      if (!c.table_id) throw new Error('Pick a table.');
+      const { data: tbl } = await supabase.from('lead_lists').select('name').eq('id', c.table_id).eq('organization_id', org).maybeSingle();
+      return { output: { preview: true, would_add_to_table: tbl?.name ?? 'Deleted table', contact: ctx.contact?.display_name || ctx.trigger?.sender_name || null } };
     }
     case 'enroll_sequence': {
       if (!c.sequence_id) throw new Error('Pick a sequence.');
@@ -390,12 +1158,59 @@ async function previewNode(supabase: any, org: string, node: Node, ctx: Ctx): Pr
       return { output: { preview: true, person: lead.commenter_name, status: lead.status, message: String(c.message ?? '').slice(0, 2000),
         would_send: lead.post?.provider !== 'LINKEDIN' || lead.is_connected ? 'now' : c.wait_for_connection ? 'once they connect' : 'no (not connected)' } };
     }
+    case 'linkedin_visit': {
+      const to = String(ctx.contact?.primary_linkedin_url || ctx.trigger?.sender_linkedin_url || ctx.trigger?.row?.linkedin_url || '').trim();
+      return { output: { preview: true, channel: 'linkedin', action: 'visit_profile', to: to || null, would_visit: !!to, reason: to ? null : 'No LinkedIn URL on the contact' } };
+    }
+    case 'linkedin_like_post': {
+      const to = String(ctx.contact?.primary_linkedin_url || ctx.trigger?.sender_linkedin_url || ctx.trigger?.row?.linkedin_url || '').trim();
+      return { output: { preview: true, channel: 'linkedin', action: 'like_latest_post', reaction: c.reaction || 'like', max_age_days: Number(c.max_age_days) || 30, to: to || null, would_react: !!to, reason: to ? null : 'No LinkedIn URL on the contact' } };
+    }
+    case 'linkedin_comment_post': {
+      const to = String(ctx.contact?.primary_linkedin_url || ctx.trigger?.sender_linkedin_url || ctx.trigger?.row?.linkedin_url || '').trim();
+      const comment = fill(c.comment ?? '', ctx).trim();
+      return { output: { preview: true, channel: 'linkedin', action: 'comment_latest_post', to: to || null, comment: comment.slice(0, 1000), would_comment: !!(to && comment), reason: !to ? 'No LinkedIn URL on the contact' : !comment ? 'Comment is empty' : null } };
+    }
+    case 'linkedin_accept_request':
+    case 'linkedin_decline_request': {
+      const action = node.type === 'linkedin_accept_request' ? 'accept' : 'decline';
+      const reqId = String(fill(c.request_id ?? '', ctx) || ctx.trigger?.request_id || '').trim();
+      const who = ctx.contact?.display_name || ctx.trigger?.sender_name || ctx.contact?.primary_linkedin_url || null;
+      return { output: { preview: true, channel: 'linkedin', action, request_id: reqId || '(matched by LinkedIn URL at runtime)', person: who } };
+    }
+    case 'linkedin_connect': {
+      const to = String(ctx.contact?.primary_linkedin_url || ctx.trigger?.sender_linkedin_url || ctx.trigger?.row?.linkedin_url || '').trim();
+      const note = fill(c.note ?? '', ctx).trim().slice(0, 300);
+      return { output: { preview: true, channel: 'linkedin', action: 'connection_request', to: to || null, would_send: !!to, note: note || '(no note)', reason: to ? null : 'No LinkedIn URL on the contact' } };
+    }
+    case 'linkedin_message': {
+      const to = String(ctx.contact?.primary_linkedin_url || ctx.trigger?.sender_linkedin_url || ctx.trigger?.row?.linkedin_url || '').trim();
+      const message = fill(c.message ?? '', ctx).trim();
+      const subject = c.inmail ? fill(c.subject ?? '', ctx).trim() : null;
+      return { output: { preview: true, channel: 'linkedin', inmail: !!c.inmail, ...(subject ? { subject } : {}), to: to || null, would_send: !!(to && message), message: message.slice(0, 2000), reason: !to ? 'No LinkedIn URL on the contact' : !message ? 'Message is empty' : null } };
+    }
+    case 'send_email': {
+      const to = String(ctx.contact?.primary_email || ctx.trigger?.email || ctx.trigger?.row?.email || '').trim();
+      const subject = fill(c.subject ?? '', ctx).trim();
+      const body = fill(c.body ?? '', ctx).trim();
+      return { output: { preview: true, channel: 'email', to: to || null, would_send: !!(to && subject && body), subject, body: body.slice(0, 2000), reason: !to ? 'No email on the contact' : (!subject || !body) ? 'Subject and body required' : null } };
+    }
+    case 'instagram_dm': {
+      const to = String(ctx.contact?.instagram_url || ctx.trigger?.row?.instagram_url || '').trim();
+      const message = fill(c.message ?? '', ctx).trim();
+      return { output: { preview: true, channel: 'instagram', to: to ? extractInstagramHandle(to) : null, would_send: !!(to && message), message: message.slice(0, 2000), reason: !to ? 'No Instagram handle/URL on the contact' : !message ? 'Message is empty' : null } };
+    }
+    case 'whatsapp_message': {
+      const to = String(ctx.contact?.primary_phone || ctx.trigger?.row?.phone || '').trim();
+      const message = fill(c.message ?? '', ctx).trim();
+      return { output: { preview: true, channel: 'whatsapp', to: to || null, would_send: !!(to && message), message: message.slice(0, 2000), reason: !to ? 'No phone number on the contact' : !message ? 'Message is empty' : null } };
+    }
     case 'slack': return { output: { preview: true, would_post: fill(c.text, ctx) } };
     case 'http': {
       const method = ['POST', 'PUT', 'PATCH', 'GET'].includes(c.method) ? c.method : 'POST';
       return { output: { preview: true, method, url: fill(c.url, ctx), body: method === 'GET' ? null : fill(c.body ?? '{{contact}}', ctx).slice(0, 4000) } };
     }
-    case 'delay': return { output: { preview: true, would_wait_minutes: Math.min(60 * 24 * 7, Math.max(1, Number(c.minutes) || 60)) } };
+    case 'delay': return { output: { preview: true, would_wait_minutes: Math.min(60 * 24 * 30, Math.max(1, Number(c.minutes) || 60)) } };
     default: throw new Error(`No preview for "${node.type}"`);
   }
 }
@@ -405,6 +1220,26 @@ async function previewNode(supabase: any, org: string, node: Node, ctx: Ctx): Pr
 
 function nextNodes(g: Graph, id: string, branch?: 'yes' | 'no'): string[] {
   return g.edges.filter((e) => e.source === id && (!branch || (e.sourceHandle ?? 'yes') === branch)).map((e) => e.target);
+}
+
+const OUTREACH_STEPS = new Set([
+  'linkedin_visit', 'linkedin_like_post', 'linkedin_comment_post', 'linkedin_connect', 'linkedin_message',
+  'send_email', 'instagram_dm', 'whatsapp_message', 'enroll_sequence', 'enroll_campaign',
+]);
+
+async function contactReplySince(supabase: any, org: string, contactId: string | undefined, sinceIso: string | undefined) {
+  if (!contactId || !sinceIso) return null;
+  const { data } = await supabase
+    .from('crm_messages')
+    .select('id, created_at, content')
+    .eq('organization_id', org)
+    .eq('contact_id', contactId)
+    .eq('direction', 'inbound')
+    .gt('created_at', sinceIso)
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  return data ?? null;
 }
 
 async function processRun(supabase: any, run: any, deadline: number, keysCache: Map<string, ProviderKeys>) {
@@ -468,15 +1303,52 @@ async function processRun(supabase: any, run: any, deadline: number, keysCache: 
     if (!node) continue;
     const t0 = Date.now();
     const inputPreview = node.type === 'ai' ? { prompt: fill(node.config?.prompt, ctx).slice(0, 2000) } : node.config ?? {};
+    if (OUTREACH_STEPS.has(node.type) && trigger?.config?.stop_on_reply !== false && ctx.contact?.id && run.created_at) {
+      const reply = await contactReplySince(supabase, run.organization_id, ctx.contact.id, run.created_at);
+      if (reply) {
+        await supabase.from('workflow_run_steps').insert({
+          run_id: run.id, organization_id: run.organization_id, node_id: node.id, node_type: node.type, label: node.label ?? node.type,
+          status: 'skipped', input: inputPreview,
+          output: { stopped: true, reason: 'Contact replied — sequence stopped', reply_at: reply.created_at, reply_preview: String(reply.content ?? '').slice(0, 160) },
+          ms: Date.now() - t0,
+        });
+        queue = [];
+        await save({ status: 'done', finished_at: new Date().toISOString(), locked_until: null, resume_at: null });
+        return;
+      }
+    }
     try {
       const r = await execNode(supabase, run, node, ctx, keysCache);
       ctx[node.id] = r.output;
+      if (r.retry_at) {
+        const { data: prevWait } = await supabase.from('workflow_run_steps')
+          .select('id').eq('run_id', run.id).eq('node_id', node.id).eq('status', 'waiting').limit(1).maybeSingle();
+        if (prevWait?.id) {
+          await supabase.from('workflow_run_steps').update({ output: r.output, ms: Date.now() - t0 }).eq('id', prevWait.id);
+        } else {
+          await supabase.from('workflow_run_steps').insert({
+            run_id: run.id, organization_id: run.organization_id, node_id: node.id, node_type: node.type, label: node.label ?? node.type,
+            status: 'waiting', input: inputPreview, output: r.output, ms: Date.now() - t0,
+          });
+        }
+        queue = [node.id, ...queue];
+        await save({ status: 'waiting', resume_at: r.retry_at, locked_until: null });
+        return;
+      }
       steps++;
-      await supabase.from('workflow_run_steps').insert({
-        run_id: run.id, organization_id: run.organization_id, node_id: node.id, node_type: node.type, label: node.label ?? node.type,
-        status: r.wait_until ? 'waiting' : r.skip ? 'skipped' : 'done', input: inputPreview, output: r.output, ms: Date.now() - t0,
-      });
-      queue = [...nextNodes(g, node.id, node.type === 'condition' ? r.next : undefined), ...queue];
+      const { data: prevWait } = await supabase.from('workflow_run_steps')
+        .select('id').eq('run_id', run.id).eq('node_id', node.id).eq('status', 'waiting').limit(1).maybeSingle();
+      if (prevWait?.id) {
+        await supabase.from('workflow_run_steps').update({
+          status: r.wait_until ? 'waiting' : r.skip ? 'skipped' : 'done', output: r.output, ms: Date.now() - t0,
+        }).eq('id', prevWait.id);
+      } else {
+        await supabase.from('workflow_run_steps').insert({
+          run_id: run.id, organization_id: run.organization_id, node_id: node.id, node_type: node.type, label: node.label ?? node.type,
+          status: r.wait_until ? 'waiting' : r.skip ? 'skipped' : 'done', input: inputPreview, output: r.output, ms: Date.now() - t0,
+        });
+      }
+      queue = [...nextNodes(g, node.id, r.next ?? undefined), ...queue];
       if (r.wait_until) { await save({ status: 'waiting', resume_at: r.wait_until, locked_until: null }); return; }
       await save({});
     } catch (e) {
@@ -621,6 +1493,113 @@ async function createRun(supabase: any, wf: any, graph: Graph, version: number |
   return data.id as string;
 }
 
+/** Poll incoming LinkedIn connection requests for live workflows with trigger_type = 'linkedin_connection_request'. */
+async function pollConnectionRequests(supabase: any) {
+  const { data: wfs } = await supabase
+    .from('workflows')
+    .select('id, organization_id, live_version')
+    .eq('status', 'live')
+    .eq('trigger_type', 'linkedin_connection_request')
+    .is('archived_at', null);
+  if (!wfs?.length) return { workflows: 0, runs_started: 0 };
+
+  let runsStarted = 0;
+  for (const wf of wfs) {
+    if (!wf.live_version) continue;
+    const { data: ver } = await supabase
+      .from('workflow_versions')
+      .select('graph')
+      .eq('workflow_id', wf.id)
+      .eq('version', wf.live_version)
+      .maybeSingle();
+    if (!ver?.graph) continue;
+    const g: Graph = ver.graph;
+    const trig = g.nodes.find((n) => n.type === 'trigger')?.config ?? {};
+
+    let accQuery = supabase
+      .from('unipile_accounts')
+      .select('id, unipile_account_id, api_version, dsn_url, display_name, username, provider')
+      .eq('organization_id', wf.organization_id)
+      .in('provider', ['LINKEDIN', 'linkedin'])
+      .in('status', ['connected', 'active', 'OK']);
+    if (trig.account_id) accQuery = accQuery.eq('id', trig.account_id);
+    const { data: accounts } = await accQuery;
+    if (!accounts?.length) continue;
+
+    for (const acc of accounts) {
+      const received = await listReceivedLinkedInRequests(supabase, wf.organization_id, acc).catch(() => []);
+      if (!received.length) continue;
+
+      const reqIds = received.map((r) => r.request_id);
+      const { data: existing } = await supabase
+        .from('linkedin_received_requests')
+        .select('request_id')
+        .eq('account_id', acc.id)
+        .in('request_id', reqIds);
+      const seen = new Set((existing ?? []).map((e: any) => String(e.request_id)));
+
+      for (const req of received) {
+        if (seen.has(req.request_id)) continue;
+        const { error: insErr } = await supabase.from('linkedin_received_requests').insert({
+          organization_id: wf.organization_id,
+          account_id: acc.id,
+          request_id: req.request_id,
+          sender_provider_id: req.sender_provider_id,
+          sender_public_id: req.sender_public_id,
+          sender_name: req.sender_name,
+          sender_headline: req.sender_headline,
+          sender_linkedin_url: req.sender_linkedin_url,
+          invitation_message: req.invitation_message,
+        });
+        if (insErr) continue;
+
+        // Find or create a CRM contact so {{contact.*}} is immediately available
+        let contactId: string | null = null;
+        if (req.sender_linkedin_url) {
+          const { data: found } = await supabase
+            .from('crm_contacts')
+            .select('id')
+            .eq('organization_id', wf.organization_id)
+            .ilike('primary_linkedin_url', `%${req.sender_public_id || req.sender_linkedin_url}%`)
+            .limit(1)
+            .maybeSingle();
+          if (found?.id) {
+            contactId = found.id;
+          } else {
+            const parts = String(req.sender_name || '').trim().split(/\s+/);
+            const { data: created } = await supabase
+              .from('crm_contacts')
+              .insert({
+                organization_id: wf.organization_id,
+                display_name: req.sender_name || 'LinkedIn member',
+                first_name: parts[0] || null,
+                last_name: parts.slice(1).join(' ') || null,
+                job_title: req.sender_headline || null,
+                primary_linkedin_url: req.sender_linkedin_url,
+              })
+              .select('id')
+              .single();
+            contactId = created?.id ?? null;
+          }
+        }
+
+        await createRun(supabase, wf, g, wf.live_version, false, 'linkedin_connection_request', {
+          contact_id: contactId,
+          request_id: req.request_id,
+          account_id: acc.id,
+          account_name: acc.display_name || acc.username || null,
+          sender_name: req.sender_name,
+          sender_headline: req.sender_headline,
+          sender_linkedin_url: req.sender_linkedin_url,
+          invitation_message: req.invitation_message,
+        }, null);
+        runsStarted++;
+      }
+    }
+  }
+  return { workflows: wfs.length, runs_started: runsStarted };
+}
+
 serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
   const supabase = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
@@ -646,6 +1625,12 @@ serve(async (req) => {
     const body = await req.json().catch(() => ({}));
     const action = String(body.action ?? '');
 
+    // Deployment check, authenticated at the gateway and here. Never starts a run.
+    if (action === 'health') {
+      if (!isServiceRoleRequest(req)) return json({ error: 'Forbidden' }, 403);
+      return json({ ok: true, page_admin_guard: true });
+    }
+
     if (action === 'work') {
       if (!isServiceRoleRequest(req)) return json({ error: 'Forbidden' }, 403);
       const job = work(supabase);
@@ -655,11 +1640,26 @@ serve(async (req) => {
       return json({ done: true });
     }
 
+    if (action === 'poll_connection_requests') {
+      if (!isServiceRoleRequest(req)) return json({ error: 'Forbidden' }, 403);
+      const summary = await pollConnectionRequests(supabase);
+      return json({ ok: true, ...summary });
+    }
+
     const organizationId = String(body.organization_id ?? '');
     await assertOrgAccess(req, supabase, organizationId);
     const caller = await authenticateRequest(req, supabase).catch(() => null);
     const { data: wf } = await supabase.from('workflows').select('*').eq('id', body.workflow_id).eq('organization_id', organizationId).maybeSingle();
     if (!wf || wf.archived_at) return json({ success: false, error: 'Workflow not found.' });
+
+    if (['lead_magnet_test_preview', 'lead_magnet_test_send', 'lead_magnet_test_status'].includes(action)) {
+      await assertLeadMagnetCanaryOperator(supabase, caller, organizationId);
+      // Hard fail until the shared worker's canary-specific recipient and webhook guards ship.
+      if (action === 'lead_magnet_test_send') {
+        return json({ success: false, error: 'One-person sends are disabled until the ACA delivery worker is updated.' }, 409);
+      }
+      return json(await leadMagnetCanary(supabase, organizationId, wf.id, body));
+    }
 
     if (action === 'publish') {
       const g: Graph = wf.graph;
@@ -678,7 +1678,7 @@ serve(async (req) => {
       if (vErr) throw vErr;
       const { error } = await supabase.from('workflows').update({
         live_version: version, status: 'live',
-        trigger_type: ['list_member_added', 'webhook', 'signal', 'comment_keyword'].includes(t.trigger_type) ? t.trigger_type : 'manual',
+        trigger_type: ['list_member_added', 'webhook', 'signal', 'comment_keyword', 'linkedin_connection_request'].includes(t.trigger_type) ? t.trigger_type : 'manual',
         trigger_list_id: t.trigger_type === 'list_member_added' ? t.list_id : null,
       }).eq('id', wf.id);
       if (error) throw error;

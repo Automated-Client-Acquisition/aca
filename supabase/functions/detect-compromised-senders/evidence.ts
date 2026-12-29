@@ -455,8 +455,8 @@ export async function phishCardToken(payload: PhishCardPayload, signer: PhishCar
 // Redaction: our mailboxes, brands and personas never leave in a card
 // ---------------------------------------------------------------------------
 // The phish was usually addressed to one of our sender personas on another of
-// our brands ("Hello scarlett.white@aiautomatedleads.com", "Vendor Aging
-// Reports – Fast Deals Ai"). The card goes to the hacked business and its
+// our brands ("Hello person1@samplewidgets.test", "Vendor Aging
+// Reports – Demo Sales Ai"). The card goes to the hacked business and its
 // payload is readable base64 in the image URL, so all of that is replaced
 // before signing. cyberlead's redactRecipient is only a safety net.
 
@@ -499,7 +499,7 @@ function nameTokens(...parts: Array<string | null | undefined>): string[] {
   return [...out];
 }
 
-/** "fast-deals-ai.com" matches "fast-deals-ai", "Fast Deals Ai", "fastdealsai", "FastDealsAI.com". */
+/** "demo-sales-ai.test" matches "demo-sales-ai", "Demo Sales Ai", "demosalesai", "FastDealsAI.com". */
 function brandPattern(reg: string): string {
   const compact = compactOf(domainLabel(reg));
   if (compact.length < 5) return `(?:www\\.)?${escapeRe(reg)}`;

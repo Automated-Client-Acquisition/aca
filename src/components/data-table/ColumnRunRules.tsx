@@ -8,10 +8,20 @@ import { CONTACT_FIELDS, type ContactMapping, type ListColumn, type RowFilter } 
 import { useWorkflows } from "@/hooks/useWorkflows";
 
 /** "Only run if" ops: the filter bar's, minus "new". Stored as config.run_if = { filters }. */
-export type RunRule = { key: string; op: "equals" | "contains" | "not_empty" | "empty"; value?: string };
+export type RunRule = {
+  key: string;
+  op: "equals" | "not_equals" | "contains" | "not_contains" | "lt" | "lte" | "gt" | "gte" | "not_empty" | "empty";
+  value?: string;
+};
 const OPS: Array<{ id: RunRule["op"]; label: string; needsValue: boolean }> = [
   { id: "equals", label: "is", needsValue: true },
+  { id: "not_equals", label: "is not", needsValue: true },
   { id: "contains", label: "contains", needsValue: true },
+  { id: "not_contains", label: "does not contain", needsValue: true },
+  { id: "lt", label: "is less than (<)", needsValue: true },
+  { id: "lte", label: "is at most (≤)", needsValue: true },
+  { id: "gt", label: "is greater than (>)", needsValue: true },
+  { id: "gte", label: "is at least (≥)", needsValue: true },
   { id: "not_empty", label: "is not empty", needsValue: false },
   { id: "empty", label: "is empty", needsValue: false },
 ];
@@ -32,7 +42,19 @@ export function passesRunRules(rules: RunRule[], data: Record<string, unknown> |
     if (r.op === "empty") return s == null || s === "";
     if (r.op === "not_empty") return s != null && s !== "";
     if (r.op === "equals") return !v || s === v;
+    if (r.op === "not_equals") return !v || (s ?? "") !== v;
     if (r.op === "contains") return !v || (s ?? "").toLowerCase().includes(v.toLowerCase());
+    if (r.op === "not_contains") return !v || !(s ?? "").toLowerCase().includes(v.toLowerCase());
+    if (r.op === "lt" || r.op === "lte" || r.op === "gt" || r.op === "gte") {
+      if (!v) return true;
+      const a = Number(s);
+      const b = Number(v);
+      if (s == null || s === "" || Number.isNaN(a) || Number.isNaN(b)) return false;
+      if (r.op === "lt") return a < b;
+      if (r.op === "lte") return a <= b;
+      if (r.op === "gt") return a > b;
+      return a >= b;
+    }
     return true;
   });
 }

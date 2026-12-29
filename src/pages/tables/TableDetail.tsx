@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isOnline, useAgentEngine } from "@/hooks/useAgentEngine";
 import { AgentMark, ConnectAgent } from "@/components/agents/YourAgent";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { Archive, Check, ChevronDown, Download, FileUp, Fingerprint, Linkedin, RotateCw, SkipForward, Sparkles, Columns3, Eye, EyeOff, Filter, Globe, Loader2, Mail, Pencil, Play, Plus, Search, Send, Square, Trash2, Webhook, X, Zap } from "lucide-react";
+import { Archive, ArrowDown, ArrowUp, Check, ChevronDown, Download, FileUp, Fingerprint, Linkedin, RotateCw, SkipForward, Sparkles, Columns3, Eye, EyeOff, Filter, Globe, Loader2, Mail, Pencil, Play, Plus, Search, Send, Square, Trash2, Webhook, X, Zap } from "lucide-react";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
@@ -33,13 +33,14 @@ import { SignalAgentBanner } from "@/components/data-table/SignalAgentBanner";
 import { TableWebhookSheet } from "@/components/data-table/TableWebhookSheet";
 import { TableRefreshDialog } from "@/components/data-table/TableRefreshDialog";
 import { TableManagementDialogs, TableSortPopover, TableViewMenu } from "@/components/data-table/TableManagementControls";
+import { applyColumnSort, sortDirectionLabels } from "@/components/data-table/tableSortUtils";
 import { TableWorkflowDialog, type TableWorkflowMode } from "@/components/data-table/TableWorkflowDialog";
 import { isNativeTableWriteColumn } from "@/components/data-table/NativeTableIntegrationEditor";
 import { useTableWebhook } from "@/hooks/useTableWebhook";
 import { exportTableViewCsv, readSortedTablePrefix, useFilteredRowCount, useManagedTableRows, useTableManagement, type SavedTableView, type TableSort, type TableViewSettings } from "@/hooks/useTableManagement";
 import {
-  useCancelColumnRun, useCancelImport, useSetCell, usePromoteJob, useCancelPromote, promoteSelection, useColumnRuns, useDataTable, useDataTables, useDeleteTable, useDeleteColumn, useNewSignalCount, useNeedsReviewCount, useDecideSignalRows, NEEDS_REVIEW, useRenameTable,
-  useSaveColumn, useStartColumnRun, useTableImportJob, useColumnStats, useDeleteRows, cleanSearch, selectionCount, EMPTY_SELECTION, type Selection, useUpdateColumn, type ListColumn, type ListRow, type RowFilter,
+  useCancelColumnRun, useCancelImport, useSetCell, useBulkSetCell, usePromoteJob, useCancelPromote, promoteSelection, useColumnRuns, useDataTable, useDataTables, useDeleteTable, useDeleteColumn, useNewSignalCount, useNeedsReviewCount, useDecideSignalRows, NEEDS_REVIEW, useRenameTable,
+  useSaveColumn, useStartColumnRun, useTableImportJob, useColumnStats, useDeleteRows, cleanSearch, selectionCount, EMPTY_SELECTION, type Selection, useUpdateColumn, useReorderColumns, type ListColumn, type ListRow, type RowFilter,
 } from "@/hooks/useDataTables";
 import { useQueryClient } from "@tanstack/react-query";
 import { EmptyState } from "@/components/EmptyState";
@@ -70,30 +71,50 @@ function checkboxFilterValue(value: string | undefined) {
   }
 }
 
+const SIGNAL_STATUS_VALUES = ["ICP fit", "Needs review", "Below ICP fit", "Skipped"] as const;
+
 function FilterPopover({ columns, filters, onChange, open, onOpenChange, presetKey }: {
   columns: ListColumn[]; filters: RowFilter[]; onChange: (f: RowFilter[]) => void; open: boolean; onOpenChange: (o: boolean) => void; presetKey?: string | null;
 }) {
   const [draft, setDraft] = useState<RowFilter>({ key: "", op: "contains", value: "" });
   const nameOf = (k: string) => columns.find((c) => c.key === k)?.name ?? k;
-  const opLabel = { contains: "contains", equals: "is", boolean: "is", empty: "is empty", not_empty: "is not empty", new: "has a new signal" } as const;
+  const opLabel: Record<RowFilter["op"], string> = {
+    contains: "contains",
+    not_contains: "does not contain",
+    equals: "is",
+    not_equals: "is not",
+    lt: "is less than (<)",
+    lte: "is at most (≤)",
+    gt: "is greater than (>)",
+    gte: "is at least (≥)",
+    boolean: "is",
+    empty: "is empty",
+    not_empty: "is not empty",
+    new: "has a new signal",
+  };
   const draftCol = columns.find((c) => c.key === draft.key) ?? columns[0];
   const isCheckbox = draftCol?.type === "boolean";
+  const isNumber = draftCol?.type === "number";
+  const isStatus = draftCol?.key === "signal_status";
   const isSignal = draftCol?.type === "signal" || (draftCol?.type === "ai" && !!signalSchedule(draftCol.config));
   const selectColumn = (key: string) => setDraft((current) => ({ ...current, key, value: "" }));
   useEffect(() => {
     if (open && presetKey) setDraft((current) => ({ ...current, key: presetKey, value: "" }));
   }, [open, presetKey]);
-  const ops = Object.entries(opLabel).filter(([key]) => {
-    if (key === "new") return isSignal;
-    if (key === "contains" || key === "equals") return !isCheckbox;
-    if (key === "boolean") return isCheckbox;
-    return true;
-  });
-  const op = ops.some(([key]) => key === draft.op) ? draft.op : isCheckbox ? "boolean" : "contains";
-  const needsText = op === "contains" || op === "equals";
-  const needsValue = needsText || op === "boolean";
+
+  const allowedOps: RowFilter["op"][] = isCheckbox
+    ? ["boolean", "empty", "not_empty"]
+    : isNumber
+      ? ["lt", "lte", "gt", "gte", "equals", "not_equals", "empty", "not_empty"]
+      : isStatus
+        ? ["equals", "not_equals", "empty", "not_empty"]
+        : ["contains", "not_contains", "equals", "not_equals", "empty", "not_empty", ...(isSignal ? (["new"] as const) : [])];
+  const ops = allowedOps.map((k) => [k, opLabel[k]] as const);
+  const op: RowFilter["op"] = allowedOps.includes(draft.op) ? draft.op : allowedOps[0];
+  const needsValue = op !== "empty" && op !== "not_empty" && op !== "new";
   const value = op === "boolean" ? checkboxFilterValue(draft.value) ?? "" : draft.value?.trim() ?? "";
-  const canAdd = !!draftCol && (!needsValue || !!value) && filters.length < 100;
+  const validNumber = !isNumber || !needsValue || /^-?[0-9]+(\.[0-9]+)?$/.test(value);
+  const canAdd = !!draftCol && (!needsValue || (!!value && validNumber)) && filters.length < 100;
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
       <PopoverTrigger asChild>
@@ -105,7 +126,7 @@ function FilterPopover({ columns, filters, onChange, open, onOpenChange, presetK
         {filters.map((f, i) => (
           <div key={i} className="flex items-center gap-2 text-sm">
             <div className="min-w-0 flex-1 break-words">
-              <span className="font-medium">{nameOf(f.key)}</span> <span className="text-muted-foreground">{opLabel[f.op]}</span> {f.value && <span>{f.op === "boolean" ? (f.value === "true" ? "Yes" : "No") : <>“{f.value}”</>}</span>}
+              <span className="font-medium">{nameOf(f.key)}</span> <span className="text-muted-foreground">{opLabel[f.op]}</span> {f.value && <span>{f.op === "boolean" ? (f.value === "true" ? "Yes" : "No") : ["lt", "lte", "gt", "gte"].includes(f.op) ? f.value : <>“{f.value}”</>}</span>}
             </div>
             <Button variant="ghost" size="icon" className="h-7 w-7 shrink-0" aria-label="Remove filter" onClick={() => onChange(filters.filter((_, j) => j !== i))}><X className="h-3.5 w-3.5" /></Button>
           </div>
@@ -121,12 +142,12 @@ function FilterPopover({ columns, filters, onChange, open, onOpenChange, presetK
               <SelectTrigger className="h-9" aria-label="Column"><SelectValue placeholder="Column" /></SelectTrigger>
               <SelectContent>{columns.map((c) => <SelectItem key={c.key} value={c.key}>{c.name}</SelectItem>)}</SelectContent>
             </Select>
-            <Select value={op} onValueChange={(op) => setDraft({ ...draft, op: op as RowFilter["op"], value: "" })}>
-              <SelectTrigger className="h-9 w-36" aria-label="Condition"><SelectValue /></SelectTrigger>
+            <Select value={op} onValueChange={(nextOp) => setDraft({ ...draft, op: nextOp as RowFilter["op"], value: "" })}>
+              <SelectTrigger className="h-9 w-40" aria-label="Condition"><SelectValue /></SelectTrigger>
               <SelectContent>{ops.map(([k, l]) => <SelectItem key={k} value={k}>{l}</SelectItem>)}</SelectContent>
             </Select>
             {op === "boolean" && (
-              <Select value={value} onValueChange={(value) => setDraft({ ...draft, value })}>
+              <Select value={value} onValueChange={(v) => setDraft({ ...draft, value: v })}>
                 <SelectTrigger className="col-span-2 h-9" aria-label="Value"><SelectValue placeholder="Choose Yes or No" /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="true">Yes</SelectItem>
@@ -134,8 +155,23 @@ function FilterPopover({ columns, filters, onChange, open, onOpenChange, presetK
                 </SelectContent>
               </Select>
             )}
-            {needsText && (
-              <Input className="col-span-2 h-9" placeholder="Value" value={draft.value ?? ""} onChange={(e) => setDraft({ ...draft, value: e.target.value })} aria-label="Value" />
+            {needsValue && isStatus && (
+              <Select value={value} onValueChange={(v) => setDraft({ ...draft, value: v })}>
+                <SelectTrigger className="col-span-2 h-9" aria-label="Status value"><SelectValue placeholder="Choose status" /></SelectTrigger>
+                <SelectContent>
+                  {SIGNAL_STATUS_VALUES.map((s) => <SelectItem key={s} value={s}>{s}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            )}
+            {needsValue && !isCheckbox && !isStatus && (
+              <Input
+                className="col-span-2 h-9"
+                type={isNumber ? "number" : "text"}
+                placeholder={isNumber ? "e.g. 60" : "Value"}
+                value={draft.value ?? ""}
+                onChange={(e) => setDraft({ ...draft, value: e.target.value })}
+                aria-label="Value"
+              />
             )}
           </div>
           <Button type="submit" size="sm" variant="cta" disabled={!canAdd}><Plus className="h-4 w-4" /> Add filter</Button>
@@ -177,6 +213,7 @@ export default function TableDetail() {
   const cancel = useCancelImport(id);
   const rename = useRenameTable(id);
   const updateCol = useUpdateColumn(id);
+  const reorderCols = useReorderColumns(id);
   const [searchText, setSearchText] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const search = useDebounced(searchText);
@@ -193,6 +230,7 @@ export default function TableDetail() {
   };
   const [filters, setFilters] = useState<RowFilter[]>(() => (companyRow ? [{ key: "company_row_id", op: "equals", value: companyRow }] : []));
   const [sorts, setSorts] = useState<TableSort[]>([]);
+  const [showRanks, setShowRanks] = useState(true);
   const [activeView, setActiveView] = useState<SavedTableView | null>(null);
   const [visibleKeys, setVisibleKeys] = useState<string[] | null>(null);
   const [managementMode, setManagementMode] = useState<"view" | "rename_view" | "delete_view" | "csv" | "dedupe" | null>(null);
@@ -222,6 +260,10 @@ export default function TableDetail() {
   const [panel, setPanel] = useState<{ editing: ListColumn | null; start?: PanelStart } | null>(null);
   const [autoRenameId, setAutoRenameId] = useState<string | null>(null);
   const setCell = useSetCell(id);
+  const bulkSetCell = useBulkSetCell(id);
+  const [bulkEditOpen, setBulkEditOpen] = useState(false);
+  const [bulkColKey, setBulkColKey] = useState("");
+  const [bulkValue, setBulkValue] = useState("");
   const [workflowShortcut, setWorkflowShortcut] = useState<string>();
   const [routing, setRouting] = useState<{ routeId?: string } | null>(null);
   const [sendMode, setSendMode] = useState<SendMode | null>(null);
@@ -332,12 +374,76 @@ export default function TableDetail() {
   const reviewFilter = (f: RowFilter) => f.key === "signal_status" && f.op === "equals" && f.value === NEEDS_REVIEW;
   const showingReview = filters.some(reviewFilter);
   const decide = useDecideSignalRows(id);
-  // "Select all" can only be decided when the view is exactly the review queue.
-  const canDecide = isSignalTable && (selection.mode === "ids" || (showingReview && filters.length === 1 && !search.trim() && selection.limit == null));
-  const decideSelection = (decision: "approve" | "skip") => decide.mutate(
-    selection.mode === "ids" ? { rowIds: [...selection.ids], decision } : { rowIds: null, except: [...selection.except], decision },
-    { onSuccess: () => setSelection(EMPTY_SELECTION) },
+  const editableColumns = useMemo(
+    () => columns.filter((c) => ["text", "number", "url", "email", "phone", "boolean"].includes(c.type)),
+    [columns],
   );
+  const activeBulkCol = useMemo(
+    () => editableColumns.find((c) => c.key === bulkColKey)
+      ?? editableColumns.find((c) => c.key === "signal_status")
+      ?? editableColumns[0]
+      ?? null,
+    [editableColumns, bulkColKey],
+  );
+  const applyBulkEdit = (overrideValue?: string | number | boolean | null) => {
+    if (!activeBulkCol) return;
+    const rowIds =
+      selection.mode === "ids"
+        ? [...selection.ids]
+        : rows
+            .filter((r) => !selection.except.has(r.id))
+            .slice(0, selection.limit ?? undefined)
+            .map((r) => r.id);
+    if (rowIds.length === 0) return;
+
+    let finalVal: string | number | boolean | null;
+    if (overrideValue !== undefined) {
+      finalVal = overrideValue;
+    } else if (activeBulkCol.type === "number") {
+      const n = Number(bulkValue);
+      finalVal = bulkValue.trim() === "" || Number.isNaN(n) ? null : n;
+    } else if (activeBulkCol.type === "boolean") {
+      finalVal = bulkValue === "true" ? true : bulkValue === "false" ? false : null;
+    } else {
+      finalVal = bulkValue.trim() === "" ? null : bulkValue.trim();
+    }
+
+    bulkSetCell.mutate(
+      { rowIds, key: activeBulkCol.key, value: finalVal },
+      {
+        onSuccess: () => {
+          setBulkEditOpen(false);
+          setBulkValue("");
+          setSelection(EMPTY_SELECTION);
+        },
+      },
+    );
+  };
+
+  const canDecide = isSignalTable && selectedCount > 0;
+  const decideSelection = (decision: "approve" | "skip") => {
+    if (selection.mode === "ids") {
+      decide.mutate({ rowIds: [...selection.ids], decision }, { onSuccess: () => setSelection(EMPTY_SELECTION) });
+      return;
+    }
+    const wholeReviewQueue =
+      selection.limit == null &&
+      !search.trim() &&
+      (filters.length === 0 || (showingReview && filters.length === 1));
+    if (wholeReviewQueue) {
+      decide.mutate({ rowIds: null, except: [...selection.except], decision }, { onSuccess: () => setSelection(EMPTY_SELECTION) });
+      return;
+    }
+    const matchingLoadedIds = rows
+      .filter((r) => !selection.except.has(r.id) && r.data?.signal_status === NEEDS_REVIEW)
+      .slice(0, selection.limit ?? undefined)
+      .map((r) => r.id);
+    if (matchingLoadedIds.length === 0) {
+      toast.info("No 'Needs review' rows in the current selection.");
+      return;
+    }
+    decide.mutate({ rowIds: matchingLoadedIds, decision }, { onSuccess: () => setSelection(EMPTY_SELECTION) });
+  };
   // A new search or filter changes what "all rows" means, so start the selection over.
   useEffect(() => {
     selectionVersion.current++;
@@ -358,6 +464,18 @@ export default function TableDetail() {
     } catch (error) {
       if (selectionVersion.current === version) toast.error(error instanceof Error ? error.message : "Could not select the sorted rows.");
     }
+  };
+  const handleSortColumn = useCallback((col: ListColumn, direction?: TableSort["direction"], append?: boolean) => {
+    setSorts((prev) => applyColumnSort(prev, col, { direction, append }));
+  }, []);
+  const handleClearSortColumn = useCallback((col: ListColumn) => {
+    setSorts((prev) => prev.filter((s) => s.key !== col.key));
+  }, []);
+  const handleSelectTopN = (n: number) => {
+    const capped = matching != null ? Math.min(n, matching) : n;
+    if (capped <= 0) return;
+    void selectRows({ mode: "all", limit: capped, except: new Set() });
+    toast.success(`Selecting top ${nf.format(capped)} ranked ${capped === 1 ? "row" : "rows"}`);
   };
   const runnableCols = columns.filter((c) => RUNNABLE.includes(c.type) && !outreachRouteOf(c));
   const bulkRunnableCols = runnableCols.filter((column) => !isHttpWriteColumn(column) && !isNativeTableWriteColumn(column) && column.config.kind !== "table_route");
@@ -429,7 +547,7 @@ export default function TableDetail() {
 
   const addColumn = async (kind: AddColumnKind) => {
     if (kind === "enrichment") { setPanel({ editing: null, start: "catalog" }); return; }
-    if (kind === "http_request" || kind === "formula" || kind === "table_lookup" || kind === "table_route" || kind === "ai" || kind === "classify" || kind === "web" || kind === "email" || kind === "phone") { setPanel({ editing: null, start: kind }); return; }
+    if (kind === "http_request" || kind === "automation" || kind === "formula" || kind === "table_lookup" || kind === "table_route" || kind === "ai" || kind === "classify" || kind === "web" || kind === "email" || kind === "phone") { setPanel({ editing: null, start: kind }); return; }
     const type = kind === "email_field" ? "email" : kind;
     const name = { text: "Text", number: "Number", url: "URL", email: "Email", boolean: "Checkbox" }[type];
     const col = await saveColumn.mutateAsync({ name, type, config: {}, width: 170 });
@@ -582,7 +700,7 @@ export default function TableDetail() {
           </p>
         )}
         {srcKind === "signal" && data?.list?.source_config && (
-          <SignalTableBanner sourceConfig={data.list.source_config as Record<string, unknown>} />
+          <SignalTableBanner listId={id} sourceConfig={data.list.source_config as Record<string, unknown>} />
         )}
         {srcKind === "signal_agent" && id && data?.list?.source_config && (
           <SignalAgentBanner listId={id} sourceConfig={data.list.source_config as Record<string, unknown>} />
@@ -640,7 +758,48 @@ export default function TableDetail() {
           <span className="mx-1 h-4 w-px shrink-0 bg-border" />
           <FilterPopover columns={columns} filters={filters} onChange={setFilters} open={filterOpen} presetKey={filterKey}
             onOpenChange={(o) => { setFilterOpen(o); if (!o) setFilterKey(null); }} />
-          <TableSortPopover columns={columns} sorts={sorts} onChange={setSorts} />
+          <TableSortPopover
+            columns={columns}
+            sorts={sorts}
+            onChange={setSorts}
+            showRanks={showRanks}
+            onShowRanksChange={setShowRanks}
+            onSelectTopN={handleSelectTopN}
+            totalRows={matching ?? total}
+          />
+          {sorts.length > 0 && (
+            <div className="flex shrink-0 items-center gap-1" aria-label="Active sorts">
+              {sorts.map((sort, idx) => {
+                const col = columns.find((c) => c.key === sort.key);
+                const labels = sortDirectionLabels(col);
+                return (
+                  <span
+                    key={sort.key}
+                    className="inline-flex h-7 items-center overflow-hidden rounded-full border border-primary/25 bg-primary/[0.07] text-xs font-medium text-primary"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setSorts((prev) => prev.map((s, i) => (i === idx ? { ...s, direction: s.direction === "asc" ? "desc" : "asc" } : s)))}
+                      title={`${col?.name ?? sort.key}: ${sort.direction === "desc" ? labels.desc : labels.asc} · Click to flip`}
+                      className="inline-flex h-full items-center gap-1 pl-2 pr-1.5 transition-colors hover:bg-primary/10"
+                    >
+                      {sorts.length > 1 && <span className="text-[10px] opacity-75 tabular-nums">{idx + 1}.</span>}
+                      <span className="max-w-[120px] truncate">{col?.name ?? sort.key}</span>
+                      {sort.direction === "desc" ? <ArrowDown className="h-3 w-3 shrink-0" /> : <ArrowUp className="h-3 w-3 shrink-0" />}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Remove sort on ${col?.name ?? sort.key}`}
+                      onClick={() => setSorts((prev) => prev.filter((_, i) => i !== idx))}
+                      className="grid h-full w-6 place-items-center border-l border-primary/20 transition-colors hover:bg-primary/15"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                );
+              })}
+            </div>
+          )}
           {searchOpen || searchText ? (
             <label className="relative shrink-0">
               <Search className="pointer-events-none absolute left-2 top-2 h-4 w-4 text-muted-foreground" />
@@ -731,7 +890,7 @@ export default function TableDetail() {
           )}
         </div>
 
-        <div className="flex min-h-0 flex-1">
+        <div className="relative flex min-h-0 flex-1">
           <DataGrid
             key={`${search}|${JSON.stringify(filters)}|${JSON.stringify(sorts)}`}
             columns={viewColumns}
@@ -747,11 +906,19 @@ export default function TableDetail() {
             onActiveCell={setActiveCell}
             onResize={(c, width) => updateCol.mutate({ id: c.id, patch: { width } })}
             onRenameColumn={(c, name) => updateCol.mutate({ id: c.id, patch: { name } })}
+            onPinColumn={(c, pinned) => {
+              const nextConfig = { ...(c.config ?? {}) };
+              if (pinned) nextConfig.pinned = true;
+              else delete nextConfig.pinned;
+              updateCol.mutate({ id: c.id, patch: { config: nextConfig } });
+            }}
+            onReorderColumns={(orderedIds) => reorderCols.mutate(orderedIds)}
             onColumnAction={onColumnAction}
             onRunColumn={runColumn}
             onStopColumn={(c) => cancelRun.mutate(c.id)}
             stoppingColumnId={cancelRun.isPending ? cancelRun.variables : undefined}
             onRunCell={(c, r) => startRun.mutate({ columnId: c.id, scope: "rows", rowIds: [r.id] })}
+            onDecideSignalRow={isSignalTable ? (rowId, decision) => decide.mutate({ rowIds: [rowId], decision }) : undefined}
             onAddColumn={addColumn}
             onEditCell={editCell}
             autoRenameId={autoRenameId}
@@ -759,6 +926,10 @@ export default function TableDetail() {
             runs={runs}
             stats={colStats}
             totalRows={total}
+            sorts={sorts}
+            onSortColumn={handleSortColumn}
+            onClearSortColumn={handleClearSortColumn}
+            showRanks={showRanks}
             emptyState={
               rowsQ.isLoading || isLoading ? <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
                 : rowsQ.isError ? (
@@ -812,6 +983,126 @@ export default function TableDetail() {
               onRunCell={(c) => startRun.mutate({ columnId: c.id, scope: "rows", rowIds: [activeRow.id] })}
               onClose={() => setActiveCell(null)}
             />
+          )}
+
+          {/* Clay-style floating bottom selection bar — bulk edit any column, run, or delete */}
+          {selectedCount > 0 && (
+            <div className="pointer-events-none absolute inset-x-0 bottom-4 z-30 flex justify-center px-4">
+              <div className="pointer-events-auto flex items-center gap-1.5 rounded-full border bg-background/95 px-3 py-1.5 shadow-lg backdrop-blur supports-[backdrop-filter]:bg-background/85">
+                <span className="px-1.5 text-xs font-medium tabular-nums text-foreground">
+                  {nf.format(selectedCount)} selected
+                </span>
+                <span className="h-4 w-px bg-border" />
+                {editableColumns.length > 0 && (
+                  <Popover open={bulkEditOpen} onOpenChange={(o) => { setBulkEditOpen(o); if (o && activeBulkCol) setBulkColKey(activeBulkCol.key); }}>
+                    <PopoverTrigger asChild>
+                      <Button type="button" size="sm" variant="ghost" className="h-7 rounded-full px-2.5 text-xs">
+                        <Pencil className="mr-1 h-3.5 w-3.5" /> Edit field
+                      </Button>
+                    </PopoverTrigger>
+                    <PopoverContent side="top" align="center" className="w-80 space-y-3 p-3">
+                      <div className="space-y-1.5">
+                        <span className="text-xs font-medium text-muted-foreground">Column</span>
+                        <Select value={activeBulkCol?.key ?? ""} onValueChange={(k) => { setBulkColKey(k); setBulkValue(""); }}>
+                          <SelectTrigger className="h-8 text-xs">
+                            <SelectValue placeholder="Choose column" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {editableColumns.map((c) => (
+                              <SelectItem key={c.id} value={c.key}>{c.name}</SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      {activeBulkCol?.type === "boolean" ? (
+                        <div className="flex items-center gap-1.5">
+                          <Button type="button" size="sm" variant="outline" className="h-7 flex-1 text-xs" disabled={bulkSetCell.isPending} onClick={() => applyBulkEdit(true)}>Yes</Button>
+                          <Button type="button" size="sm" variant="outline" className="h-7 flex-1 text-xs" disabled={bulkSetCell.isPending} onClick={() => applyBulkEdit(false)}>No</Button>
+                          <Button type="button" size="sm" variant="ghost" className="h-7 text-xs text-muted-foreground" disabled={bulkSetCell.isPending} onClick={() => applyBulkEdit(null)}>Clear</Button>
+                        </div>
+                      ) : activeBulkCol?.key === "signal_status" ? (
+                        <div className="space-y-1.5">
+                          <div className="grid grid-cols-2 gap-1.5">
+                            {SIGNAL_STATUS_VALUES.map((s) => (
+                              <Button
+                                key={s}
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                className="h-8 justify-start text-xs"
+                                disabled={bulkSetCell.isPending}
+                                onClick={() => applyBulkEdit(s)}
+                              >
+                                <span className={cn(
+                                  "mr-2 h-2 w-2 shrink-0 rounded-full",
+                                  s === "ICP fit" ? "bg-emerald-500" : s === "Needs review" ? "bg-amber-500" : "bg-muted-foreground/50",
+                                )} />
+                                {s}
+                              </Button>
+                            ))}
+                          </div>
+                          <div className="flex justify-end pt-0.5">
+                            <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-xs text-muted-foreground" disabled={bulkSetCell.isPending} onClick={() => applyBulkEdit(null)}>
+                              Clear value
+                            </Button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          <Input
+                            autoFocus
+                            className="h-8 text-xs"
+                            type={activeBulkCol?.type === "number" ? "number" : "text"}
+                            placeholder={`Set ${activeBulkCol?.name ?? "value"}…`}
+                            value={bulkValue}
+                            onChange={(e) => setBulkValue(e.target.value)}
+                            onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); applyBulkEdit(); } }}
+                          />
+                          <div className="flex items-center justify-between pt-1">
+                            <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-xs text-muted-foreground" disabled={bulkSetCell.isPending} onClick={() => applyBulkEdit(null)}>
+                              Clear value
+                            </Button>
+                            <Button type="button" size="sm" className="h-7 px-3 text-xs" disabled={bulkSetCell.isPending || !bulkValue.trim()} onClick={() => applyBulkEdit()}>
+                              {bulkSetCell.isPending ? "Updating…" : `Apply to ${nf.format(selectedCount)}`}
+                            </Button>
+                          </div>
+                        </div>
+                      )}
+                    </PopoverContent>
+                  </Popover>
+                )}
+                {bulkRunnableCols.length > 0 && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 rounded-full px-2.5 text-xs"
+                    onClick={runSelectionAll}
+                  >
+                    <Play className="mr-1 h-3.5 w-3.5" /> Run
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 rounded-full px-2.5 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive"
+                  disabled={deleteRows.isPending}
+                  onClick={() => setConfirmDelete(true)}
+                >
+                  <Trash2 className="mr-1 h-3.5 w-3.5" /> Delete
+                </Button>
+                <button
+                  type="button"
+                  aria-label="Clear selection"
+                  title="Clear selection"
+                  onClick={() => setSelection(EMPTY_SELECTION)}
+                  className="ml-0.5 grid h-6 w-6 place-items-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
           )}
         </div>
 
@@ -911,4 +1202,3 @@ export default function TableDetail() {
     </AppLayout>
   );
 }
-

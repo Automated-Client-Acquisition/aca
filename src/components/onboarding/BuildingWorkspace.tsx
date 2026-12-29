@@ -31,6 +31,9 @@ export interface BuildRow {
 }
 
 export interface BuildStatus {
+  gtm_plan?: import("@/lib/acquisition-playbook-plan").AcquisitionPlaybookPlan | null;
+  gtm_plan_id?: string | null;
+  gtm_status?: string | null;
   status?: string | null;
   phase: string;
   tasks: Record<string, string>;
@@ -53,7 +56,7 @@ function isBuildFinished(status: BuildStatus | null) {
 }
 
 /** Polls durable build status without inventing steps or elapsed time. */
-export function useBuildStatus(provisioningToken: string | undefined, enabled: boolean) {
+export function useBuildStatus(provisioningToken: string | undefined, enabled: boolean, summaryOnly = false) {
   const [status, setStatus] = useState<BuildStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
@@ -61,7 +64,7 @@ export function useBuildStatus(provisioningToken: string | undefined, enabled: b
   useEffect(() => {
     setStatus(null);
     setError(null);
-  }, [provisioningToken, enabled]);
+  }, [provisioningToken, enabled, summaryOnly]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -70,7 +73,7 @@ export function useBuildStatus(provisioningToken: string | undefined, enabled: b
     let failures = 0;
     const tick = async () => {
       const result = await supabase.functions.invoke<BuildStatus & { error?: string }>("provisioning-status", {
-        body: provisioningToken ? { provisioningToken } : {},
+        body: { ...(provisioningToken ? { provisioningToken } : {}), summaryOnly },
       }).catch(() => null);
       if (stopped) return;
 
@@ -95,7 +98,7 @@ export function useBuildStatus(provisioningToken: string | undefined, enabled: b
       stopped = true;
       clearTimeout(timer);
     };
-  }, [provisioningToken, enabled, nonce]);
+  }, [provisioningToken, enabled, nonce, summaryOnly]);
 
   return { status, error, refresh: () => { setError(null); setNonce((value) => value + 1); } };
 }
@@ -125,11 +128,14 @@ function buildLabel(status: BuildStatus | null, error: string | null) {
   return "Reading your website";
 }
 
-export function BuildingWorkspace({ status, error, token, onRefresh }: {
+export function BuildingWorkspace({ status, error, token, onRefresh, onOpenSandbox, openingSandbox, accessBusy }: {
   status: BuildStatus | null;
   error: string | null;
   token?: string;
   onRefresh?: () => void;
+  onOpenSandbox?: () => void;
+  openingSandbox?: boolean;
+  accessBusy?: boolean;
 }) {
   const headingId = useId();
   const offerId = useId();
@@ -247,25 +253,12 @@ export function BuildingWorkspace({ status, error, token, onRefresh }: {
           <Globe2 size={16} aria-hidden="true" />
           <span>{status?.site?.domain || "Workspace preview"}</span>
         </p>
-        <h2 id={headingId}>Your strategy and setup</h2>
+        <h2 id={headingId}>{focus && !searchFailed ? "Your first buyer is here" : "Your buyer search"}</h2>
         <p role="status" className="bw-status">
           {finished && !searchFailed && !error && <Check size={16} aria-hidden="true" />}
           {offerUpdating ? "Updating drafts for your offer" : buildLabel(status, error)}
         </p>
       </header>
-
-      {tasks && Object.keys(tasks).length > 0 && (
-        <section className="bw-setup" aria-label="Workspace setup">
-          <ul>
-            {setupItems.map(({ title, task }) => (
-              <li key={title}><strong>{title}</strong><span>{task === "done" ? "Ready to review" : task === "running" ? "Preparing" : task === "failed" ? "Needs attention" : "Pending"}</span></li>
-            ))}
-            <li><strong>Microsoft 365 from ACA</strong><span>Up to {INBOXES_PER_TENANT} sending mailboxes per tenant for {TENANT_MONTHLY_RATE}</span></li>
-            <li><strong>Instagram and Telegram</strong><span>Connect your accounts to set up direct-message follow-ups</span></li>
-          </ul>
-          <p>Workflows stay paused until you connect your accounts and choose to launch.</p>
-        </section>
-      )}
 
       {status?.search?.screening_incomplete && status.search.candidates_scored != null && (
         <p className="bw-feedback">ACA scored {formatNumber.format(status.search.candidates_scored)} of {formatNumber.format(status.search.candidates_scanned ?? status.search.candidates_scored)} candidates.</p>
@@ -323,8 +316,8 @@ export function BuildingWorkspace({ status, error, token, onRefresh }: {
           )}
 
           {hasDraft(focus) && (
-            <details className="bw-disclosure bw-draft-disclosure">
-              <summary>Review contact drafts <ChevronDown size={16} aria-hidden="true" /></summary>
+            <details className="bw-disclosure bw-draft-disclosure" open>
+              <summary>Your personalised outreach draft <ChevronDown size={16} aria-hidden="true" /></summary>
               <div className="bw-draft-disclosure-body">
                 {focus.email && (
                   <section className="bw-message" aria-label="Opening email draft">
@@ -353,6 +346,14 @@ export function BuildingWorkspace({ status, error, token, onRefresh }: {
               </div>
             </details>
           )}
+          {onOpenSandbox && !searchFailed && table && table.row_count > 0 && (
+            <div className="bw-magic-cta">
+              <button type="button" className="bw-btn bw-btn--primary" disabled={accessBusy || openingSandbox} onClick={onOpenSandbox}>
+                {openingSandbox ? "Opening your workspace…" : `Open all ${formatNumber.format(table.row_count)} prospects free`}
+              </button>
+              <p>3-day sandbox. No credit card. Review and edit before sending.</p>
+            </div>
+          )}
         </article>
       )}
 
@@ -372,6 +373,20 @@ export function BuildingWorkspace({ status, error, token, onRefresh }: {
               </li>
             ))}
           </ul>
+        </details>
+      )}
+
+      {tasks && Object.keys(tasks).length > 0 && (
+        <details className="bw-disclosure bw-setup" aria-label="Workspace setup">
+          <summary>Review the rest of your workspace <ChevronDown size={16} aria-hidden="true" /></summary>
+          <ul>
+            {setupItems.map(({ title, task }) => (
+              <li key={title}><strong>{title}</strong><span>{task === "done" ? "Ready to review" : task === "running" ? "Preparing" : task === "failed" ? "Needs attention" : "Pending"}</span></li>
+            ))}
+            <li><strong>Microsoft 365 from ACA</strong><span>Up to {INBOXES_PER_TENANT} sending mailboxes per tenant for {TENANT_MONTHLY_RATE}</span></li>
+            <li><strong>Instagram and Telegram</strong><span>Connect your accounts to set up direct-message follow-ups</span></li>
+          </ul>
+          <p>Workflows stay paused until you connect your accounts and choose to launch.</p>
         </details>
       )}
 

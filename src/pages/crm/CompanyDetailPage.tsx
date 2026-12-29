@@ -18,17 +18,6 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  AlertDialogTrigger,
-} from "@/components/ui/alert-dialog";
-import {
   ArrowLeft, Building2, Globe, Linkedin, Sparkles, Mail, Activity,
   Users, Loader2, ExternalLink, MapPin, Briefcase, Calendar, User as UserIcon,
   TrendingUp, Send, Hash, Plus,
@@ -38,7 +27,6 @@ import {
   useCompanyContacts,
   useCompanySignalHistory,
   useUpdateCrmCompany,
-  useEnrichCrmCompany,
   ACCOUNT_STAGE_OPTIONS,
   type CrmAccountStage,
   type CrmCompany,
@@ -150,13 +138,9 @@ function CompanyHero({
 // ============================================================================
 function CompanySidebar({
   company,
-  onEnrich,
-  enriching,
   onUpdate,
 }: {
   company: CrmCompany;
-  onEnrich: () => void;
-  enriching: boolean;
   onUpdate: (patch: Partial<CrmCompany>) => void;
 }) {
   const [notesDraft, setNotesDraft] = useState<string | null>(null);
@@ -206,62 +190,6 @@ function CompanySidebar({
               </div>
             </div>
           ))}
-        </CardContent>
-      </Card>
-
-      {/* Enrichment — small panel, no longer the loudest element */}
-      <Card className={company.enrichment_data ? "" : "border-dashed"}>
-        <CardContent className="py-3 space-y-2">
-          <div className="flex items-center gap-2">
-            <Sparkles className={`h-3.5 w-3.5 ${company.enrichment_data ? "text-amber-600" : "text-muted-foreground"}`} />
-            <span className="text-xs uppercase tracking-wide text-muted-foreground font-medium flex-1">Enrichment</span>
-            {company.enrichment_data && (
-              <Badge variant="outline" className="text-[9px] py-0 h-4 border-amber-500/30 text-amber-700">
-                Synced
-              </Badge>
-            )}
-          </div>
-          {company.enrichment_data ? (
-            <>
-              <p className="text-xs text-muted-foreground">
-                Updated {fmtRel(company.enrichment_updated_at)} via {company.enrichment_source ?? "SignalBase"}
-              </p>
-              <Button variant="outline" size="sm" className="w-full h-7 text-xs" disabled={enriching} onClick={onEnrich}>
-                {enriching ? <Loader2 className="h-3 w-3 animate-spin mr-1.5" /> : <Sparkles className="h-3 w-3 mr-1.5" />}
-                Refresh
-              </Button>
-            </>
-          ) : (
-            <>
-              <p className="text-xs text-muted-foreground leading-relaxed">
-                Pull funding, hiring, key people from SignalBase. ~$0.01–0.05 per company.
-              </p>
-              <AlertDialog>
-                <AlertDialogTrigger asChild>
-                  <Button variant="cta" size="sm" className="w-full h-7 text-xs" disabled={enriching}>
-                    {enriching ? (
-                      <><Loader2 className="h-3 w-3 mr-1.5 animate-spin" /> Enriching…</>
-                    ) : (
-                      <><Sparkles className="h-3 w-3 mr-1.5" /> Enrich now</>
-                    )}
-                  </Button>
-                </AlertDialogTrigger>
-                <AlertDialogContent>
-                  <AlertDialogHeader>
-                    <AlertDialogTitle>Enrich {company.name}?</AlertDialogTitle>
-                    <AlertDialogDescription>
-                      This calls the SignalBase Apify actor and consumes Apify credits (typically
-                      $0.01-0.05). You can re-enrich anytime to refresh.
-                    </AlertDialogDescription>
-                  </AlertDialogHeader>
-                  <AlertDialogFooter>
-                    <AlertDialogCancel>Cancel</AlertDialogCancel>
-                    <AlertDialogAction onClick={onEnrich}>Enrich now</AlertDialogAction>
-                  </AlertDialogFooter>
-                </AlertDialogContent>
-              </AlertDialog>
-            </>
-          )}
         </CardContent>
       </Card>
 
@@ -392,7 +320,6 @@ export default function CompanyDetailPage() {
   const contacts = useCompanyContacts(id);
   const signals = useCompanySignalHistory(id);
   const updateCompany = useUpdateCrmCompany();
-  const enrich = useEnrichCrmCompany();
 
   if (company.isLoading) {
     return (
@@ -578,7 +505,7 @@ export default function CompanyDetailPage() {
                 <CardHeader className="pb-3">
                   <CardTitle className="flex items-center gap-2 text-base">
                     <UserIcon className="h-4 w-4 text-muted-foreground" />
-                    Key people (SignalBase)
+                    Key people
                   </CardTitle>
                 </CardHeader>
                 <CardContent>
@@ -636,8 +563,6 @@ export default function CompanyDetailPage() {
           {/* SIDEBAR */}
           <CompanySidebar
             company={c}
-            onEnrich={() => enrich.mutate(c.id)}
-            enriching={enrich.isPending}
             onUpdate={(patch) => updateCompany.mutate({ id: c.id, patch })}
           />
         </div>

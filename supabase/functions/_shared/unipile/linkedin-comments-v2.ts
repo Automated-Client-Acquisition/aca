@@ -90,18 +90,19 @@ export async function listLinkedInComments(
   return { comments, lastCursor: null };
 }
 
-/** Posts `text` as a reply under `commentId`, as the account's own member profile. */
+/** Posts `text` as a reply under `commentId`, as the member or the Page it administers. */
 export async function replyToLinkedInComment(
   client: UnipileV2Client,
   accountId: string,
   postId: string,
   commentId: string,
   text: string,
+  pageId?: string | null,
 ): Promise<V2ActionResult> {
   try {
     const res = await client.post<Obj>(
       accountPath(accountId, `/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}`),
-      { body: { text } },
+      { body: { text, ...(pageId ? { comment_as: pageId } : {}) } },
     );
     return { success: true, externalId: str(obj(res).id) ?? undefined };
   } catch (error) {
@@ -115,8 +116,8 @@ const DAY_MS = 24 * HOUR_MS;
 
 /**
  * When to read a monitored LinkedIn post again. Reads count against Unipile's per-route limit for the
- * whole account (profile and every page), and keyword comments come in the first hours: every 15 min
- * for a day, hourly until day 3, then stop ('expired').
+ * whole account (profile and every page): every 15 min for a day, hourly until day 3, every 4 hours
+ * until day 14 so viral posts stay covered, then stop ('expired').
  */
 export function linkedInV2PollPlan(
   post: { post_created_at?: string | null; created_at?: string | null; last_polled_at?: string | null },
@@ -124,8 +125,8 @@ export function linkedInV2PollPlan(
 ): 'due' | 'wait' | 'expired' {
   const born = Date.parse(post.post_created_at ?? post.created_at ?? '');
   const age = Number.isFinite(born) ? now - born : 0;
-  if (age > 3 * DAY_MS) return 'expired';
-  const every = age < DAY_MS ? 15 * MINUTE_MS : HOUR_MS;
+  if (age > 14 * DAY_MS) return 'expired';
+  const every = age < DAY_MS ? 15 * MINUTE_MS : age < 3 * DAY_MS ? HOUR_MS : 4 * HOUR_MS;
   const last = post.last_polled_at ? Date.parse(post.last_polled_at) : NaN;
   return !Number.isFinite(last) || now - last >= every ? 'due' : 'wait';
 }

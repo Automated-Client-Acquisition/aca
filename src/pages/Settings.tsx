@@ -25,6 +25,7 @@ import { MessagingSettings } from "@/components/settings/MessagingSettings";
 import { MailboxesSettings } from "@/components/settings/MailboxesSettings";
 import { NotificationsSettings } from "@/components/settings/NotificationsSettings";
 import { BillingSettings } from "@/components/settings/BillingSettings";
+import { AddonsSettings } from "@/components/settings/AddonsSettings";
 import { AppLayout } from "@/components/AppLayout";
 import { UserProfileMenu } from "@/components/UserProfileMenu";
 import { SettingsHeader } from "@/components/SettingsHeader";
@@ -78,6 +79,7 @@ const validTabs = [
   "ai-memory",
   "notifications",
   "billing",
+  "addons",
 ];
 
 export default function Settings() {
@@ -173,6 +175,8 @@ export default function Settings() {
         return <NotificationsSettings />;
       case "billing":
         return <BillingSettings />;
+      case "addons":
+        return <AddonsSettings />;
       default:
         return <AccountSettings />;
     }

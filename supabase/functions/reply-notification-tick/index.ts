@@ -34,7 +34,7 @@ const corsHeaders = {
 // wired up (404s), so an unset APP_URL used to make every link dead.
 const FROM = Deno.env.get("ONBOARDING_DRIP_FROM") ||
   // Apex is unverified in Resend (403); only the `notifications.` subdomain sends.
-  fromAddress("cedric");
+  fromAddress("team");
 
 // How far back to consider. Generous vs the 5-minute cadence so a cron blip
 // or a redeploy doesn't silently drop a reply on the floor.

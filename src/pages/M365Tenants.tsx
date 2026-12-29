@@ -436,7 +436,7 @@ export default function M365Tenants() {
             <>
               One isolated tenant and one Business Basic (no Teams) license per
               order.{" "}
-              <span className="font-medium text-foreground">$9.70/month</span>,
+              <span className="font-medium text-foreground">$12.50/month</span>,
               billed through Stripe.
             </>
           }
@@ -804,7 +804,7 @@ export default function M365Tenants() {
                         1 tenant · 1 Business Basic (no Teams) license
                       </span>
                       <span className="font-semibold whitespace-nowrap">
-                        $9.70/month
+                        $12.50/month
                       </span>
                     </div>
                   </div>
@@ -865,7 +865,7 @@ export default function M365Tenants() {
                 {createOrder.isPending
                   ? "Opening secure checkout…"
                   : step === "review"
-                    ? "Continue to payment · $9.70/month"
+                    ? "Continue to payment · $12.50/month"
                     : "Review order"}
               </Button>
             </DialogFooter>

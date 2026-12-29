@@ -39,16 +39,20 @@ interface PostEngagementConfig {
   monitor_profile_urls?: string[];
   /** Which engagement types to pull (Mode A only). Default: both. */
   engagement_types?: Array<'reactions' | 'comments'>;
-  /** Hard cap per actor run. Default 100. Tune to control cost. */
+  /** Hard cap per actor run. 0 = all engagers, or 10..5000. Default 500. */
   limit?: number;
   /** Mode A — comment-side lookback. '24h' | 'week' | 'month'. */
   comments_lookback?: '24h' | 'week' | 'month';
   /** Mode B — how recent the monitored profile's posts must be. Default 'week'. */
   posts_lookback?: '24h' | 'week' | 'month';
-  /** Mode B — max posts per profile to scrape engagement from. Default 5. */
+  /** Mode B — max posts per profile to scrape engagement from. Default 3. */
   max_posts_per_profile?: number;
-  /** Mode B — max reactions/comments per post. Default 50. */
+  /** Mode B — max reactions/comments per post. 0 = all, or 10..5000. Default 500. */
   max_engagement_per_post?: number;
+  /** Mode B — re-scan the previous refresh's window for late comments. Default false (avoids paying twice per post). */
+  recheck_previous?: boolean;
+  /** Hard per-run Apify spend ceiling in USD (sent as maxTotalChargeUsd). Default $10. */
+  max_charge_usd?: number;
 }
 
 interface HarvestapiPersonRow {
@@ -221,11 +225,12 @@ function buildModule(opts: BuildOpts): PackModule {
         return [];
       }
 
-      // maxItems is per post on both actors.
-      const perPost = opts.perPostLimit ? opts.perPostLimit(filters, limit, posts.length) : (cfg.limit ?? 100);
+      // maxItems is per post on both actors. 0 = scrape all available engagers.
+      const rawPerPost = opts.perPostLimit ? opts.perPostLimit(filters, limit, posts.length) : (cfg.limit ?? 500);
+      const perPost = rawPerPost === 0 ? 0 : clamp(rawPerPost, 10, 5000);
       const baseInput: Record<string, unknown> = {
         posts,
-        maxItems: perPost,
+        ...(perPost > 0 ? { maxItems: perPost } : {}),
         // Short mode = name + headline + linkedinUrl, the cheapest profile depth
         // (the actor's enum is 'short' | 'main'). Full enrichment happens later
         // in the list-building pipeline.
@@ -237,7 +242,12 @@ function buildModule(opts: BuildOpts): PackModule {
       }
 
       // Hard spend ceiling Apify enforces on this pay-per-event run.
-      const maxCharge = posts.length * perPost * PRICE_PER_RESULT_USD + 0.05;
+      const budgetCap = typeof cfg.max_charge_usd === 'number' && cfg.max_charge_usd > 0
+        ? clamp(cfg.max_charge_usd, 1, 100)
+        : 10;
+      const maxCharge = perPost === 0
+        ? budgetCap
+        : Math.min(posts.length * perPost * PRICE_PER_RESULT_USD + 0.05, budgetCap);
       const handle = await kickoffActor(opts.actorId, apifyToken, baseInput, maxCharge);
       if (!handle) return [];
 
@@ -412,15 +422,21 @@ function profileTargetUrl(input: string): string {
 
 /**
  * How far back this refresh scans posts. First refresh: posts_lookback.
- * Later refreshes: twice the time since the last refresh (plus 2h margin), so
- * the posts the previous refresh scanned are scanned once more for late
- * engagement. A weekly refresh scans two weeks, a daily one two days.
+ * Later refreshes: since the last refresh (plus a small 2h buffer) so posts
+ * aren't re-scraped and billed twice. Set `recheckPrevious` to double the
+ * window when you explicitly want to catch late comments on older posts.
  * Never more than 31 days.
  */
-function postWindow(lookback: '24h' | 'week' | 'month', sinceIso?: string, firstRun?: boolean): { ms: number; recheck: boolean } {
+function postWindow(
+  lookback: '24h' | 'week' | 'month',
+  sinceIso?: string,
+  firstRun?: boolean,
+  recheckPrevious = false,
+): { ms: number; recheck: boolean } {
   const sinceMs = sinceIso ? Date.now() - Date.parse(sinceIso) : NaN;
   if (firstRun || !Number.isFinite(sinceMs) || sinceMs <= 0) return { ms: LOOKBACK_MS[lookback], recheck: false };
-  return { ms: Math.min(2 * sinceMs + 2 * 3_600_000, LOOKBACK_MS.month), recheck: true };
+  const multiplier = recheckPrevious ? 2 : 1;
+  return { ms: Math.min(multiplier * sinceMs + 2 * 3_600_000, LOOKBACK_MS.month), recheck: recheckPrevious };
 }
 
 /** Smallest postedLimit preset that covers the window; postedLimitDate narrows it to the exact start. */
@@ -462,12 +478,12 @@ export const linkedinPostProfileMonitorModule: PackModule = {
       return [];
     }
 
-    const window = postWindow(cfg.posts_lookback ?? 'week', sinceIso, firstRun);
-    // The cap is new posts per refresh; a re-check also covers the previous
-    // refresh's posts, so it gets room for both.
-    const maxPosts = clamp(cfg.max_posts_per_profile ?? 5, 1, 20) * (window.recheck ? 2 : 1);
-    // 0 means "all" to the actor; always send a positive cap.
-    const perPost = clamp(cfg.max_engagement_per_post ?? 50, 5, 200);
+    const window = postWindow(cfg.posts_lookback ?? 'week', sinceIso, firstRun, cfg.recheck_previous === true);
+    // The cap is new posts per refresh; only double when re-checking previous posts.
+    const maxPosts = clamp(cfg.max_posts_per_profile ?? 3, 1, 20) * (window.recheck ? 2 : 1);
+    // 0 means "all" to harvestapi/linkedin-profile-posts; positive values cap per post up to 5,000.
+    const rawPerPost = cfg.max_engagement_per_post ?? 500;
+    const perPost = rawPerPost === 0 ? 0 : clamp(rawPerPost, 10, 5000);
     const postedLimit = postedLimitFor(window.ms);
     const input: Record<string, unknown> = {
       targetUrls: profiles,
@@ -483,7 +499,12 @@ export const linkedinPostProfileMonitorModule: PackModule = {
       ...(wantComments ? { maxComments: perPost } : {}),
     };
     const typeCount = (wantReactions ? 1 : 0) + (wantComments ? 1 : 0);
-    const maxCharge = profiles.length * maxPosts * (1 + perPost * typeCount) * PRICE_PER_RESULT_USD + 0.05;
+    const budgetCap = typeof cfg.max_charge_usd === 'number' && cfg.max_charge_usd > 0
+      ? clamp(cfg.max_charge_usd, 1, 100)
+      : 10;
+    const maxCharge = perPost === 0
+      ? budgetCap
+      : Math.min(profiles.length * maxPosts * (1 + perPost * typeCount) * PRICE_PER_RESULT_USD + 0.05, budgetCap);
 
     const handle = await kickoffActor(PROFILE_POSTS_ACTOR, apifyToken, input, maxCharge);
     if (!handle) return [];

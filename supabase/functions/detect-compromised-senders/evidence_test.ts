@@ -42,11 +42,11 @@ Deno.test('lure host: the visible button, not bait links hidden in comments or i
     <a href="https://www.jotform.com/uploads/team/sig.png"><img src="x"></a>
     <p>You received a document to review and sign.</p>
     <a href="https://gumpexinternationallogistics.com/acc">View &amp; Approve</a>
-    <a href="https://www.nadia-kyoto.com/">nadia-kyoto.com</a>`;
+    <a href="https://www.examplecompany0.test/">examplecompany0.test</a>`;
   assertEquals(
     pickLureHost({
       html,
-      senderEmail: 'info@nadia-kyoto.com',
+      senderEmail: 'person1@examplecompany0.test',
       lureHosts: ['my.netline.com', 'jotform.com', 'gumpexinternationallogistics.com'],
       ownDomains: new Set(),
     }),
@@ -59,10 +59,10 @@ Deno.test('lure host: not a link from the stolen thread pasted under the phish',
     <div><a href="https://gumpexinternationallogistics.com/acc">View &amp; Approve</a></div><div><br></div>
     <div>Sent to scarlett@example.com</div><div><br></div>
     <div>Florida – an internal HR note from the stolen thread.</div>
-    <div><b>From:</b> Jotform &lt;noreply@jotform.com&gt;<br><b>Sent:</b> Wednesday, August 12, 2026</div>
+    <div><b>From:</b> Jotform &lt;person2@jotform.com&gt;<br><b>Sent:</b> Wednesday, August 12, 2026</div>
     <div><a href="https://www.jotform.com/inbox/123">Open submission</a></div>`;
   const ev = buildEvidence({
-    html, senderEmail: 'info@nadia-kyoto.com', fromName: 'WorkFlow', subject: 'ATTN', receivedAt: '2026-10-21T23:34:55Z',
+    html, senderEmail: 'person1@examplecompany0.test', fromName: 'WorkFlow', subject: 'ATTN', receivedAt: '2026-10-21T23:34:55Z',
     lureHosts: ['jotform.com', 'gumpexinternationallogistics.com'], ownDomains: new Set(),
   });
   assertEquals(ev.lureHost, 'gumpexinternationallogistics.com');
@@ -79,7 +79,7 @@ Deno.test('lure host: the button before a pasted newsletter full of open redirec
     <div>View job recommendations just for you</div>
     <a href="https://url.jobstreet.com/ss/c/u001.abc/4tx/h001.def">Senior Accountant</a>`;
   assertEquals(
-    pickLureHost({ html, senderEmail: 'francesca@ggallery.it', lureHosts: ['url.jobstreet.com', 'api.tellescope.com'], ownDomains: new Set() }),
+    pickLureHost({ html, senderEmail: 'person3@examplecompany1.test', lureHosts: ['url.jobstreet.com', 'api.tellescope.com'], ownDomains: new Set() }),
     'api.tellescope.com',
   );
 });
@@ -103,7 +103,7 @@ Deno.test('Outlook on the web: margin-spaced paragraphs, budget filled line by l
 Deno.test('Google Docs share footer is cut', () => {
   const html = `<div>Tim shared a document</div><div><br></div><div><a href="https://graceforus.net/MON">OPEN</a></div><div><br></div>
     <div>Google LLC, 1600 Amphitheatre Parkway, Mountain View, CA 94043, USA</div>
-    <div>You have received this email because tim@fortcapital.ca shared a document with you from Google Docs.</div>`;
+    <div>You have received this email because person4@examplecompany2.test shared a document with you from Google Docs.</div>`;
   assertEquals(bodyExcerpt(html, 'graceforus.net', 'https://graceforus.net/MON'), 'Tim shared a document\n\nOPEN\n\nhttps://graceforus.net/MON');
 });
 
@@ -142,7 +142,7 @@ Deno.test('linked button: the lure goes right after it; quoted thread and contac
     <p>We’re getting in touch regarding an upcoming project with Aspen People and would like to invite you to submit a proposal.</p><p>&nbsp;</p>
     <p><a href="https://checkpoint-elearning.com/tender/view?id=9">Access Tender Documentation</a></p><p>&nbsp;</p>
     <p>We look forward to hearing from you and receiving your proposal.</p><p>&nbsp;</p>
-    <p>Catriona Mackie</p><p>Director</p><p>cmackie@aspenpeople.co.uk</p>
+    <p>Catriona Mackie</p><p>Director</p><p>person5@examplecompany3.test</p>
     <p>From: Catriona Mackie</p><p>Sent: Thursday, November 12, 2026 15:27</p><p>Internal note about fees</p>`;
   assertEquals(
     bodyExcerpt(html, 'checkpoint-elearning.com', 'https://checkpoint-elearning.com/tender/view?id=9'),
@@ -157,11 +157,11 @@ Deno.test('share notification: hidden preheader and the Microsoft 365 footer are
   const html = `<div style="display:none">Important Document&#8203;&#8203;&#8203;</div>
     <table><tr><td>sam mcquade invited you to view a file</td></tr><tr><td>&nbsp;</td></tr>
     <tr><td>Here's the document that sam mcquade shared with you.</td></tr><tr><td>&nbsp;</td></tr>
-    <tr><td><a href="https://netorgft5990774-my.sharepoint.com/:b:/g/personal/doc">Important Document</a></td></tr><tr><td>&nbsp;</td></tr>
+    <tr><td><a href="https://exampletenant-my.sharepoint.com/:b:/g/personal/doc">Important Document</a></td></tr><tr><td>&nbsp;</td></tr>
     <tr><td>This email is generated through PANTERRAFINANCE's use of Microsoft 365.</td></tr></table>`;
-  const host = 'netorgft5990774-my.sharepoint.com';
+  const host = 'exampletenant-my.sharepoint.com';
   const lure = findLureUrl(html, host);
-  assertEquals(lure, 'https://netorgft5990774-my.sharepoint.com/:b:/g/personal/doc');
+  assertEquals(lure, 'https://exampletenant-my.sharepoint.com/:b:/g/personal/doc');
   assertEquals(
     bodyExcerpt(html, host, lure),
     `sam mcquade invited you to view a file\n\nHere's the document that sam mcquade shared with you.\n\nImportant Document\n\n${lure}`,
@@ -194,55 +194,55 @@ Deno.test('token stays under the size cap and keeps the payload shape', async ()
 
 const NODE_VECTOR = 'eyJ2IjoxLCJlIjoiYUBiLmNvIiwicyI6IkhpIiwiZCI6IjIwMjYtMTEtMTJUMTU6NTQ6MDguMDAwWiIsImIiOiJCb2R5IiwibCI6Imh0dHBzOi8veC55L3oiLCJoIjoieC55In0.1koxqsLh7QbPQpASnbdyexdlEJYRp4XVG0bme1xo9HE';
 
-const ORG_DOMAINS = ['aiautomatedleads.com', 'fast-deals-ai.com', 'growth-consulting.io', 'acq.io'];
+const ORG_DOMAINS = ['samplewidgets.test', 'demo-sales-ai.test', 'demo-consulting.test', 'acq.test'];
 
 Deno.test('redaction: our addresses, greetings, brands and personas', () => {
   const redact = makeRedactor({
-    senderEmail: 'info@nadia-kyoto.com',
+    senderEmail: 'person1@examplecompany0.test',
     senderName: 'WorkFlow Notifys',
     orgDomains: ORG_DOMAINS,
-    persona: { email: 'scarlett.white@aiautomatedleads.com', firstName: 'Scarlett', lastName: 'White', displayName: 'Scarlett White' },
+    persona: { email: 'person6@samplewidgets.test', firstName: 'Scarlett', lastName: 'White', displayName: 'Scarlett White' },
   });
-  assertEquals(redact('Hello scarlett.white@aiautomatedleads.com,'), 'Hello there,');
+  assertEquals(redact('Hello person6@samplewidgets.test,'), 'Hello there,');
   assertEquals(redact('Hello Scarlett!'), 'Hello there!');
   assertEquals(redact('Hi Chloe,\nYou have been invited'), 'Hi there,\nYou have been invited');
-  assertEquals(redact('This message is intented for only chloe.ramirez@fast-deals-ai.com,'), 'This message is intented for only [our address],');
-  assertEquals(redact('Aiautomatedleads Document Completion Team'), '[our company] Document Completion Team');
+  assertEquals(redact('This message is intented for only person7@demo-sales-ai.test,'), 'This message is intented for only [our address],');
+  assertEquals(redact('Samplewidgets Document Completion Team'), '[our company] Document Completion Team');
   assertEquals(
-    redact('Closing edocument FY2026 Status Aiautomatedleads 2026-09-25T16:16:18.059Z REF507150'),
+    redact('Closing edocument FY2026 Status Samplewidgets 2026-09-25T16:16:18.059Z REF507150'),
     'Closing edocument FY2026 Status [our company] 2026-09-25T16:16:18.059Z REF507150',
   );
-  assertEquals(redact('Vendor Aging Reports – FY2026 Status Fast Deals Ai 2026-09-24'), 'Vendor Aging Reports – FY2026 Status [our company] 2026-09-24');
-  assertEquals(redact('Document Invite copy aiautomatedleads.com Closing'), 'Document Invite copy [our company] Closing');
+  assertEquals(redact('Vendor Aging Reports – FY2026 Status Demo Sales Ai 2026-09-24'), 'Vendor Aging Reports – FY2026 Status [our company] 2026-09-24');
+  assertEquals(redact('Document Invite copy samplewidgets.test Closing'), 'Document Invite copy [our company] Closing');
   assertEquals(redact('Sent for Scarlett White to sign'), 'Sent for [our company] to sign');
   // The hacked business's own address and words stay; a short brand label is not matched as a word.
-  assertEquals(redact('Reply to info@nadia-kyoto.com about the acq form'), 'Reply to info@nadia-kyoto.com about the acq form');
+  assertEquals(redact('Reply to person1@examplecompany0.test about the acq form'), 'Reply to person1@examplecompany0.test about the acq form');
 });
 
 Deno.test('redaction: the hacked person keeps a name a persona shares', () => {
   const redact = makeRedactor({
-    senderEmail: 'paul@baskdevelop.com',
+    senderEmail: 'person8@examplecompany4.test',
     senderName: 'Paul Busching',
     orgDomains: ORG_DOMAINS,
-    persona: { email: 'paul.reed@aiautomatedleads.com', firstName: 'Paul', lastName: 'Reed' },
+    persona: { email: 'person9@samplewidgets.test', firstName: 'Paul', lastName: 'Reed' },
   });
   assertEquals(redact('Best regards,\nPaul Busching\nPartner'), 'Best regards,\nPaul Busching\nPartner');
   assertEquals(redact('Prepared for Reed'), 'Prepared for [our company]');
 });
 
 Deno.test('card payload: nothing of ours left, lure stripped of its query', () => {
-  const key = btoa('scarlett.white@aiautomatedleads.com').replace(/=+$/, '');
-  const html = `<div>Aiautomatedleads Document Completion Team</div><div><br></div>
-    <div>Hello scarlett.white@aiautomatedleads.com,</div><div>You received a document to review and sign.</div><div><br></div>
-    <div><a href="https://gumpexinternationallogistics.com/acc/${key}?e=scarlett.white%40aiautomatedleads.com#scarlett">View &amp; Approve</a></div>`;
+  const key = btoa('person6@samplewidgets.test').replace(/=+$/, '');
+  const html = `<div>Samplewidgets Document Completion Team</div><div><br></div>
+    <div>Hello person6@samplewidgets.test,</div><div>You received a document to review and sign.</div><div><br></div>
+    <div><a href="https://gumpexinternationallogistics.com/acc/${key}?e=scarlett.white%40samplewidgets.test#scarlett">View &amp; Approve</a></div>`;
   const ev = buildEvidence({
-    html, senderEmail: 'info@nadia-kyoto.com', fromName: 'Aiautomatedleads Notify', receivedAt: '2026-10-21T23:34:55Z',
-    subject: 'Closing edocument FY2026 Status Aiautomatedleads REF507150',
+    html, senderEmail: 'person1@examplecompany0.test', fromName: 'Samplewidgets Notify', receivedAt: '2026-10-21T23:34:55Z',
+    subject: 'Closing edocument FY2026 Status Samplewidgets REF507150',
     lureHosts: ['gumpexinternationallogistics.com'], ownDomains: new Set(ORG_DOMAINS),
-    persona: { email: 'scarlett.white@aiautomatedleads.com', firstName: 'Scarlett', lastName: 'White' },
+    persona: { email: 'person6@samplewidgets.test', firstName: 'Scarlett', lastName: 'White' },
   });
   const json = JSON.stringify(ev.payload).toLowerCase();
-  for (const leak of ['aiautomatedleads', 'scarlett', 'fast-deals-ai', key.toLowerCase()]) assert(!json.includes(leak), `payload leaks ${leak}: ${json}`);
+  for (const leak of ['samplewidgets', 'scarlett', 'demo-sales-ai', key.toLowerCase()]) assert(!json.includes(leak), `payload leaks ${leak}: ${json}`);
   assertEquals(ev.payload.l, 'https://gumpexinternationallogistics.com/acc/…');
   assertEquals(ev.subject, 'Closing edocument FY2026 Status [our company] REF507150');
   assertEquals(ev.payload.n, '[our company] Notify');
@@ -253,13 +253,13 @@ Deno.test('card payload: nothing of ours left, lure stripped of its query', () =
 });
 
 Deno.test('contact names from the phish display name', () => {
-  const base = { senderEmail: 'info@nadia-kyoto.com', company: null };
+  const base = { senderEmail: 'person1@examplecompany0.test', company: null };
   assertEquals(cleanContactName({ ...base, firstName: 'WorkFlow', lastName: 'Notifys', fromName: 'WorkFlow Notifys' }), { firstName: null, lastName: null });
   assertEquals(cleanContactName({ ...base, firstName: 'Notification', lastName: null, fromName: 'Notification' }), { firstName: null, lastName: null });
   assertEquals(cleanContactName({ ...base, firstName: 'Noreply_System_Approval', lastName: null, fromName: 'Noreply_System_Approval' }), { firstName: null, lastName: null });
   assertEquals(cleanContactName({ ...base, firstName: 'sam', lastName: 'mcquade', fromName: 'sam mcquade' }), { firstName: 'Sam', lastName: 'Mcquade' });
   assertEquals(
-    cleanContactName({ senderEmail: 'info@davis-excavating.com', company: 'Davis Excavating', firstName: 'Davis', lastName: 'Excavating', fromName: 'Davis Excavating' }),
+    cleanContactName({ senderEmail: 'person10@examplecompany5.test', company: 'Davis Excavating', firstName: 'Davis', lastName: 'Excavating', fromName: 'Davis Excavating' }),
     { firstName: null, lastName: null },
   );
   // From a CSV import: left alone unless plainly fake; never re-cased.

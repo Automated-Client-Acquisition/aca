@@ -144,16 +144,18 @@ export function useICPs() {
 }
 
 // ============================================================================
-// AI scrape — generate an ICP from a website URL + a LinkedIn profile URL.
+// AI scrape / synthesis — generate an ICP from a plain-English description,
+// a website URL, and/or an example LinkedIn profile URL.
 // Streams SSE progress events from the scrape-and-analyze-icp edge function
-// then inserts the resulting row via createICP. Returns the inserted ICP so
-// callers can auto-select it (e.g. the signal wizard's empty-state).
+// then inserts the resulting row into library_icps. Returns the inserted ICP
+// so callers can auto-select it (e.g. the signal wizard).
 // Mirrors useScrapeProduct.ts.
 // ============================================================================
 
 interface ScrapeIcpParams {
-  websiteUrl: string;
-  linkedinProfileUrl: string;
+  description?: string;
+  websiteUrl?: string;
+  linkedinProfileUrl?: string;
   onProgress?: (status: string, message: string) => void;
 }
 
@@ -186,6 +188,7 @@ export function useScrapeAndCreateIcp() {
 
   return useMutation({
     mutationFn: async ({
+      description,
       websiteUrl,
       linkedinProfileUrl,
       onProgress,
@@ -202,7 +205,11 @@ export function useScrapeAndCreateIcp() {
             'Authorization': `Bearer ${session.access_token}`,
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify({ websiteUrl, linkedinProfileUrl }),
+          body: JSON.stringify({
+            description: description?.trim() || undefined,
+            websiteUrl: websiteUrl?.trim() || undefined,
+            linkedinProfileUrl: linkedinProfileUrl?.trim() || undefined,
+          }),
         }
       );
 
@@ -289,6 +296,61 @@ export function useScrapeAndCreateIcp() {
     onError: (error) => {
       console.error('Scrape ICP error:', error);
       toast.error(error instanceof Error ? error.message : 'Failed to generate ICP');
+    },
+  });
+}
+
+/** Derive a concise ICP name (<= 60 chars) from a plain-English audience description. */
+export function icpNameFromPlainText(text: string): string {
+  const cleaned = text.trim().replace(/\s+/g, ' ');
+  if (!cleaned) return 'Custom audience';
+  const firstClause = cleaned.split(/[.!?\n]/)[0]?.trim() || cleaned;
+  if (firstClause.length <= 60) return firstClause;
+  const words = firstClause.split(' ');
+  let out = '';
+  for (const w of words) {
+    const next = out ? `${out} ${w}` : w;
+    if (next.length > 57) break;
+    out = next;
+  }
+  return out ? `${out}…` : firstClause.slice(0, 57) + '…';
+}
+
+/**
+ * Save a plain-English target audience directly as a `library_icps` row so
+ * signals and list-building jobs can score against it without requiring a
+ * pre-built ICP or an extra AI round-trip.
+ */
+export function useCreatePlainTextIcp() {
+  const queryClient = useQueryClient();
+  const { currentOrganization } = useAuth();
+
+  return useMutation({
+    mutationFn: async ({ description, name }: { description: string; name?: string }): Promise<ICP> => {
+      if (!currentOrganization) throw new Error('No organization context');
+      const trimmed = description.trim();
+      if (!trimmed) throw new Error('Describe your target audience first');
+
+      const finalName = name?.trim() || icpNameFromPlainText(trimmed);
+      const { data, error } = await supabase
+        .from('library_icps')
+        .insert([{
+          organization_id: currentOrganization.id,
+          name: finalName,
+          summary: trimmed,
+          description: trimmed,
+        }])
+        .select()
+        .single();
+      if (error) throw error;
+      return data as ICP;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['library-icps', currentOrganization?.id] });
+      queryClient.invalidateQueries({ queryKey: ['library_icps', currentOrganization?.id] });
+    },
+    onError: (error) => {
+      toast.error(error instanceof Error ? error.message : 'Failed to save target audience');
     },
   });
 }

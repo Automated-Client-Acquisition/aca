@@ -23,6 +23,7 @@ import { UnipileV2Client } from './unipile/v2-client.ts';
 import { v2ApiKeyForAccount } from './unipile/v2-accounts.ts';
 import { replyToLinkedInComment } from './unipile/linkedin-comments-v2.ts';
 import { getProfile } from './unipile/linkedin-v2.ts';
+import { hasSameSenderFirstDegreeEvidence } from './lead-magnet-linkedin-recovery.ts';
 
 // deno-lint-ignore no-explicit-any
 type Account = Record<string, any> & { id: string; status: string; unipile_account_id: string; api_version?: string | null; access_token_encrypted: string | null; dsn_url: string | null; provider?: string };
@@ -101,10 +102,24 @@ export async function checkLinkedInConnection(
     .eq('organization_id', organizationId)
     .eq('channel', 'linkedin')
     .eq('platform_user_id', linkedInUserId)
-    .eq('crm_contacts.is_linkedin_connection', true)
     .maybeSingle();
 
-  return !!identity;
+  if (!identity) return false;
+  const contact = identity.crm_contacts as unknown as { is_linkedin_connection?: boolean } | null;
+  if (contact?.is_linkedin_connection === true) return true;
+
+  // Fallback before burning Unipile's 100/day getProfile quota: if we already have a
+  // LinkedIn DM thread with this contact in CRM, they are already reachable/connected.
+  const { data: conv } = await supabase
+    .from('crm_conversations')
+    .select('id')
+    .eq('organization_id', organizationId)
+    .eq('contact_id', identity.contact_id)
+    .eq('channel', 'linkedin')
+    .limit(1)
+    .maybeSingle();
+
+  return !!conv;
 }
 
 /**
@@ -269,14 +284,14 @@ async function replyToCommentConfirmSent(
         const voiceGuidance = brandVoice?.tone
           ? `Match this tone: ${brandVoice.tone}. ${brandVoice.personality || ''}`
           : 'Be warm, casual, and conversational, like a real person replying on LinkedIn.';
-        const prompt = `You are replying to a LinkedIn comment on your post. The commenter asked for a resource and you are already connected with them, so you just sent it to their DMs.
+        const prompt = `You are replying to a LinkedIn comment on your post. The commenter asked for a resource and you are already connected with them, and will send the resource via DM. Do not claim a DM has already been sent.
 
 Commenter name: ${firstName}
 
 ${voiceGuidance}
 
 Write a SHORT reply (1 sentence, under 150 characters) that:
-- Confirms you just sent it to their DMs
+- Thanks them and says you’ll send the resource by DM
 - Feels human and unique, NOT generic or templated
 - Does NOT use hashtags or emojis excessively (1 emoji max)
 - NEVER use em dashes. Use commas, periods, or "so" / "but" instead
@@ -309,7 +324,7 @@ Reply ONLY with the comment text, nothing else.`;
     }
 
     if (!replyText) {
-      replyText = `Just sent it to your DMs, ${firstName}!`;
+      replyText = `Thanks, ${firstName}! I’ll send it over by DM.`;
     }
 
     const posted = await send(replyText, commenterName, commenterId);
@@ -441,7 +456,7 @@ Reply ONLY with the comment text, nothing else.`;
 export type CommentReplySender = (text: string, commenterName: string, commenterId: string | null) => Promise<string>;
 
 /** v1 REST, threaded, with an @mention when the commenter id is a member URN (ACo/ADo). */
-function v1CommentReplySender(dsnUrl: string, apiKey: string, accountId: string, postId: string, commentId: string): CommentReplySender {
+function v1CommentReplySender(dsnUrl: string, apiKey: string, accountId: string, postId: string, commentId: string, pageId?: string | null): CommentReplySender {
   return async (replyText, commenterName, commenterId) => {
     // Numeric-only ids are company pages; Unipile's mentions API rejects them with 422.
     const mentions: { name: string; profile_id: string }[] = [];
@@ -452,6 +467,7 @@ function v1CommentReplySender(dsnUrl: string, apiKey: string, accountId: string,
     }
     const body: Record<string, unknown> = { account_id: accountId, text: textWithMention, comment_id: commentId };
     if (mentions.length > 0) body.mentions = mentions;
+    if (pageId) body.as_organization = pageId;
     const response = await fetch(`${dsnUrl}/api/v1/posts/${encodeURIComponent(postId)}/comments`, {
       method: 'POST',
       headers: { 'X-API-KEY': apiKey, 'Content-Type': 'application/json', 'Accept': 'application/json' },
@@ -466,9 +482,9 @@ function v1CommentReplySender(dsnUrl: string, apiKey: string, accountId: string,
 }
 
 /** Unipile v2: threaded reply as the member, plain text (v2 has no mentions array). */
-function v2CommentReplySender(client: UnipileV2Client, accountId: string, postId: string, commentId: string): CommentReplySender {
+function v2CommentReplySender(client: UnipileV2Client, accountId: string, postId: string, commentId: string, pageId?: string | null): CommentReplySender {
   return async (replyText) => {
-    const res = await replyToLinkedInComment(client, accountId, postId, commentId, replyText);
+    const res = await replyToLinkedInComment(client, accountId, postId, commentId, replyText, pageId);
     if (!res.success) throw new Error(`Comment reply API ${res.error}`);
     return replyText;
   };
@@ -824,7 +840,7 @@ export interface DmConfig {
 
 const LEAD_SELECT = `*,
   campaign:unipile_campaigns(*, account:unipile_accounts(*), icp:library_icps(*), brand_voice:library_brand_voices(*)),
-  post:unipile_monitored_posts(id, post_id, social_id, provider, post_url, source_account:unipile_accounts!source_account_id(*)),
+  post:unipile_monitored_posts(id, post_id, social_id, provider, post_url, linkedin_page_id, source_account:unipile_accounts!source_account_id(*)),
   sender:unipile_accounts!sender_account_id(*)`;
 
 const isFirstDegree = (distance: string | null | undefined): boolean =>
@@ -832,7 +848,7 @@ const isFirstDegree = (distance: string | null | undefined): boolean =>
 
 // deno-lint-ignore no-explicit-any
 type Lead = Record<string, any>;
-type Post = { id: string; post_id: string; social_id: string | null; provider: string; post_url: string; source_account: Account | null };
+type Post = { id: string; post_id: string; social_id: string | null; provider: string; post_url: string; linkedin_page_id: string | null; source_account: Account | null };
 
 interface LeadContext {
   lead: Lead;
@@ -855,8 +871,14 @@ async function loadLead(supabase: SupabaseClient, leadId: string): Promise<LeadC
   const campaign = lead.campaign as Campaign | null;
   const post = lead.post as Post | null;
   if (!campaign || !post) throw new Error("The comment trigger or the post was deleted.");
-  const account = [lead.sender as Account | null, post.source_account, campaign.account as unknown as Account]
-    .find((a) => a && a.status === 'active') ?? null;
+  const postSender = lead.sender as Account | null;
+  // A Page action is owned by the pinned v2 member, not the campaign's default account.
+  const account = post.linkedin_page_id
+    ? (postSender?.status === 'active' && postSender.api_version === 'v2' &&
+      postSender.id === lead.sender_account_id && postSender.id === post.source_account?.id &&
+      postSender.organization_id === campaign.organization_id ? postSender : null)
+    : [lead.sender as Account | null, post.source_account, campaign.account as unknown as Account]
+      .find(a => a && a.status === 'active') ?? null;
   if (!account) throw new Error('The sending account is disconnected. Reconnect it in Settings, then run this again.');
 
   const isV2 = account.api_version === 'v2';
@@ -876,8 +898,13 @@ async function loadLead(supabase: SupabaseClient, leadId: string): Promise<LeadC
 
 /** Is the commenter a 1st-degree LinkedIn connection? Checked once per lead, then remembered on it. */
 async function connected(supabase: SupabaseClient, x: LeadContext): Promise<boolean> {
-  if (x.lead.is_connected === true) return true;
   const id = String(x.lead.commenter_id);
+  if (x.post.linkedin_page_id) {
+    // Don't infer a Page admin's connections from an org-wide CRM match.
+    // The existing rate-limited checker can establish proof when it is missing.
+    return Boolean(x.v2Client && hasSameSenderFirstDegreeEvidence(x.lead, x.account.id, id));
+  }
+  if (x.lead.is_connected === true) return true;
   let yes = await checkLinkedInConnection(supabase, x.campaign.organization_id, id);
   if (!yes && x.v2Client) {
     try { yes = isFirstDegree((await getProfile(x.v2Client, x.account.unipile_account_id, id, true))?.specifics?.network_distance); }
@@ -910,21 +937,36 @@ export async function replyToLeadComment(supabase: SupabaseClient, leadId: strin
   const text = String(lead.comment_text || '');
   const keyword = String(lead.matched_keyword || '');
   const commentPostId = post.social_id || post.post_id;
+  const pageId = post.linkedin_page_id;
   const send: CommentReplySender = x.v2Client
-    ? v2CommentReplySender(x.v2Client, x.account.unipile_account_id, commentPostId, lead.comment_id)
-    : v1CommentReplySender(x.unipileDsn, x.unipileApiKey, x.account.unipile_account_id, commentPostId, lead.comment_id);
+    ? v2CommentReplySender(x.v2Client, x.account.unipile_account_id, commentPostId, lead.comment_id, pageId)
+    : v1CommentReplySender(x.unipileDsn, x.unipileApiKey, x.account.unipile_account_id, commentPostId, lead.comment_id, pageId);
 
   const mode = cfg.mode ?? 'point_to_dm';
   const isConnected = mode === 'point_to_dm' ? await connected(supabase, x) : lead.is_connected === true;
+  const senderName = String(x.account.display_name || x.account.username || '').trim();
+  if (pageId && mode === 'point_to_dm' && !senderName) throw new Error('The Page campaign needs a named LinkedIn sender.');
+  // A Page does not receive member connection requests. Make the actual sending identity clear.
+  const pageReply = isConnected
+    ? `Thanks, ${name.split(' ')[0]}! ${senderName} will send the resource by DM.`
+    : `Thanks, ${name.split(' ')[0]}! If you’re not already connected with ${senderName}, send them a connection request so they can DM you the resource.`;
   const reply = mode === 'link'
     ? await replyToCommentWithResource(send, name, id, text, leadId, {
         ...campaign,
         lead_magnet_url: cfg.link_url || campaign.lead_magnet_url,
         comment_link_mode: cfg.link_type === 'direct' ? 'direct' : 'gated',
       }, x.supabaseUrl, x.openRouterKey)
+    : pageId && (isConnected || campaign.auto_send_on_connection)
+      ? await send(pageReply, name, id)
+        .then(replyText => ({ success: true, replyText, error: undefined as string | undefined }))
+        .catch(error => ({ success: false, error: error instanceof Error ? error.message : String(error), replyText: undefined }))
     : isConnected
       ? await replyToCommentConfirmSent(send, name, id, x.openRouterKey, x.supabaseUrl, campaign.brand_voice, campaign.ai_chatbot_model)
-      : await replyToCommentAskingToConnect(send, campaign.comment_reply_templates, name, id, keyword, text, x.openRouterKey, x.supabaseUrl, campaign.brand_voice, campaign.ai_chatbot_model);
+      : campaign.auto_send_on_connection
+        ? await send(`Thanks for asking, ${name.split(' ')[0]}! Send me a connection request and I’ll DM you the resource once we’re connected.`, name, id)
+          .then(replyText => ({ success: true, replyText, error: undefined as string | undefined }))
+          .catch(error => ({ success: false, error: error instanceof Error ? error.message : String(error), replyText: undefined }))
+        : await replyToCommentAskingToConnect(send, campaign.comment_reply_templates, name, id, keyword, text, x.openRouterKey, x.supabaseUrl, campaign.brand_voice, campaign.ai_chatbot_model);
 
   if (!reply.success) {
     await supabase.from('unipile_leads').update({ status: 'comment_reply_failed', dm_error: `Comment reply failed: ${reply.error}` })
@@ -936,7 +978,7 @@ export async function replyToLeadComment(supabase: SupabaseClient, leadId: strin
   await supabase.from('unipile_leads').update({ status }).eq('id', leadId).in('status', EARLY);
   return {
     done: true, status,
-    detail: mode === 'link' ? 'Replied with the resource' : isConnected ? 'Replied "sent to your DMs"' : 'Asked them to connect and DM the keyword',
+    detail: mode === 'link' ? 'Replied with the resource' : isConnected ? 'Replied that the resource will be sent by DM' : campaign.auto_send_on_connection ? 'Asked for a LinkedIn connection request' : 'Asked them to connect and DM the keyword',
   };
 }
 

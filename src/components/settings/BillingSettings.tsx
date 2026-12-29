@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
@@ -21,7 +22,8 @@ import { BILLING_EMAIL } from "@/config/site";
  *   - canceled / null        -> "Start your free trial" → create-trial-checkout
  */
 export function BillingSettings() {
-  const { currentOrganization } = useAuth();
+  const { currentOrganization, refreshOrganizationContext } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [loadingPlan, setLoadingPlan] = useState<"monthly" | "yearly" | null>(null);
   const [loadingPortal, setLoadingPortal] = useState(false);
 
@@ -46,6 +48,32 @@ export function BillingSettings() {
   const hasStripeSub = !!org?.stripe_subscription_id;
   const hasStripeCustomer = !!org?.stripe_customer_id;
 
+  const confirmFired = useRef(false);
+  useEffect(() => {
+    const activated = searchParams.get("activated");
+    const sessionId = searchParams.get("session_id");
+    if (!activated || !sessionId || !org?.id || confirmFired.current) return;
+    confirmFired.current = true;
+    void (async () => {
+      try {
+        const { data, error } = await supabase.functions.invoke("create-trial-checkout", {
+          body: { action: "confirm", organizationId: org.id, sessionId },
+        });
+        if (!error && data?.confirmed) {
+          toast.success("Your plan is active! Your included sender seat is now unlocked.");
+        }
+        await refreshOrganizationContext();
+      } catch (e) {
+        console.error("Failed to confirm billing checkout:", e);
+        await refreshOrganizationContext();
+      } finally {
+        searchParams.delete("activated");
+        searchParams.delete("session_id");
+        setSearchParams(searchParams, { replace: true });
+      }
+    })();
+  }, [searchParams, setSearchParams, org?.id, refreshOrganizationContext]);
+
   async function startTrialCheckout(plan: "monthly" | "yearly") {
     if (!org?.id) return;
     setLoadingPlan(plan);
@@ -54,7 +82,8 @@ export function BillingSettings() {
         body: {
           organizationId: org.id,
           plan,
-          successUrl: `${window.location.origin}/settings?tab=billing&activated=1`,
+          mode: "live_sender_trial",
+          successUrl: `${window.location.origin}/settings?tab=billing&activated=1&session_id={CHECKOUT_SESSION_ID}`,
           cancelUrl: `${window.location.origin}/settings?tab=billing`,
         },
       });
@@ -157,10 +186,16 @@ export function BillingSettings() {
             <div className="border border-amber-500/30 bg-amber-50/40 rounded-lg p-4 space-y-3">
               <div className="text-sm">
                 <div className="font-semibold mb-1">
-                  {hoursLeftInTrial <= 24 ? "Your trial ends today" : `${daysLeftInTrial} days left on your free trial`}
+                  {trialExpired
+                    ? "Your 3-day free trial has ended"
+                    : hoursLeftInTrial <= 24
+                    ? "Your free trial ends today"
+                    : `${daysLeftInTrial} days left in your free trial`}
                 </div>
                 <p className="text-muted-foreground">
-                  Add a card to keep your pipeline running once the trial ends. Cancel any time before then and you pay nothing.
+                  {trialExpired
+                    ? "Choose a plan to reactivate your workspace and unlock your included LinkedIn, Instagram, WhatsApp, or Email sender."
+                    : "Go live for $9 today to connect your included LinkedIn, Instagram, WhatsApp, or Email sender and get 7 full days before your plan starts. Cancel in 1 click anytime."}
                 </p>
               </div>
               <div className="flex flex-wrap gap-3">
@@ -170,7 +205,7 @@ export function BillingSettings() {
                   className="bg-amber-600 hover:bg-amber-700 text-white"
                 >
                   {loadingPlan === "yearly" && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
-                  Yearly · $490 (save 39%)
+                  {trialExpired ? "Yearly · $490/yr (save 39%)" : "Go live · $9 today → $490/yr (save 39%)"}
                 </Button>
                 <Button
                   onClick={() => startTrialCheckout("monthly")}
@@ -178,7 +213,7 @@ export function BillingSettings() {
                   variant="outline"
                 >
                   {loadingPlan === "monthly" && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
-                  Monthly · $67
+                  {trialExpired ? "Monthly · $67/mo" : "Go live · $9 today → $67/mo"}
                 </Button>
               </div>
             </div>

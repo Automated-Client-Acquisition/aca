@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Link } from "react-router-dom";
 import type { AiAgent } from "@/hooks/useAiAgents";
@@ -18,8 +18,34 @@ import { useAgentEngine } from "@/hooks/useAgentEngine";
 import { AgentMark, AgentWait } from "@/components/agents/YourAgent";
 import { SIGNAL_LABEL, STEP_META, TRIGGER_LABEL } from "@/components/workflows/steps";
 import { CommentTriggerSettings } from "@/components/workflows/CommentTriggerSettings";
+import { useUnipileAccounts, type UnipileAccount } from "@/hooks/useUnipileAccounts";
+import { useEmailMailboxes } from "@/hooks/useEmailMailboxes";
 
 type Vars = Array<{ group: string; label: string; token: string }>;
+
+function AccountOption({ account, prefix }: { account: UnipileAccount; prefix?: string }) {
+  const [imgFailed, setImgFailed] = useState(false);
+  const label = account.display_name || account.username || account.unipile_account_id;
+  const initials = label.slice(0, 2).toUpperCase();
+  return (
+    <span className="flex items-center gap-2 min-w-0">
+      {account.avatar_url && !imgFailed ? (
+        <img
+          src={account.avatar_url}
+          alt=""
+          referrerPolicy="no-referrer"
+          onError={() => setImgFailed(true)}
+          className="h-5 w-5 shrink-0 rounded-full object-cover ring-1 ring-border"
+        />
+      ) : (
+        <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-muted text-[10px] font-medium text-muted-foreground">
+          {initials}
+        </span>
+      )}
+      <span className="truncate">{prefix ? `${prefix}${label}` : label}</span>
+    </span>
+  );
+}
 
 /** Input or textarea with an "Insert variable" menu that drops {{tokens}} at the cursor. */
 function TemplateField({ value, onChange, vars, multiline, placeholder, label }: { value: string; onChange: (v: string) => void; vars: Vars; multiline?: boolean; placeholder?: string; label?: string }) {
@@ -77,9 +103,13 @@ export type StepTestProps = {
 };
 
 const WRITE_HINT: Record<string, string> = {
-  find_or_create_contact: "creates or finds a contact", update_contact: "changes the contact", add_to_list: "adds to a list",
+  find_or_create_contact: "creates or finds a contact", update_contact: "changes the contact", add_to_list: "adds to a list", add_to_table: "inserts a row in a table",
   enroll_sequence: "enrolls in a sequence", enroll_campaign: "enrolls in an automation", slack: "posts to Slack", http: "calls a URL", delay: "waits",
   reply_to_comment: "replies on LinkedIn", send_dm: "sends a DM",
+  linkedin_visit: "visits a LinkedIn profile", linkedin_like_post: "likes a LinkedIn post", linkedin_comment_post: "comments on a LinkedIn post",
+  linkedin_connect: "sends a LinkedIn invite", linkedin_message: "sends a LinkedIn message",
+  linkedin_accept_request: "accepts a LinkedIn connection request", linkedin_decline_request: "declines a LinkedIn connection request",
+  send_email: "sends an email", instagram_dm: "sends an Instagram DM", whatsapp_message: "sends a WhatsApp message",
 };
 
 function StepTest({ node, t }: { node: WfNode; t: StepTestProps }) {
@@ -138,7 +168,7 @@ function TargetReplyAgent({ kind, target }: { kind: "campaign" | "sequence"; tar
   );
 }
 
-export function StepConfigPanel({ node, onChange, onDelete, onClose, vars, agents, lists, sequences, automations, webhookUrl, test, workflowId, workflowName }: {
+export function StepConfigPanel({ node, onChange, onDelete, onClose, vars, agents, lists, tables, sequences, automations, webhookUrl, test, workflowId, workflowName }: {
   node: WfNode;
   onChange: (patch: Partial<WfNode>) => void;
   onDelete: () => void;
@@ -146,6 +176,7 @@ export function StepConfigPanel({ node, onChange, onDelete, onClose, vars, agent
   vars: Vars;
   agents: AiAgent[];
   lists: Array<{ id: string; name: string }>;
+  tables: Array<{ id: string; name: string }>;
   sequences: OutreachTarget[];
   automations: OutreachTarget[];
   webhookUrl: string;
@@ -156,6 +187,17 @@ export function StepConfigPanel({ node, onChange, onDelete, onClose, vars, agent
   const { data: engineInfo } = useAgentEngine();
   const c = node.config ?? {};
   const set = (patch: Record<string, any>) => onChange({ config: { ...c, ...patch } });
+  const needsUnipile = [
+    "linkedin_visit", "linkedin_like_post", "linkedin_comment_post", "linkedin_if_open_profile", "linkedin_if_connected",
+    "linkedin_connect", "linkedin_message", "linkedin_accept_request", "linkedin_decline_request",
+    "send_email", "instagram_dm", "whatsapp_message",
+  ].includes(node.type) || (node.type === "trigger" && c.trigger_type === "linkedin_connection_request");
+  const unipileAccountsQ = useUnipileAccounts();
+  const mailboxesQ = useEmailMailboxes();
+  const unipileAccounts = needsUnipile
+    ? (unipileAccountsQ.data?.accounts ?? []).filter((a) => a.status === "active" || (c.account_id && a.id === c.account_id))
+    : [];
+  const emailMailboxes = node.type === "send_email" ? (mailboxesQ.data ?? []) : [];
   const meta = STEP_META[node.type];
   const agent = agents.find((a) => a.id === c.agent_id);
   // The research-agent builder opens in a sheet over the editor: new (null id) or editing the picked agent.
@@ -235,7 +277,40 @@ export function StepConfigPanel({ node, onChange, onDelete, onClose, vars, agent
               <CommentTriggerSettings workflowId={workflowId} workflowName={workflowName} watcherId={c.watcher_id}
                 onWatcher={(watcher_id) => set({ trigger_type: "comment_keyword", watcher_id })} />
             )}
-            {(c.trigger_type ?? "manual") === "manual" && <p className="text-xs text-muted-foreground">Runs when you press Test or Run, on a contact you pick.</p>}
+            {c.trigger_type === "linkedin_connection_request" && (() => {
+              const liAccounts = unipileAccounts.filter((a) => a.provider?.toUpperCase() === "LINKEDIN");
+              return (
+                <div className="space-y-2">
+                  <label className="block space-y-1">
+                    <span className="text-xs font-medium text-muted-foreground">Watch LinkedIn account</span>
+                    <Select value={c.account_id || "__any"} onValueChange={(v) => set({ account_id: v === "__any" ? "" : v })}>
+                      <SelectTrigger className="h-8"><SelectValue placeholder="Any connected LinkedIn account" /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="__any">Any connected LinkedIn account</SelectItem>
+                        {liAccounts.map((a) => (
+                          <SelectItem key={a.id} value={a.id}><AccountOption account={a} /></SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </label>
+                  <p className="text-xs text-muted-foreground leading-relaxed">
+                    Checks for new incoming connection requests every 5 minutes once published. Great for adding inbound requests to a table, scoring ICP fit with AI, and automatically accepting or declining.
+                  </p>
+                </div>
+              );
+            })()}
+            {(c.trigger_type ?? "manual") === "manual" && (
+              <p className="text-xs text-muted-foreground leading-relaxed">
+                Runs automatically whenever a table's <strong>Send to automation</strong> column sends a row here (including new rows on auto-run), or when you press Test / Run manually. Steps can reference any table column as <code className="rounded bg-muted px-1 py-0.5 text-[11px]">{"{{trigger.row.<column>}}"}</code>.
+              </p>
+            )}
+            <div className="flex items-center justify-between rounded-md border px-2.5 py-2">
+              <div>
+                <span className="block text-xs font-medium">Stop on reply</span>
+                <span className="block text-[11px] text-muted-foreground">Stops remaining LinkedIn &amp; email follow-ups if the contact replies on any channel</span>
+              </div>
+              <Switch checked={c.stop_on_reply !== false} onCheckedChange={(stop_on_reply) => set({ stop_on_reply })} />
+            </div>
           </>
         )}
 
@@ -331,8 +406,17 @@ export function StepConfigPanel({ node, onChange, onDelete, onClose, vars, agent
               <div key={i} className="space-y-1.5 rounded-md border p-2">
                 <div className="flex items-center gap-1">
                   <Select value={r.left ? `{{${String(r.left).replace(/^\{\{|\}\}$/g, "")}}}` : ""} onValueChange={(v) => set({ rules: c.rules.map((x: any, j: number) => (j === i ? { ...x, left: v.replace(/^\{\{|\}\}$/g, "") } : x)) })}>
-                    <SelectTrigger className="h-8 flex-1"><SelectValue placeholder="Pick a value" /></SelectTrigger>
-                    <SelectContent>{vars.map((v) => <SelectItem key={v.token} value={v.token}>{v.group} · {v.label}</SelectItem>)}</SelectContent>
+                    <SelectTrigger className="h-8 flex-1"><SelectValue placeholder="Pick a field" /></SelectTrigger>
+                    <SelectContent>
+                      {[...new Set(vars.map((v) => v.group))].map((g) => (
+                        <SelectGroup key={g}>
+                          <SelectLabel className="text-[11px] font-medium text-muted-foreground">{g}</SelectLabel>
+                          {vars.filter((v) => v.group === g).map((v) => (
+                            <SelectItem key={v.token} value={v.token}>{v.label}</SelectItem>
+                          ))}
+                        </SelectGroup>
+                      ))}
+                    </SelectContent>
                   </Select>
                   <Button variant="ghost" size="icon" className="h-8 w-8" aria-label="Remove rule" onClick={() => set({ rules: c.rules.filter((_: unknown, j: number) => j !== i) })}><X className="h-3.5 w-3.5" /></Button>
                 </div>
@@ -352,13 +436,71 @@ export function StepConfigPanel({ node, onChange, onDelete, onClose, vars, agent
           </>
         )}
 
-        {node.type === "delay" && (
-          <label className="block space-y-1">
-            <span className="text-xs font-medium text-muted-foreground">Wait (minutes)</span>
-            <Input type="number" min={1} max={10080} value={c.minutes ?? 60} onChange={(e) => set({ minutes: Number(e.target.value) })} className="h-8 w-32" />
-            <span className="block text-xs text-muted-foreground">Up to 7 days. The run pauses and resumes on its own.</span>
-          </label>
-        )}
+        {node.type === "delay" && (() => {
+          const totalMin = Math.max(1, Number(c.minutes) || 60);
+          const inferredUnit: "minutes" | "hours" | "days" =
+            c.unit === "days" || c.unit === "hours" || c.unit === "minutes"
+              ? c.unit
+              : totalMin % 1440 === 0
+                ? "days"
+                : totalMin % 60 === 0
+                  ? "hours"
+                  : "minutes";
+          const factor = inferredUnit === "days" ? 1440 : inferredUnit === "hours" ? 60 : 1;
+          const displayVal = Math.max(1, Math.round(totalMin / factor));
+          const maxForUnit = inferredUnit === "days" ? 30 : inferredUnit === "hours" ? 720 : 43200;
+          const setDuration = (val: number, unit: "minutes" | "hours" | "days") => {
+            const mult = unit === "days" ? 1440 : unit === "hours" ? 60 : 1;
+            const mins = Math.min(43200, Math.max(1, Math.round(val) * mult));
+            set({ minutes: mins, unit });
+          };
+          return (
+            <div className="space-y-2">
+              <span className="block text-xs font-medium text-muted-foreground">Wait duration</span>
+              <div className="flex items-center gap-2">
+                <Input
+                  type="number"
+                  min={1}
+                  max={maxForUnit}
+                  value={displayVal}
+                  onChange={(e) => setDuration(Number(e.target.value) || 1, inferredUnit)}
+                  className="h-8 w-24"
+                />
+                <Select value={inferredUnit} onValueChange={(u) => setDuration(displayVal, u as "minutes" | "hours" | "days")}>
+                  <SelectTrigger className="h-8 w-28"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="minutes">Minutes</SelectItem>
+                    <SelectItem value="hours">Hours</SelectItem>
+                    <SelectItem value="days">Days</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {([
+                  { label: "15m", val: 15, unit: "minutes" },
+                  { label: "4h", val: 4, unit: "hours" },
+                  { label: "1d", val: 1, unit: "days" },
+                  { label: "3d", val: 3, unit: "days" },
+                  { label: "7d", val: 7, unit: "days" },
+                ] as const).map((p) => (
+                  <button
+                    key={p.label}
+                    type="button"
+                    onClick={() => setDuration(p.val, p.unit)}
+                    className={`rounded-full border px-2.5 py-0.5 text-xs ${
+                      displayVal === p.val && inferredUnit === p.unit
+                        ? "border-primary bg-primary/10 text-foreground"
+                        : "text-muted-foreground hover:bg-muted"
+                    }`}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+              <span className="block text-xs text-muted-foreground">Up to 30 days. The run pauses and resumes on its own.</span>
+            </div>
+          );
+        })()}
 
         {(node.type === "find_or_create_contact" || node.type === "update_contact") && (
           <>
@@ -508,6 +650,277 @@ export function StepConfigPanel({ node, onChange, onDelete, onClose, vars, agent
             <p className="text-xs text-muted-foreground">LinkedIn only: Instagram comments are skipped by this step. Each comment gets one reply.</p>
           </>
         )}
+
+        {(node.type === "linkedin_visit" || node.type === "linkedin_like_post" || node.type === "linkedin_comment_post" || node.type === "linkedin_if_open_profile" || node.type === "linkedin_if_connected" || node.type === "linkedin_connect" || node.type === "linkedin_message" || node.type === "linkedin_accept_request" || node.type === "linkedin_decline_request") && (() => {
+          const accounts = unipileAccounts.filter((a) => a.provider?.toUpperCase() === "LINKEDIN");
+          return (
+            <>
+              <label className="block space-y-1">
+                <span className="text-xs font-medium text-muted-foreground">LinkedIn account</span>
+                <Select value={c.account_id || "__auto"} onValueChange={(v) => set({ account_id: v === "__auto" ? "" : v })}>
+                  <SelectTrigger className="h-8"><SelectValue placeholder="First connected LinkedIn account" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__auto">
+                      {accounts[0] ? <AccountOption account={accounts[0]} prefix="Auto · " /> : "Auto (first active LinkedIn account)"}
+                    </SelectItem>
+                    {accounts.map((a) => (
+                      <SelectItem key={a.id} value={a.id}><AccountOption account={a} /></SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                {accounts.length === 0 && (
+                  <p className="text-xs text-amber-600">No LinkedIn account connected. <Link to="/settings?tab=senders" className="underline">Connect one</Link></p>
+                )}
+              </label>
+              {node.type === "linkedin_visit" ? (
+                <p className="text-xs text-muted-foreground">
+                  Views the contact's LinkedIn profile so your name shows up in their notifications before you connect or message. Chain a <strong>Wait</strong> step (e.g. 24h) after this for a natural warmup sequence.
+                </p>
+              ) : node.type === "linkedin_like_post" ? (
+                <>
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="block space-y-1">
+                      <span className="text-xs font-medium text-muted-foreground">Reaction</span>
+                      <Select value={c.reaction ?? "like"} onValueChange={(reaction) => set({ reaction })}>
+                        <SelectTrigger className="h-8"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="like">Like</SelectItem>
+                          <SelectItem value="insightful">Insightful</SelectItem>
+                          <SelectItem value="celebrate">Celebrate</SelectItem>
+                          <SelectItem value="support">Support</SelectItem>
+                          <SelectItem value="love">Love</SelectItem>
+                          <SelectItem value="funny">Funny</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-xs font-medium text-muted-foreground">Max post age (days)</span>
+                      <Input
+                        type="number"
+                        min={1}
+                        max={365}
+                        value={c.max_age_days ?? 30}
+                        onChange={(e) => set({ max_age_days: Math.max(1, Number(e.target.value) || 30) })}
+                        className="h-8 text-xs"
+                      />
+                    </label>
+                  </div>
+                  <p className="text-xs text-muted-foreground leading-relaxed">
+                    Finds the contact's most recent LinkedIn post and reacts to it (skips cleanly if they haven't posted within the window). Outputs <code className="rounded bg-muted px-1">post_text</code> &amp; <code className="rounded bg-muted px-1">post_id</code> so an AI step can draft a tailored comment next.
+                  </p>
+                </>
+              ) : node.type === "linkedin_comment_post" ? (
+                <>
+                  <TemplateField
+                    label="Comment"
+                    value={c.comment ?? ""}
+                    onChange={(comment) => set({ comment })}
+                    vars={vars}
+                    multiline
+                    placeholder="Great point on {{contact.company}}, {{contact.first_name}} — or insert an AI step output"
+                  />
+                  <TemplateField
+                    label="Specific post ID (optional — defaults to latest post)"
+                    value={c.post_id ?? ""}
+                    onChange={(post_id) => set({ post_id })}
+                    vars={vars}
+                    placeholder="Leave blank for latest post, or use {{like_step.post_id}}"
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    Comments on the contact's latest LinkedIn post (within 30 days) or the specific post ID above. Skips cleanly if they haven't posted recently.
+                  </p>
+                </>
+              ) : node.type === "linkedin_if_open_profile" ? (
+                <p className="text-xs text-muted-foreground leading-relaxed">
+                  Checks live whether the contact has <strong>Open Profile</strong> enabled on LinkedIn.<br />
+                  <strong className="text-emerald-600">yes</strong> → send a free InMail via <strong>LinkedIn message</strong> (toggle InMail on) without needing to connect.<br />
+                  <strong className="text-rose-600">no</strong> → run your normal profile visit + connection request flow.
+                </p>
+              ) : node.type === "linkedin_if_connected" ? (
+                <>
+                  <label className="block space-y-1">
+                    <span className="text-xs font-medium text-muted-foreground">Wait up to (days)</span>
+                    <Input
+                      type="number"
+                      min={0}
+                      max={60}
+                      value={c.wait_days ?? 7}
+                      onChange={(e) => set({ wait_days: Math.max(0, Math.min(60, Number(e.target.value) || 0)) })}
+                      className="h-8 text-xs"
+                    />
+                    <span className="block text-[11px] text-muted-foreground">0 = check immediately. Otherwise checks every 6 hours and moves to <strong>yes</strong> as soon as they accept.</span>
+                  </label>
+                  {(Number(c.wait_days ?? 7) > 0) && (
+                    <div className="flex items-center justify-between rounded-md border px-2.5 py-2">
+                      <div>
+                        <span className="block text-xs font-medium">Withdraw invite if not accepted</span>
+                        <span className="block text-[11px] text-muted-foreground">Cancels the pending request when the time window expires</span>
+                      </div>
+                      <Switch checked={c.withdraw_on_timeout !== false} onCheckedChange={(withdraw_on_timeout) => set({ withdraw_on_timeout })} />
+                    </div>
+                  )}
+                  <p className="text-xs text-muted-foreground leading-relaxed">
+                    <strong className="text-emerald-600">yes</strong> → accepted (send LinkedIn message).<br />
+                    <strong className="text-rose-600">no</strong> → not accepted after the window (click the <strong>no</strong> + button → <strong>Route to existing step</strong> to jump into your email or InMail branch).
+                  </p>
+                </>
+              ) : node.type === "linkedin_accept_request" ? (
+                <p className="text-xs text-muted-foreground leading-relaxed">
+                  Accepts the incoming LinkedIn connection request (uses the trigger's request automatically, or matches by the contact's LinkedIn URL). Chain a <strong>Wait</strong> + <strong>LinkedIn message</strong> after this to send a welcome DM.
+                </p>
+              ) : node.type === "linkedin_decline_request" ? (
+                <p className="text-xs text-muted-foreground leading-relaxed">
+                  Declines the incoming LinkedIn connection request when the sender doesn't match your ICP.
+                </p>
+              ) : node.type === "linkedin_connect" ? (
+                <>
+                  <TemplateField
+                    label="Connection note (optional, max 300 chars)"
+                    value={c.note ?? ""}
+                    onChange={(note) => set({ note })}
+                    vars={vars}
+                    multiline
+                    placeholder="Hey {{contact.first_name}}, saw your comment — would love to connect."
+                  />
+                  <p className="text-xs text-muted-foreground">Sends a LinkedIn connection request to the contact's LinkedIn URL. Skips automatically if the contact has no LinkedIn URL.</p>
+                </>
+              ) : (
+                <>
+                  <div className="flex items-center justify-between rounded-md border px-2.5 py-2">
+                    <div>
+                      <span className="block text-xs font-medium">Send as InMail (Open Profile)</span>
+                      <span className="block text-[11px] text-muted-foreground">Free message without connecting when Open Profile is on</span>
+                    </div>
+                    <Switch checked={!!c.inmail} onCheckedChange={(inmail) => set({ inmail })} />
+                  </div>
+                  {c.inmail && (
+                    <TemplateField
+                      label="InMail subject (optional)"
+                      value={c.subject ?? ""}
+                      onChange={(subject) => set({ subject })}
+                      vars={vars}
+                      placeholder="Quick question, {{contact.first_name}}"
+                    />
+                  )}
+                  <TemplateField
+                    label="Message"
+                    value={c.message ?? ""}
+                    onChange={(message) => set({ message })}
+                    vars={vars}
+                    multiline
+                    placeholder="Hey {{contact.first_name}}, saw you commented on {{trigger.row.engaged_with}}'s post..."
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    {c.inmail
+                      ? "Sends a LinkedIn InMail (free on Open Profiles). Pair with an If Open Profile check upstream."
+                      : "Sends a LinkedIn DM to the contact. Pair with an If LinkedIn connected check after a Wait step."}
+                  </p>
+                </>
+              )}
+            </>
+          );
+        })()}
+
+        {node.type === "add_to_table" && (
+          <>
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-muted-foreground">Table</span>
+              <Select value={c.table_id ?? ""} onValueChange={(table_id) => set({ table_id })}>
+                <SelectTrigger className="h-8"><SelectValue placeholder="Pick a table" /></SelectTrigger>
+                <SelectContent>
+                  {tables.map((t) => <SelectItem key={t.id} value={t.id}>{t.name}</SelectItem>)}
+                </SelectContent>
+              </Select>
+              {tables.length === 0 && (
+                <p className="text-xs text-muted-foreground">No tables yet. Create one under Tables first.</p>
+              )}
+            </label>
+            <p className="text-xs text-muted-foreground leading-relaxed">
+              Upserts a row into the selected table with the contact's name, LinkedIn URL, email, headline, company, and invitation note (if triggered by a connection request).
+            </p>
+          </>
+        )}
+
+        {node.type === "send_email" && (() => {
+          const unipileEmailAccounts = unipileAccounts.filter((a) => ["GOOGLE", "OUTLOOK", "MAIL", "EMAIL"].includes(a.provider?.toUpperCase() ?? ""));
+          return (
+            <>
+              <label className="block space-y-1">
+                <span className="text-xs font-medium text-muted-foreground">From mailbox</span>
+                <Select value={c.sender_id || "__auto"} onValueChange={(v) => set({ sender_id: v === "__auto" ? "" : v })}>
+                  <SelectTrigger className="h-8"><SelectValue placeholder="Auto (first active mailbox)" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__auto">Auto (first active mailbox)</SelectItem>
+                    {emailMailboxes.map((mb) => (
+                      <SelectItem key={`mailbox:${mb.id}`} value={`mailbox:${mb.id}`}>{mb.email_address}</SelectItem>
+                    ))}
+                    {unipileEmailAccounts.map((a) => (
+                      <SelectItem key={`unipile:${a.id}`} value={`unipile:${a.id}`}><AccountOption account={a} /></SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                {emailMailboxes.length === 0 && unipileEmailAccounts.length === 0 && (
+                  <p className="text-xs text-amber-600">No email mailbox connected. <Link to="/settings?tab=email" className="underline">Connect one</Link></p>
+                )}
+              </label>
+              <TemplateField label="Subject" value={c.subject ?? ""} onChange={(subject) => set({ subject })} vars={vars} placeholder="Quick question, {{contact.first_name}}" />
+              <TemplateField label="Body" value={c.body ?? ""} onChange={(body) => set({ body })} vars={vars} multiline placeholder="Hi {{contact.first_name}},\n\nSaw your comment on..." />
+              <p className="text-xs text-muted-foreground">Sends directly to the contact's Email. Skips automatically if the contact has no email address.</p>
+            </>
+          );
+        })()}
+
+        {node.type === "instagram_dm" && (() => {
+          const accounts = unipileAccounts.filter((a) => a.provider?.toUpperCase() === "INSTAGRAM");
+          return (
+            <>
+              <label className="block space-y-1">
+                <span className="text-xs font-medium text-muted-foreground">Instagram sender</span>
+                <Select value={c.account_id || "__auto"} onValueChange={(v) => set({ account_id: v === "__auto" ? "" : v })}>
+                  <SelectTrigger className="h-8"><SelectValue placeholder="Auto (first active Instagram account)" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__auto">
+                      {accounts[0] ? <AccountOption account={accounts[0]} prefix="Auto · " /> : "Auto (first active Instagram account)"}
+                    </SelectItem>
+                    {accounts.map((a) => (
+                      <SelectItem key={a.id} value={a.id}><AccountOption account={a} /></SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                {accounts.length === 0 && (
+                  <p className="text-xs text-amber-600">No Instagram account connected. <Link to="/settings?tab=senders" className="underline">Connect one</Link></p>
+                )}
+              </label>
+              <TemplateField label="Instagram DM" value={c.message ?? ""} onChange={(message) => set({ message })} vars={vars} multiline placeholder="Hey {{contact.first_name}}..." />
+            </>
+          );
+        })()}
+
+        {node.type === "whatsapp_message" && (() => {
+          const accounts = unipileAccounts.filter((a) => a.provider?.toUpperCase() === "WHATSAPP");
+          return (
+            <>
+              <label className="block space-y-1">
+                <span className="text-xs font-medium text-muted-foreground">WhatsApp sender</span>
+                <Select value={c.account_id || "__auto"} onValueChange={(v) => set({ account_id: v === "__auto" ? "" : v })}>
+                  <SelectTrigger className="h-8"><SelectValue placeholder="Auto (first active WhatsApp account)" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__auto">
+                      {accounts[0] ? <AccountOption account={accounts[0]} prefix="Auto · " /> : "Auto (first active WhatsApp account)"}
+                    </SelectItem>
+                    {accounts.map((a) => (
+                      <SelectItem key={a.id} value={a.id}><AccountOption account={a} /></SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                {accounts.length === 0 && (
+                  <p className="text-xs text-amber-600">No WhatsApp account connected. <Link to="/settings?tab=senders" className="underline">Connect one</Link></p>
+                )}
+              </label>
+              <TemplateField label="WhatsApp message" value={c.message ?? ""} onChange={(message) => set({ message })} vars={vars} multiline placeholder="Hey {{contact.first_name}}..." />
+            </>
+          );
+        })()}
 
         {node.type === "send_dm" && (
           <>

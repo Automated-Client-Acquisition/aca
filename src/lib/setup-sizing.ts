@@ -53,11 +53,11 @@ export const DEFAULT_LINKEDIN_ASSUMPTIONS: LinkedinAssumptions = {
 };
 
 export const MIN_EMAIL_DOMAINS = 30;
-export const INBOXES_PER_TENANT = 50;
+export const INBOXES_PER_TENANT = 100;
 export const SENDS_PER_INBOX = 5;
 export const SENDS_PER_TENANT = INBOXES_PER_TENANT * SENDS_PER_INBOX;
 export const LINKEDIN_INVITES_PER_SENDER = 10;
-export const TENANT_PRICE_MONTHLY = 9.7;
+export const TENANT_PRICE_MONTHLY = 12.5;
 export const TENANT_MONTHLY_RATE = `$${TENANT_PRICE_MONTHLY.toFixed(2)}/month`;
 
 // A rate of 0 would mean no volume is ever enough; floor each at 0.1%.

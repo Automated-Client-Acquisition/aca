@@ -8,7 +8,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.81.1';
 import { isServiceRoleRequest } from '../_shared/org-access.ts';
 import { APP_URL, fromAddress } from "../_shared/site-config.ts";
 
-const FROM = Deno.env.get('ONBOARDING_DRIP_FROM') || fromAddress("cedric");
+const FROM = Deno.env.get('ONBOARDING_DRIP_FROM') || fromAddress("team");
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });

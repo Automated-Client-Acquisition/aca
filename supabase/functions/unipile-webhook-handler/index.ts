@@ -1,12 +1,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient, SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.81.1";
 import { decryptApiKey } from '../_shared/unipile-client.ts';
-import { chatbotModel } from '../_shared/default-models.ts';
-import { isOllamaModel } from '../_shared/llm-client.ts';
-import {
-  generateInitialAiMessage,
-  buildChatbotSystemPrompt,
-} from '../_shared/icp-scorer.ts';
+import { buildChatbotSystemPrompt } from '../_shared/icp-scorer.ts';
 import { buildLeadDmMessage } from '../_shared/lead-magnet-link.ts';
 import { findNodeById, getNextNode, WorkflowNode, WorkflowEdge } from '../_shared/workflow-utils.ts';
 import { classifyReply, buildConversationThreadContext, setConversationIntentIfLatest } from '../_shared/reply-classifier.ts';
@@ -197,12 +192,13 @@ async function processWebhookEvent(
       if (newConnectionId) {
         console.log(`[Unipile Webhook] New connection detected: ${newConnectionId}`);
 
-        const deliveredCount = await processNewConnection(
-          supabase,
-          newConnectionId,
-          organizationId,
-          accountId
-        );
+        // A provider event can update lead-magnet delivery only after verification.
+        // Leave unverified events to the existing polling fallback.
+        const deliveredCount = verifiedSource
+          ? await processNewConnection(supabase, String(newConnectionId), organizationId, accountId,
+              typeof (payload as Record<string, unknown>).v2_relation_created_at === 'string'
+                ? String((payload as Record<string, unknown>).v2_relation_created_at) : null)
+          : 0;
 
         console.log(`[Unipile Webhook] Delivered ${deliveredCount} lead magnets`);
 
@@ -1169,300 +1165,111 @@ async function processNewConnection(
   supabase: SupabaseClient,
   connectionUserId: string,
   organizationId: string | null,
-  accountId: string | null
+  accountId: string | null,
+  v2RelationCreatedAt: string | null
 ): Promise<number> {
-  // Build query for pending leads (include ICP and brand voice for AI chatbot)
-  let query = supabase
-    .from('unipile_leads')
-    .select(`
-      *,
-      campaign:unipile_campaigns(
-        *,
-        account:unipile_accounts(*),
-        icp:library_icps(*),
-        brand_voice:library_brand_voices(*)
-      )
-    `)
-    .eq('commenter_id', connectionUserId)
-    .eq('status', 'awaiting_connection');
+  if (!organizationId || !accountId || !connectionUserId) return 0;
+  const { data: account, error: accountError } = await supabase.from('unipile_accounts')
+    .select('id,status,provider,organization_id').eq('id', accountId).eq('organization_id', organizationId)
+    .eq('provider', 'LINKEDIN').eq('status', 'active').maybeSingle();
+  if (accountError || !account) return 0;
 
-  // If we know the organization, filter by it for efficiency
-  if (organizationId) {
-    query = query.eq('organization_id', organizationId);
-  }
+  const { data: pendingLeads, error: leadsError } = await supabase.from('unipile_leads')
+    .select('*, campaign:unipile_campaigns(*, brand_voice:library_brand_voices(*))')
+    .eq('organization_id', organizationId).eq('sender_account_id', accountId)
+    .eq('commenter_id', connectionUserId).eq('status', 'awaiting_connection');
+  if (leadsError) throw leadsError;
 
-  if (accountId) {
-    query = query.eq('sender_account_id', accountId);
-  }
-
-  const { data: pendingLeads, error: leadsError } = await query;
-
-  if (leadsError) {
-    console.error('[Unipile Webhook] Failed to fetch pending leads:', leadsError);
-    return 0;
-  }
-
-  if (!pendingLeads || pendingLeads.length === 0) {
-    console.log(`[Unipile Webhook] No pending leads for connection ${connectionUserId}`);
-    return 0;
-  }
-
-  console.log(`[Unipile Webhook] Found ${pendingLeads.length} pending leads`);
-
-  let deliveredCount = 0;
-
-  for (const lead of pendingLeads) {
+  let queued = 0;
+  for (const lead of pendingLeads ?? []) {
     const campaign = lead.campaign;
-    if (!campaign) {
-      console.log(`[Unipile Webhook] Lead ${lead.id} has no campaign, skipping`);
-      continue;
-    }
-
-    if (!campaign.auto_send_on_connection) {
-      console.log(`[Unipile Webhook] Campaign ${campaign.id} has auto_send_on_connection disabled`);
-      continue;
-    }
-
-    if (!campaign.is_active) {
-      console.log(`[Unipile Webhook] Campaign ${campaign.id} is not active`);
-      continue;
-    }
-
-    const account = campaign.account;
-    if (!account || account.status !== 'active') {
-      console.log(`[Unipile Webhook] Account for campaign ${campaign.id} is not active`);
-      continue;
-    }
-
+    if (!campaign?.is_active || !campaign.auto_send_on_connection ||
+        campaign.organization_id !== organizationId || lead.dm_sent_at) continue;
     try {
-      const dmDelaySeconds = campaign.dm_delay_seconds || 10; // Shorter delay for connection-triggered
-      const scheduledFor = new Date(Date.now() + dmDelaySeconds * 1000).toISOString();
-      const firstName = (lead.commenter_name || '').split(' ')[0] || 'there';
+      // Respect any earlier queue row (including legacy random ids or failed attempts).
+      const { count, error: historyError } = await supabase.from('unipile_message_queue')
+        .select('id', { count: 'exact', head: true }).eq('organization_id', organizationId).eq('lead_id', lead.id);
+      if (historyError) continue;
+      if (count !== 0) {
+        // Never insert another row. Only a fresh, authenticated v2 relation can resume a held
+        // exact preflight-only job; missing/stale timestamps leave it to the poller.
+        if (lead.dm_error === 'Awaiting verified LinkedIn connection (preflight only)' &&
+            v2RelationCreatedAt && Number.isFinite(Date.parse(v2RelationCreatedAt))) {
+          const { data: resumed, error: resumeError } = await supabase.rpc('aca_v2_magnet_connection_transition', {
+            p_action: 'resume', p_org: organizationId, p_lead: lead.id,
+            p_sender: accountId, p_member: connectionUserId, p_source: 'webhook',
+            p_evidence_at: v2RelationCreatedAt,
+          });
+          if (resumeError) console.error('[Unipile Webhook] Could not resume held magnet:', resumeError.message);
+          if (resumed === true) queued++;
+        }
+        continue;
+      }
 
-      // Check if AI chatbot is enabled for this campaign
-      let usedAiChatbot = false;
+      const scheduledFor = new Date(Date.now() + (campaign.dm_delay_seconds || 10) * 1000).toISOString();
+      const message = buildLeadDmMessage({
+        template: campaign.dm_template,
+        commenterName: lead.commenter_name,
+        matchedKeyword: lead.matched_keyword,
+        leadId: lead.id,
+        leadMagnetUrl: campaign.lead_magnet_url,
+        landingPageUrl: campaign.landing_page_url,
+        supabaseUrl: Deno.env.get('SUPABASE_URL')!,
+      });
+      if (!message.trim()) continue;
+
+      // Same id as the polling fallback. Exactly one winner can queue the opening.
+      const { error: queueError } = await supabase.from('unipile_message_queue').insert({
+        id: lead.id, lead_id: lead.id, campaign_id: campaign.id, account_id: account.id,
+        organization_id: organizationId, recipient_platform_id: connectionUserId,
+        recipient_name: lead.commenter_name, message_text: message, scheduled_for: scheduledFor, status: 'pending',
+      });
+      if (queueError?.code === '23505') continue;
+      if (queueError) throw queueError;
+      queued++;
+
+      // Deliver the promised resource first. If configured, seed AI with the exact opening;
+      // this does not produce or enqueue a second message, and AI handles inbound replies only.
+      let ai = false;
       if (campaign.ai_chatbot_enabled && campaign.ai_chatbot_instructions) {
-        try {
-          usedAiChatbot = await initiateAiChatbotFromWebhook(
-            supabase, lead, campaign, scheduledFor
-          );
-        } catch (aiErr) {
-          console.error(`[Unipile Webhook] AI chatbot initiation failed, falling back to template:`, aiErr);
-        }
-      }
-
-      if (!usedAiChatbot) {
-        // Fall back to static template DM
-        const dmMessage = buildLeadDmMessage({
-          template: campaign.dm_template,
-          commenterName: lead.commenter_name || firstName,
-          matchedKeyword: lead.matched_keyword || '',
-          leadId: lead.id,
-          leadMagnetUrl: campaign.lead_magnet_url,
-          landingPageUrl: campaign.landing_page_url,
-          supabaseUrl: Deno.env.get('SUPABASE_URL')!,
+        const { error: conversationError } = await supabase.from('ai_chatbot_conversations').insert({
+          organization_id: organizationId, campaign_id: campaign.id, lead_id: lead.id, status: 'active', turn_count: 1,
+          max_turns: campaign.ai_chatbot_max_turns ?? 10,
+          system_prompt: buildChatbotSystemPrompt({
+            commenterName: lead.commenter_name || 'there', commenterHeadline: lead.commenter_headline || null,
+            commentText: lead.comment_text || '', icpScore: lead.icp_score ?? 50,
+            icpReasoning: lead.icp_score_reasoning ?? 'No ICP scoring performed',
+            chatbotInstructions: campaign.ai_chatbot_instructions, brandVoice: campaign.brand_voice ?? null,
+          }),
+          conversation_history: [{ role: 'assistant', content: message, timestamp: new Date().toISOString() }],
+          lead_context: { commenterName: lead.commenter_name, commentText: lead.comment_text, icpScore: lead.icp_score },
+          total_input_tokens: 0, total_output_tokens: 0, last_ai_response_at: new Date().toISOString(),
         });
-
-        if (!dmMessage.trim()) {
-          console.error(`[Unipile Webhook] Empty DM message for lead ${lead.id}, skipping`);
-          continue;
-        }
-
-        const { error: queueError } = await supabase
-          .from('unipile_message_queue')
-          .insert({
-            campaign_id: campaign.id,
-            lead_id: lead.id,
-            account_id: account.id,
-            organization_id: campaign.organization_id,
-            recipient_platform_id: connectionUserId,
-            recipient_name: lead.commenter_name,
-            message_text: dmMessage,
-            scheduled_for: scheduledFor,
-            status: 'pending',
-          });
-
-        if (queueError) {
-          console.error(`[Unipile Webhook] Failed to queue DM for lead ${lead.id}:`, queueError);
-          continue;
-        }
+        ai = !conversationError;
       }
 
-      // Update lead status
-      await supabase
-        .from('unipile_leads')
-        .update({
-          status: usedAiChatbot ? 'ai_chatting' : 'pending',
-          is_connected: true,
-          connection_detected_at: new Date().toISOString(),
-          connection_source: 'webhook',
-          ...(usedAiChatbot ? { ai_conversation_active: true, ai_conversation_turn_count: 1 } : {}),
-        })
-        .eq('id', lead.id);
+      const { error: evidenceError } = await supabase.from('unipile_leads').update({
+        status: ai ? 'ai_chatting' : 'pending', is_connected: true,
+        connection_detected_at: new Date().toISOString(), connection_source: 'webhook',
+        ...(ai ? { ai_conversation_active: true, ai_conversation_turn_count: 1 } : {}),
+      }).eq('organization_id', organizationId).eq('id', lead.id).eq('status', 'awaiting_connection');
+      if (evidenceError) console.error('[Unipile Webhook] Could not record accepted connection:', evidenceError.message);
 
-      deliveredCount++;
-      console.log(`[Unipile Webhook] Queued DM for lead ${lead.id}`);
-
-      // Notify webhook if configured
       if (campaign.webhook_url) {
-        try {
-          await fetch(campaign.webhook_url, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              event: 'connection_detected',
-              lead_id: lead.id,
-              campaign_id: campaign.id,
-              campaign_name: campaign.name,
-              commenter_id: connectionUserId,
-              commenter_name: lead.commenter_name,
-              matched_keyword: lead.matched_keyword,
-              dm_scheduled_for: scheduledFor,
-              timestamp: new Date().toISOString(),
-            }),
-          });
-        } catch (webhookError) {
-          console.error(`[Unipile Webhook] Failed to notify webhook:`, webhookError);
-        }
+        await fetch(campaign.webhook_url, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            event: 'connection_detected', lead_id: lead.id, campaign_id: campaign.id, campaign_name: campaign.name,
+            commenter_id: connectionUserId, commenter_name: lead.commenter_name, matched_keyword: lead.matched_keyword,
+            dm_scheduled_for: scheduledFor, timestamp: new Date().toISOString(),
+          }),
+        });
       }
-
     } catch (error) {
-      console.error(`[Unipile Webhook] Failed to process lead ${lead.id}:`, error);
+      console.error('[Unipile Webhook] Could not complete lead magnet processing:', error);
     }
   }
-
-  return deliveredCount;
-}
-
-/**
- * Initiate an AI chatbot conversation for a lead from the webhook handler.
- * Returns true if AI chatbot was successfully started, false to fall back to template.
- */
-async function initiateAiChatbotFromWebhook(
-  supabase: SupabaseClient,
-  lead: Record<string, unknown>,
-  campaign: Record<string, unknown>,
-  scheduledFor: string,
-): Promise<boolean> {
-  const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
-
-  // Get OpenRouter API key
-  const { data: apiKeyData } = await supabase
-    .from('api_keys')
-    .select('key_encrypted')
-    .eq('organization_id', campaign.organization_id)
-    .eq('provider', 'openrouter')
-    .single();
-
-  const chatbotModelIsOllama = isOllamaModel(campaign.ai_chatbot_model as string | undefined);
-  if (!apiKeyData && !chatbotModelIsOllama) {
-    console.warn('[Unipile Webhook] No OpenRouter API key, falling back to template');
-    return false;
-  }
-
-  const encKey = Deno.env.get('ENCRYPTION_KEY')!;
-  const openRouterKey = apiKeyData ? await decryptApiKey(apiKeyData.key_encrypted, encKey) : '';
-
-  const commenterName = String(lead.commenter_name || 'there');
-  const commentText = String(lead.comment_text || '');
-  const icpScore = (lead.icp_score as number) ?? 50;
-  const icpReasoning = (lead.icp_score_reasoning as string) ?? 'No ICP scoring performed';
-
-  // Brand voice from joined relation
-  const brandVoice = campaign.brand_voice as {
-    tone: string | null;
-    personality: string | null;
-    writing_examples: string[] | null;
-  } | null;
-
-  const systemPrompt = buildChatbotSystemPrompt({
-    commenterName,
-    commenterHeadline: null, // Not available from lead record
-    commentText,
-    icpScore,
-    icpReasoning,
-    chatbotInstructions: (campaign.ai_chatbot_instructions as string) || 'Be helpful and guide the conversation.',
-    brandVoice,
-  });
-
-  const aiModel = chatbotModel(campaign.ai_chatbot_model as string | null);
-  const { message: initialMessage, inputTokens, outputTokens } = await generateInitialAiMessage(
-    {
-      commenterName,
-      commenterHeadline: null,
-      commentText,
-      icpScore,
-      icpReasoning,
-      chatbotInstructions: (campaign.ai_chatbot_instructions as string) || 'Be helpful and guide the conversation.',
-      brandVoice,
-    },
-    openRouterKey,
-    aiModel,
-    supabaseUrl,
-    { supabase, organizationId: campaign.organization_id as string },
-  );
-
-  // Create ai_chatbot_conversations record BEFORE queueing the message
-  // so the conversation exists when the message processor runs
-  const { error: convError } = await supabase
-    .from('ai_chatbot_conversations')
-    .insert({
-      organization_id: campaign.organization_id,
-      campaign_id: campaign.id,
-      lead_id: lead.id,
-      status: 'active',
-      turn_count: 1,
-      max_turns: (campaign.ai_chatbot_max_turns as number) ?? 10,
-      system_prompt: systemPrompt,
-      conversation_history: [
-        { role: 'assistant', content: initialMessage, timestamp: new Date().toISOString() },
-      ],
-      lead_context: {
-        commenterName,
-        commentText,
-        icpScore,
-        icpReasoning,
-      },
-      total_input_tokens: inputTokens,
-      total_output_tokens: outputTokens,
-      last_ai_response_at: new Date().toISOString(),
-    });
-
-  if (convError) {
-    console.error(`[Unipile Webhook] Failed to create AI conversation:`, convError);
-    return false;
-  }
-
-  // Queue the AI message
-  const account = campaign.account as { id: string };
-  const { error: queueError } = await supabase
-    .from('unipile_message_queue')
-    .insert({
-      campaign_id: campaign.id,
-      lead_id: lead.id,
-      account_id: account.id,
-      organization_id: campaign.organization_id,
-      recipient_platform_id: lead.commenter_id,
-      recipient_name: commenterName,
-      message_text: initialMessage,
-      scheduled_for: scheduledFor,
-      status: 'pending',
-    });
-
-  if (queueError) {
-    console.error(`[Unipile Webhook] Failed to queue AI message:`, queueError);
-    // Conversation was created but message failed to queue — mark conversation as error
-    await supabase
-      .from('ai_chatbot_conversations')
-      .update({ status: 'error' })
-      .eq('lead_id', lead.id)
-      .eq('campaign_id', campaign.id)
-      .eq('status', 'active');
-    return false;
-  }
-
-  console.log(`[Unipile Webhook] AI chatbot initiated for lead ${lead.id}`);
-  return true;
+  return queued;
 }
 
 /**

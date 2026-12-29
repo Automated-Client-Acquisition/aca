@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { ArrowLeft, ArrowRight, Activity, Sparkles, Loader2, Check } from "lucide-react";
+import { ArrowLeft, ArrowRight, Activity, ChevronDown, ChevronRight, Sparkles, Loader2, Check } from "lucide-react";
 import { AppLayout } from "@/components/AppLayout";
 import { PageHeader } from "@/components/PageHeader";
 import { UserProfileMenu } from "@/components/UserProfileMenu";
@@ -25,6 +25,7 @@ import {
   useCreateSignal,
   useUpdateSignal,
   usePackSubscription,
+  useTriggerPackRefresh,
   DM_FILTER_DEFAULT,
   DM_FILTER_SENIORITY_OPTIONS,
   DM_FILTER_FUNCTION_OPTIONS,
@@ -36,6 +37,7 @@ import { useUnipileAccounts } from "@/hooks/useUnipileAccounts";
 import { ProfileMonitorPicker } from "@/components/signals/ProfileMonitorPicker";
 import { TRIGGER_GROUPS, triggerMeta } from "@/components/signals/trigger-meta";
 import { IcpTargetingFields } from "@/components/signals/IcpTargetingFields";
+import { icpNameFromPlainText, useCreatePlainTextIcp } from "@/hooks/useICPs";
 import { MATCH_QUALITY, inferMatchQuality as inferQualityFromThreshold } from "@/lib/icp-match-quality";
 import { useCreateSignalTable } from "@/hooks/useDataTables";
 
@@ -50,10 +52,6 @@ const DATE_PRESET_OPTIONS: Array<{ value: DatePreset; label: string }> = [
   { value: "last_30d", label: "Last 30 days" },
   { value: "last_90d", label: "Last 90 days" },
 ];
-
-// All enum values below match the SignalBase actor README at
-// https://console.apify.com/actors/fzywn8Ow4rvDK6VPc — sending values
-// outside these enums causes the actor to silently filter to ~0 results.
 
 const FUNDING_ROUNDS = [
   "Pre-Seed", "Seed", "Series A", "Series B", "Series C", "Series D",
@@ -163,6 +161,8 @@ interface TriggerFilters {
   posts_lookback?: "24h" | "week" | "month";
   max_posts_per_profile?: number;
   max_engagement_per_post?: number;
+  recheck_previous?: boolean;
+  max_charge_usd?: number;
   // LinkedIn topic intent
   search_query?: string;
   posted_limit?: "1h" | "24h" | "week" | "month";
@@ -173,6 +173,7 @@ interface TriggerFilters {
 interface FormState {
   name: string;
   icp_id: string | null;
+  icp_plain_text: string;
   match_quality: "top" | "strong" | "decent";
   triggers: Record<string, { enabled: boolean; filters: TriggerFilters }>;
   refresh_cadence: RefreshCadence;
@@ -190,7 +191,7 @@ interface FormState {
 }
 
 const CADENCE_OPTIONS: Array<{ value: RefreshCadence; label: string; description: string }> = [
-  { value: "daily", label: "Daily", description: "Fastest signal-to-outreach time. Higher SignalBase usage." },
+  { value: "daily", label: "Daily", description: "Fastest signal-to-outreach time. Higher scraping usage." },
   { value: "weekly", label: "Weekly", description: "Balanced. Catches the week's wave in one batch." },
   { value: "monthly", label: "Monthly", description: "Minimal cost. For low-velocity verticals only." },
   { value: "custom", label: "Custom", description: "Your own interval — every N hours or days. Min 1h." },
@@ -212,10 +213,13 @@ function defaultFiltersFor(packKey: string): TriggerFilters {
         engagement_mode: "profiles",
         monitor_profile_urls: [],
         posts_lookback: "week",
-        max_posts_per_profile: 5,
+        max_posts_per_profile: 3,
+        max_engagement_per_post: 500,
+        recheck_previous: false,
+        max_charge_usd: 10,
         engagement_types: ["reactions", "comments"],
         post_urls: [],
-        limit: 100,
+        limit: 500,
         comments_lookback: "month",
       };
     case "linkedin_post_intent":
@@ -227,10 +231,16 @@ function defaultFiltersFor(packKey: string): TriggerFilters {
 
 function emptyTriggers(): FormState["triggers"] {
   return PACK_CATALOG.reduce(
-    (acc, p) => ({ ...acc, [p.key]: { enabled: p.key === "just_funded_saas", filters: defaultFiltersFor(p.key) } }),
+    (acc, p) => ({ ...acc, [p.key]: { enabled: false, filters: defaultFiltersFor(p.key) } }),
     {} as FormState["triggers"],
   );
 }
+
+const PEOPLE_PACK_KEYS = new Set([
+  "linkedin_post_engagement",
+  "linkedin_post_intent",
+  "unipile_inbound",
+]);
 
 // Volume estimates were removed — ICP fit varies too much per signal type +
 // geography for any "leads/week" number to be honest. The thresholds are
@@ -239,10 +249,10 @@ function emptyTriggers(): FormState["triggers"] {
 const QUALITY_LABELS = MATCH_QUALITY;
 
 /**
- * Reverse `toSignalBaseConfig` — turn the persisted SignalBase config back
+ * Reverse `toSignalConfig` — turn the persisted ACA config back
  * into the wizard's TriggerFilters shape so edit mode can pre-fill.
  */
-function fromSignalBaseConfig(cfg: Record<string, unknown> | null | undefined): TriggerFilters {
+function fromSignalConfig(cfg: Record<string, unknown> | null | undefined): TriggerFilters {
   if (!cfg) return {};
   const filters: TriggerFilters = {};
   if (typeof cfg.date_preset === "string") filters.date_preset = cfg.date_preset as DatePreset;
@@ -277,6 +287,8 @@ function fromSignalBaseConfig(cfg: Record<string, unknown> | null | undefined): 
   if (typeof cfg.posts_lookback === "string") filters.posts_lookback = cfg.posts_lookback as TriggerFilters["posts_lookback"];
   if (typeof cfg.max_posts_per_profile === "number") filters.max_posts_per_profile = cfg.max_posts_per_profile;
   if (typeof cfg.max_engagement_per_post === "number") filters.max_engagement_per_post = cfg.max_engagement_per_post;
+  if (typeof cfg.recheck_previous === "boolean") filters.recheck_previous = cfg.recheck_previous;
+  if (typeof cfg.max_charge_usd === "number") filters.max_charge_usd = cfg.max_charge_usd;
   // LinkedIn topic intent
   if (typeof cfg.search_query === "string") filters.search_query = cfg.search_query;
   if (typeof cfg.posted_limit === "string") filters.posted_limit = cfg.posted_limit as TriggerFilters["posted_limit"];
@@ -395,7 +407,7 @@ function UnipileInboundFilters({
             }
           />
           <p className="text-[11px] text-muted-foreground mt-1">
-            Required when "Post reactors" is enabled. Post reactors are scraped with Apify, not your LinkedIn account: about $0.002 per reactor, on your Apify key (Settings → Integrations), at most once a day. Paste post URLs, URNs or activity IDs.
+            Required when "Post reactors" is enabled. Uses your Apify key (Settings → Integrations), at most once a day. Paste post URLs, URNs or activity IDs.
           </p>
         </div>
       )}
@@ -434,6 +446,22 @@ function UnipileInboundFilters({
   );
 }
 
+const ENGAGER_CAP_OPTIONS: Array<{ value: number; label: string }> = [
+  { value: 100, label: "100" },
+  { value: 500, label: "500" },
+  { value: 1000, label: "1,000" },
+  { value: 2500, label: "2,500" },
+  { value: 0, label: "All" },
+];
+
+const BUDGET_CAP_OPTIONS: Array<{ value: number; label: string }> = [
+  { value: 2, label: "$2" },
+  { value: 5, label: "$5" },
+  { value: 10, label: "$10" },
+  { value: 25, label: "$25" },
+  { value: 50, label: "$50" },
+];
+
 function PostEngagementFilters({
   filters,
   setFilter,
@@ -450,19 +478,16 @@ function PostEngagementFilters({
     setFilter("engagement_types", next);
   };
 
-  // Both modes scrape with Apify on the org's Apify key (harvestapi actors,
-  // ~$0.002 per post / reactor / commenter). No LinkedIn account is used:
-  // Unipile is reserved for connections and messaging.
-  const limit = filters.limit ?? 100;
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const limit = filters.limit ?? 500;
   const profiles = filters.monitor_profile_urls ?? [];
   const postUrls = filters.post_urls ?? [];
-  const maxPostsPerProfile = filters.max_posts_per_profile ?? 5;
-  const maxEngagementPerPost = filters.max_engagement_per_post ?? 50;
-  const typeCount = Math.max(1, enabledTypes.length);
-  const postCostEstimate = limit * Math.max(1, postUrls.length) * typeCount * 0.002;
-  // Each run scans its new posts plus the previous run's posts again (late engagement).
-  const postsScannedPerRun = maxPostsPerProfile * 2;
-  const profileCostEstimate = profiles.length * postsScannedPerRun * (1 + maxEngagementPerPost * typeCount) * 0.002;
+  const maxPostsPerProfile = filters.max_posts_per_profile ?? 3;
+  const maxEngagementPerPost = filters.max_engagement_per_post ?? 500;
+  const recheckPrevious = filters.recheck_previous === true;
+  const maxChargeUsd = filters.max_charge_usd ?? 10;
+  const hasReactions = enabledTypes.includes("reactions");
+  const hasComments = enabledTypes.includes("comments");
 
   const engagementTypePicker = (
     <div>
@@ -485,6 +510,49 @@ function PostEngagementFilters({
     </div>
   );
 
+  const engagerPresetPicker = (
+    value: number,
+    onSelect: (v: number) => void,
+    label: string,
+  ) => (
+    <div>
+      <Label className="text-xs">{label}</Label>
+      <div className="flex flex-wrap gap-1.5 mt-1.5">
+        {ENGAGER_CAP_OPTIONS.map((opt) => (
+          <Badge
+            key={opt.value}
+            variant={value === opt.value ? "default" : "outline"}
+            className="cursor-pointer px-2.5 py-0.5"
+            onClick={() => onSelect(opt.value)}
+          >
+            {opt.label}
+          </Badge>
+        ))}
+      </div>
+    </div>
+  );
+
+  const budgetCapPicker = (
+    <div>
+      <Label className="text-xs">Max spend cap per run</Label>
+      <div className="flex flex-wrap gap-1.5 mt-1.5">
+        {BUDGET_CAP_OPTIONS.map((opt) => (
+          <Badge
+            key={opt.value}
+            variant={maxChargeUsd === opt.value ? "default" : "outline"}
+            className="cursor-pointer px-2.5 py-0.5"
+            onClick={() => setFilter("max_charge_usd", opt.value)}
+          >
+            {opt.label}
+          </Badge>
+        ))}
+      </div>
+      <p className="text-[11px] text-muted-foreground mt-1">
+        Hard safety limit sent to Apify so viral posts never cause a surprise bill.
+      </p>
+    </div>
+  );
+
   return (
     <>
       {/* Mode toggle — two choice cards. Profiles is primary (left). */}
@@ -504,7 +572,7 @@ function PostEngagementFilters({
                 <Badge variant="secondary" className="text-[10px] h-4 px-1.5">Recommended</Badge>
               </div>
               <p className="text-[11px] text-muted-foreground leading-snug">
-                Add the LinkedIn profiles or company pages of your competitors, thought leaders, or customers. Each run pulls their new posts and captures every reactor and commenter, then checks those posts again on the next run so late comments count too.
+                Add the LinkedIn profiles or company pages of your competitors, thought leaders, or customers. Each run pulls their new posts and captures every reactor and commenter.
               </p>
             </CardContent>
           </Card>
@@ -526,7 +594,7 @@ function PostEngagementFilters({
           </Card>
         </div>
         <p className="text-[11px] text-muted-foreground">
-          Scraped with Apify on your Apify key (Settings → Integrations), about $0.002 per post and per engager. No LinkedIn account is used.
+          Runs on your Apify key (Settings → Integrations). Your LinkedIn account is never used for scraping.
         </p>
       </div>
 
@@ -571,21 +639,8 @@ https://www.linkedin.com/posts/..."
             </div>
           )}
 
-          <div>
-            <Label className="text-xs">
-              Max results per post: <strong>{limit}</strong>
-            </Label>
-            <Slider
-              value={[limit]}
-              onValueChange={([v]) => setFilter("limit", v)}
-              min={25}
-              max={500}
-              step={25}
-            />
-            <p className="text-[11px] text-muted-foreground mt-1">
-              Up to <strong>~${postCostEstimate.toFixed(2)}</strong> per refresh.
-            </p>
-          </div>
+          {engagerPresetPicker(limit, (v) => setFilter("limit", v), "Engagers per post")}
+          {budgetCapPicker}
         </>
       )}
 
@@ -603,63 +658,78 @@ https://www.linkedin.com/posts/..."
           </div>
 
           {engagementTypePicker}
+          {hasReactions && hasComments && (
+            <p className="text-[11px] text-muted-foreground -mt-1.5">
+              Tip: Comments only captures higher-intent buyers on viral posts with thousands of likes.
+            </p>
+          )}
 
-          <div className="grid sm:grid-cols-2 gap-3">
-            <div>
-              <Label className="text-xs">New posts per profile, each run</Label>
-              <Slider
-                value={[maxPostsPerProfile]}
-                onValueChange={([v]) => setFilter("max_posts_per_profile", v)}
-                min={1}
-                max={20}
-                step={1}
-              />
-              <p className="text-[11px] text-muted-foreground mt-1">
-                Up to <strong>{maxPostsPerProfile}</strong> new posts per profile each run, each checked again on the next run.
-              </p>
-            </div>
-            <div>
-              <Label className="text-xs">Engagers per post</Label>
-              <Slider
-                value={[maxEngagementPerPost]}
-                onValueChange={([v]) => setFilter("max_engagement_per_post", v)}
-                min={10}
-                max={200}
-                step={10}
-              />
-              <p className="text-[11px] text-muted-foreground mt-1">
-                Up to <strong>{maxEngagementPerPost}</strong> {enabledTypes.length === 1 ? enabledTypes[0] : "reactions and comments"} per post.
-              </p>
-            </div>
-          </div>
+          {engagerPresetPicker(
+            maxEngagementPerPost,
+            (v) => setFilter("max_engagement_per_post", v),
+            "Engagers per post",
+          )}
 
-          <div>
-            <Label className="text-xs">Lookback window</Label>
-            <Select
-              value={filters.posts_lookback ?? "week"}
-              onValueChange={(v) => setFilter("posts_lookback", v as "24h" | "week" | "month")}
+          <div className="rounded-md border">
+            <button
+              type="button"
+              onClick={() => setShowAdvanced((v) => !v)}
+              className="w-full flex items-center justify-between px-3 py-2 text-xs font-medium text-muted-foreground hover:text-foreground transition"
             >
-              <SelectTrigger className="h-8"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="24h">Last 24 hours</SelectItem>
-                <SelectItem value="week">Last week</SelectItem>
-                <SelectItem value="month">Last month</SelectItem>
-              </SelectContent>
-            </Select>
-            <p className="text-[11px] text-muted-foreground mt-1">
-              The first run scans this window. After that, each run scans posts since the last run and checks the previous run's posts once more, since most comments arrive a day or two late. People already found are skipped, never added or enrolled twice.
-            </p>
-          </div>
+              <span>
+                Limits &amp; lookback ({maxPostsPerProfile} posts · {filters.posts_lookback ?? "week"} · ${maxChargeUsd} max cap)
+              </span>
+              {showAdvanced ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+            </button>
+            {showAdvanced && (
+              <div className="px-3 pb-3 pt-2 border-t space-y-3">
+                <div>
+                  <Label className="text-xs">Max posts per profile, each run: <strong>{maxPostsPerProfile}</strong></Label>
+                  <Slider
+                    className="mt-1.5"
+                    value={[maxPostsPerProfile]}
+                    onValueChange={([v]) => setFilter("max_posts_per_profile", v)}
+                    min={1}
+                    max={20}
+                    step={1}
+                  />
+                </div>
 
-          <div className="rounded-md border px-3 py-2.5 space-y-1">
-            <div className="text-sm font-medium">
-              {profiles.length === 0
-                ? "Add profiles to see the cost"
-                : `Up to ~$${profileCostEstimate.toFixed(2)} per refresh`}
-            </div>
-            <p className="text-[11px] text-muted-foreground leading-snug">
-              Worst case: {profiles.length} profile{profiles.length === 1 ? "" : "s"} × {postsScannedPerRun} posts (new ones plus last run's, checked again) × {maxEngagementPerPost} engagers{typeCount > 1 ? " × 2 types" : ""}, at $0.002 each. Most runs cost less: creators rarely hit the post cap and quiet posts have fewer engagers.
-            </p>
+                {budgetCapPicker}
+
+                <div>
+                  <Label className="text-xs">First-run lookback window</Label>
+                  <Select
+                    value={filters.posts_lookback ?? "week"}
+                    onValueChange={(v) => setFilter("posts_lookback", v as "24h" | "week" | "month")}
+                  >
+                    <SelectTrigger className="h-8 mt-1"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="24h">Last 24 hours</SelectItem>
+                      <SelectItem value="week">Last week</SelectItem>
+                      <SelectItem value="month">Last month</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <p className="text-[11px] text-muted-foreground mt-1">
+                    Later runs only scan new posts since the last run so you don't scrape the same post twice.
+                  </p>
+                </div>
+
+                <label className="flex items-start gap-2 cursor-pointer pt-1">
+                  <Checkbox
+                    checked={recheckPrevious}
+                    onCheckedChange={(v) => setFilter("recheck_previous", v === true)}
+                    className="mt-0.5"
+                  />
+                  <span className="text-xs leading-snug">
+                    <span className="font-medium">Re-check previous run's posts for late comments</span>
+                    <span className="block text-[11px] text-muted-foreground">
+                      Scans the previous window a second time to catch comments that arrive a day or two late.
+                    </span>
+                  </span>
+                </label>
+              </div>
+            )}
           </div>
         </>
       )}
@@ -675,7 +745,6 @@ function PostIntentFilters({
   setFilter: (k: keyof TriggerFilters, v: TriggerFilters[keyof TriggerFilters]) => void;
 }) {
   const limit = filters.limit ?? 50;
-  const estCost = (limit * 0.005).toFixed(2);
 
   return (
     <>
@@ -719,9 +788,6 @@ function PostIntentFilters({
           max={200}
           step={10}
         />
-        <p className="text-[11px] text-muted-foreground mt-1">
-          Approx cost per refresh: <strong>~${estCost}</strong>.
-        </p>
       </div>
     </>
   );
@@ -741,14 +807,17 @@ export default function SignalSetup({ editId, embedded = false, onDone }: { edit
   const icpsQuery = useLibraryIcps();
   const createSignal = useCreateSignal();
   const updateSignal = useUpdateSignal();
+  const triggerRefresh = useTriggerPackRefresh();
+  const createPlainIcp = useCreatePlainTextIcp();
 
   const [step, setStep] = useState<Step>(1);
   const [form, setForm] = useState<FormState>({
     name: "",
     icp_id: null,
+    icp_plain_text: "",
     match_quality: "strong",
     triggers: emptyTriggers(),
-    refresh_cadence: "daily",
+    refresh_cadence: "weekly",
     refresh_interval_minutes: 12 * 60,  // sensible default (every 12h) when user picks Custom
     daily_cap: 50,
     weekly_cap: 200,
@@ -766,6 +835,7 @@ export default function SignalSetup({ editId, embedded = false, onDone }: { edit
     setForm({
       name: editingSub.name ?? "",
       icp_id: editingSub.icp_id ?? null,
+      icp_plain_text: "",
       match_quality: inferMatchQuality(editingSub.min_icp_score, editingSub.review_band),
       triggers: PACK_CATALOG.reduce(
         (acc, p) => ({
@@ -774,7 +844,7 @@ export default function SignalSetup({ editId, embedded = false, onDone }: { edit
             enabled: p.key === editingSub.pack_key,
             filters:
               p.key === editingSub.pack_key
-                ? fromSignalBaseConfig(cfg)
+                ? fromSignalConfig(cfg)
                 : defaultFiltersFor(p.key),
           },
         }),
@@ -808,16 +878,34 @@ export default function SignalSetup({ editId, embedded = false, onDone }: { edit
     () => icps.find((i) => i.id === form.icp_id),
     [icps, form.icp_id],
   );
-  const canNext1 = !!form.icp_id;
-  const canNext2 = enabledTriggers.length > 0;
+  const audienceLabel =
+    selectedIcp?.name ??
+    (form.icp_plain_text.trim() ? icpNameFromPlainText(form.icp_plain_text) : null);
+  const isPeopleOnly =
+    enabledTriggers.length > 0 && enabledTriggers.every((k) => PEOPLE_PACK_KEYS.has(k));
+
+  // Step 1 (What to watch): at least one trigger enabled, and if LinkedIn post engagement
+  // is enabled, require at least one profile or post URL so we never create an empty watcher.
+  const triggerConfigValid = enabledTriggers.every((k) => {
+    if (k !== "linkedin_post_engagement") return true;
+    const f = form.triggers[k]?.filters;
+    const mode = f?.engagement_mode ?? "profiles";
+    return mode === "profiles"
+      ? (f?.monitor_profile_urls?.length ?? 0) > 0
+      : (f?.post_urls?.length ?? 0) > 0;
+  });
+  const canNext1 = enabledTriggers.length > 0 && triggerConfigValid;
+  // Step 2 (Audience): optional for people-only LinkedIn signals (keep everyone who engages),
+  // required for company signals so we don't pay to scrape DMs at irrelevant companies.
+  const canNext2 = isPeopleOnly || !!form.icp_id || form.icp_plain_text.trim().length >= 5;
 
   /**
-   * Convert filter UI state to the SignalBaseConfig the actor accepts.
+   * Convert filter UI state to the stored subscription config.
    * Multi-selects become comma-separated strings; empty values are dropped.
    * dm_filter is included as a nested object — read at scrape time by the
-   * dm-scraper edge function (not by SignalBase).
+   * dm-scraper edge function.
    */
-  function toSignalBaseConfig(filters: TriggerFilters): Record<string, unknown> {
+  function toSignalConfig(filters: TriggerFilters): Record<string, unknown> {
     const cfg: Record<string, unknown> = {};
     if (filters.date_preset) cfg.date_preset = filters.date_preset;
     if (filters.countries?.trim()) cfg.countries = filters.countries.replace(/\s+/g, "");
@@ -846,17 +934,32 @@ export default function SignalSetup({ editId, embedded = false, onDone }: { edit
     if (filters.posts_lookback) cfg.posts_lookback = filters.posts_lookback;
     if (typeof filters.max_posts_per_profile === "number") cfg.max_posts_per_profile = filters.max_posts_per_profile;
     if (typeof filters.max_engagement_per_post === "number") cfg.max_engagement_per_post = filters.max_engagement_per_post;
+    if (typeof filters.recheck_previous === "boolean") cfg.recheck_previous = filters.recheck_previous;
+    if (typeof filters.max_charge_usd === "number") cfg.max_charge_usd = filters.max_charge_usd;
     // LinkedIn topic intent
     if (filters.search_query?.trim()) cfg.search_query = filters.search_query.trim();
     if (filters.posted_limit) cfg.posted_limit = filters.posted_limit;
-    // Shared cap
-    if (filters.limit) cfg.limit = filters.limit;
+    // Shared cap (0 = all engagers, so check typeof rather than truthiness)
+    if (typeof filters.limit === "number") cfg.limit = filters.limit;
     cfg.dm_filter = form.dm_filter;
     return cfg;
   }
 
-  const submit = () => {
+  const submit = async () => {
     const quality = QUALITY_LABELS[form.match_quality];
+
+    let resolvedIcpId = form.icp_id;
+    if (!resolvedIcpId && form.icp_plain_text.trim()) {
+      try {
+        const created = await createPlainIcp.mutateAsync({
+          description: form.icp_plain_text,
+        });
+        resolvedIcpId = created.id;
+        setForm((f) => ({ ...f, icp_id: created.id }));
+      } catch {
+        return;
+      }
+    }
 
     // Edit mode: update the single existing subscription. Pack key is
     // immutable so we don't change the trigger type.
@@ -866,8 +969,8 @@ export default function SignalSetup({ editId, embedded = false, onDone }: { edit
         {
           id: subscriptionId,
           name: form.name.trim() || null,
-          icp_id: form.icp_id,
-          config: toSignalBaseConfig(filters),
+          icp_id: resolvedIcpId,
+          config: toSignalConfig(filters),
           refresh_cadence: form.refresh_cadence,
           refresh_interval_minutes:
             form.refresh_cadence === "custom" ? form.refresh_interval_minutes : null,
@@ -907,12 +1010,12 @@ export default function SignalSetup({ editId, embedded = false, onDone }: { edit
         {
           pack_key: pack.key,
           tier: pack.tier as PackTier,
-          config: toSignalBaseConfig(filters),
+          config: toSignalConfig(filters),
           refresh_cadence: form.refresh_cadence,
           refresh_interval_minutes:
             form.refresh_cadence === "custom" ? form.refresh_interval_minutes : null,
           name: finalName,
-          icp_id: form.icp_id,
+          icp_id: resolvedIcpId,
           min_icp_score: quality.threshold,
           review_band: quality.review_band,
           daily_cap: form.daily_cap,
@@ -928,7 +1031,13 @@ export default function SignalSetup({ editId, embedded = false, onDone }: { edit
             createTable.mutate(
               { subscriptionIds: createdIds, name: form.name.trim() || firstPack?.label },
               {
-                onSuccess: (tableId) => navigate(`/tables/${tableId}`),
+                onSuccess: (tableId) => {
+                  // Kick off the first scrape immediately instead of leaving the table empty until the next cron tick.
+                  for (const subId of createdIds) {
+                    triggerRefresh.mutate(subId);
+                  }
+                  navigate(`/tables/${tableId}`);
+                },
                 onError: () => navigate("/tables"),
               },
             );
@@ -972,7 +1081,7 @@ export default function SignalSetup({ editId, embedded = false, onDone }: { edit
             <PageHeader
               concept="signals"
               title={isEditMode ? "Edit signal" : "New signal table"}
-              description={isEditMode ? undefined : "Pick who to find and what to watch for. Everything it finds lands in a new table: companies for company events, people for LinkedIn signals. More rows are added each time it runs."}
+              description={isEditMode ? undefined : "Pick what to watch, optionally filter who to keep, and launch your table. New rows are added each time it runs."}
             />
           </>
         )}
@@ -980,9 +1089,9 @@ export default function SignalSetup({ editId, embedded = false, onDone }: { edit
         {/* progress */}
         <div className="flex items-center gap-3">
           {[
-            { n: 1, label: "Audience" },
-            { n: 2, label: "Triggers" },
-            { n: 3, label: "Launch" },
+            { n: 1, label: "Signal" },
+            { n: 2, label: "Audience" },
+            { n: 3, label: "Schedule" },
           ].map(({ n, label }, idx) => (
             <div key={n} className="flex items-center gap-3 flex-1 last:flex-initial">
               <button
@@ -1020,15 +1129,15 @@ export default function SignalSetup({ editId, embedded = false, onDone }: { edit
           ))}
         </div>
 
-        {/* STEP 1: Who */}
-        {step === 1 && (
+        {/* STEP 2: Audience */}
+        {step === 2 && (
           <Card>
             <CardHeader>
-              <CardTitle>Who should this find?</CardTitle>
+              <CardTitle>{isPeopleOnly ? "Filter by audience (optional)" : "Who should this find?"}</CardTitle>
               <CardDescription>
-                The ICP every find is scored against, and which decision makers to look up at
-                each matched company. LinkedIn people signals add every person they find to the
-                table, then score them against this ICP.
+                {isPeopleOnly
+                  ? "Describe your target audience in plain English, let AI build one, or pick a saved ICP to score each person — or leave blank to keep everyone who engages."
+                  : "Describe your target audience in plain English, let AI build one, or pick a saved ICP, plus which decision-makers to pull at each matching company."}
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-6">
@@ -1036,30 +1145,36 @@ export default function SignalSetup({ editId, embedded = false, onDone }: { edit
                 context="signal"
                 icpId={form.icp_id}
                 onIcpChange={(id) => setForm((f) => ({ ...f, icp_id: id }))}
+                plainText={form.icp_plain_text}
+                onPlainTextChange={(text) => setForm((f) => ({ ...f, icp_plain_text: text }))}
                 matchQuality={form.match_quality}
                 onMatchQualityChange={(q) => setForm((f) => ({ ...f, match_quality: q }))}
                 dmFilter={form.dm_filter}
                 onDmFilterChange={(next) => setForm((f) => ({ ...f, dm_filter: next }))}
+                showDmFilter={!isPeopleOnly}
               />
 
-              <div className="flex justify-end">
-                <Button variant="cta" disabled={!canNext1} onClick={() => setStep(2)}>
-                  Next <ArrowRight className="h-4 w-4 ml-2" />
+              <div className="flex justify-between pt-2">
+                <Button variant="outline" onClick={() => setStep(1)}>
+                  <ArrowLeft className="h-4 w-4 mr-2" /> Back
+                </Button>
+                <Button variant="cta" disabled={!canNext2} onClick={() => setStep(3)}>
+                  {isPeopleOnly && !form.icp_id && !form.icp_plain_text.trim() ? "Skip & continue" : "Next"} <ArrowRight className="h-4 w-4 ml-2" />
                 </Button>
               </div>
             </CardContent>
           </Card>
         )}
 
-        {/* STEP 2: When */}
-        {step === 2 && (
+        {/* STEP 1: Signal triggers */}
+        {step === 1 && (
           <Card>
             <CardHeader>
-              <CardTitle>When should this fire?</CardTitle>
+              <CardTitle>What should this watch?</CardTitle>
               <CardDescription>
                 {isEditMode
                   ? "Adjust the filter for this trigger. The trigger type itself is locked — to change it, create a new signal."
-                  : "Pick the buyer triggers you want this signal to watch for, then narrow each one with filters that match your target buyer."}
+                  : "Pick the signal you want to fill this table, then configure who or what to watch."}
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-3">
@@ -1127,11 +1242,6 @@ export default function SignalSetup({ editId, embedded = false, onDone }: { edit
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center gap-2 flex-wrap">
                             <span className="font-semibold">{pack.label}</span>
-                            {meta.costLabel && (
-                              <span className="text-[11px] rounded-full border px-2 py-0.5 text-muted-foreground">
-                                {meta.costLabel}
-                              </span>
-                            )}
                           </div>
                           <p className="text-sm text-muted-foreground mt-0.5">{meta.tagline || pack.description}</p>
                         </div>
@@ -1149,7 +1259,7 @@ export default function SignalSetup({ editId, embedded = false, onDone }: { edit
                       {checked && (
                         <div className="sm:pl-[3.75rem] space-y-3 pt-3 border-t">
                           <p className="text-xs text-muted-foreground leading-relaxed">{pack.description}</p>
-                          {/* Common filters — only for SignalBase packs.
+                          {/* Common filters — only for ACA packs.
                               The 3 new packs (unipile_inbound,
                               linkedin_post_engagement, linkedin_post_intent)
                               have their own pack-specific inputs below. */}
@@ -1334,10 +1444,6 @@ export default function SignalSetup({ editId, embedded = false, onDone }: { edit
                                     );
                                   })}
                                 </div>
-                                <p className="text-[11px] text-muted-foreground mt-1">
-                                  These are the exact values SignalBase accepts. Free-text values
-                                  like "Sales" or "VP Sales" return no matches.
-                                </p>
                               </div>
                             </>
                           )}
@@ -1349,11 +1455,15 @@ export default function SignalSetup({ editId, embedded = false, onDone }: { edit
                 );
               })}
 
-              <div className="flex justify-between pt-2">
-                <Button variant="outline" onClick={() => setStep(1)}>
-                  <ArrowLeft className="h-4 w-4 mr-2" /> Back
-                </Button>
-                <Button variant="cta" disabled={!canNext2} onClick={() => setStep(3)}>
+              <div className="flex items-center justify-between pt-2">
+                <span className="text-xs text-muted-foreground">
+                  {enabledTriggers.length === 0
+                    ? "Pick at least one signal to continue"
+                    : !triggerConfigValid
+                      ? "Add at least one LinkedIn profile or post URL to continue"
+                      : `${enabledTriggers.length} signal${enabledTriggers.length === 1 ? "" : "s"} selected`}
+                </span>
+                <Button variant="cta" disabled={!canNext1} onClick={() => setStep(2)}>
                   Next <ArrowRight className="h-4 w-4 ml-2" />
                 </Button>
               </div>
@@ -1361,24 +1471,23 @@ export default function SignalSetup({ editId, embedded = false, onDone }: { edit
           </Card>
         )}
 
-        {/* STEP 3: Limits + name */}
+        {/* STEP 3: Schedule + name */}
         {step === 3 && (
           <Card>
             <CardHeader>
-              <CardTitle>Name it &amp; set limits</CardTitle>
+              <CardTitle>Name your table &amp; set schedule</CardTitle>
               <CardDescription>
-                Give the signal a name so you can spot it at a glance. Caps prevent a busy day
-                from blowing your channel limits.
+                Choose how often to check for new matches. Every run adds new rows to your table automatically.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-6">
               <div className="space-y-2">
-                <Label htmlFor="signal-name">Signal name</Label>
+                <Label htmlFor="signal-name">Table name</Label>
                 <Input
                   id="signal-name"
                   placeholder={
                     enabledTriggers.length > 0
-                      ? `e.g. ${selectedIcp?.name?.split(" ").slice(0, 3).join(" ") ?? "EU Series A"} - ${PACK_CATALOG.find((p) => p.key === enabledTriggers[0])?.label}`
+                      ? `e.g. ${audienceLabel?.split(" ").slice(0, 3).join(" ") ?? "EU Series A"} - ${PACK_CATALOG.find((p) => p.key === enabledTriggers[0])?.label}`
                       : "e.g. EU Series A SaaS"
                   }
                   value={form.name}
@@ -1492,9 +1601,6 @@ export default function SignalSetup({ editId, embedded = false, onDone }: { edit
                 )}
               </div>
 
-              {/* Summary — signals are just smart segment selectors. Leads land in the
-                  auto-created Smart Segment; you route it to any Active Campaign/Sequence
-                  via the normal builder, same as any other segment. */}
               <Card className="bg-primary/5 border-primary/30">
                 <CardContent className="py-4 space-y-2">
                   <p className="text-xs uppercase tracking-wide text-primary font-medium">
@@ -1513,20 +1619,28 @@ export default function SignalSetup({ editId, embedded = false, onDone }: { edit
                             const h = Math.max(1, Math.round(m / 60));
                             return `${h} hour${h > 1 ? "s" : ""}`;
                           })()
-                        : form.refresh_cadence}
-                    </strong>, the agent will watch{" "}
+                        : form.refresh_cadence === "daily"
+                          ? "day"
+                          : form.refresh_cadence === "weekly"
+                            ? "week"
+                            : "month"}
+                    </strong>, this signal will watch{" "}
                     <strong>
                       {enabledTriggers.length === 1
                         ? PACK_CATALOG.find((p) => p.key === enabledTriggers[0])?.label
                         : `${enabledTriggers.length} signal types`}
                     </strong>
-                    , filter against{" "}
-                    <strong>{selectedIcp?.name ?? "your ICP"}</strong>, and fill a{" "}
-                    <strong>Smart Segment</strong> with{" "}
-                    <strong>{QUALITY_LABELS[form.match_quality].label.toLowerCase()}</strong> leads.
+                    {audienceLabel ? (
+                      <>
+                        , score matches against <strong>{audienceLabel}</strong> ({QUALITY_LABELS[form.match_quality].label.toLowerCase()} fit),
+                      </>
+                    ) : (
+                      <> and add everyone it finds</>
+                    )}{" "}
+                    into your new <strong>table</strong>.
                   </p>
                   <p className="text-xs text-muted-foreground">
-                    Leads land in a Smart Segment. Attach it to any Active Campaign or Sequence to auto-enroll new matches — same flow as any segment.
+                    Already-seen people and companies are automatically deduplicated on future runs. From the table, you can enrich contacts, filter rows, or enroll them into any campaign.
                   </p>
                 </CardContent>
               </Card>
@@ -1538,11 +1652,11 @@ export default function SignalSetup({ editId, embedded = false, onDone }: { edit
                 <Button
                   variant="cta"
                   onClick={submit}
-                  disabled={createSignal.isPending || updateSignal.isPending || createTable.isPending}
+                  disabled={createPlainIcp.isPending || createSignal.isPending || updateSignal.isPending || createTable.isPending}
                 >
-                  {(createSignal.isPending || updateSignal.isPending || createTable.isPending) ? (
+                  {(createPlainIcp.isPending || createSignal.isPending || updateSignal.isPending || createTable.isPending) ? (
                     <>
-                      <Loader2 className="h-4 w-4 animate-spin mr-2" /> {isEditMode ? "Saving" : createTable.isPending ? "Building table" : "Turning on"}
+                      <Loader2 className="h-4 w-4 animate-spin mr-2" /> {isEditMode ? "Saving" : createPlainIcp.isPending ? "Saving audience" : createTable.isPending ? "Building table" : "Turning on"}
                     </>
                   ) : (
                     <>

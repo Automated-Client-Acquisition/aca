@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.2.0 · December 29, 2026
+
+### Application
+
+- Build campaign drafts from a 30-day target in the new campaign planner.
+- Sort and reorder table columns, edit cells in bulk and manage saved views.
+- Copy and move workflow branches, review LinkedIn connection steps and handle provider cooldowns.
+- Use installation settings for asset storage, sender addresses and optional publishing integrations.
+
+### Database and upgrade
+
+The new migration adds Tables, campaign plans, workflows and supporting access policies. It applies after the November baseline and resolves the missing `list_columns` limitation in v0.1.0. It contains no customer records.
+
+**Before upgrading**, back up your database and review [the upgrade instructions](docs/SELF_HOSTING.md#upgrading-from-v010). Workflow webhook callers now need a gateway JWT. Review retired pool functions, asset storage, Vault settings and scheduled jobs before enabling automation.
+
 ## v0.1.0 · December 29, 2026
 
 First tagged release of self-hosted ACA.

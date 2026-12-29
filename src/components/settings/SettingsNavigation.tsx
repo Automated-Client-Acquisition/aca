@@ -26,6 +26,7 @@ import {
   Brain,
   KeyRound,
   Receipt,
+  PackagePlus,
 } from "lucide-react";
 import { useApiKeys } from "@/hooks/useApiKeys";
 import { cn } from "@/lib/utils";
@@ -64,6 +65,7 @@ const allSettingsGroups: SettingsNavGroup[] = [
       { value: "branding", label: "Branding", icon: Palette },
       { value: "plans-usage", label: "Plans & Usage", icon: CreditCard, hostedOnly: true },
       { value: "billing", label: "Billing", icon: Receipt, hostedOnly: true },
+      { value: "addons", label: "Add-ons", icon: PackagePlus, hostedOnly: true },
       { value: "notifications", label: "Notifications & alerts", icon: BellRing },
     ],
   },

@@ -10,7 +10,7 @@ Start with a [good first issue](https://github.com/Automated-Client-Acquisition/
 
 ## Next steps for maintainers
 
-1. **Bring the database baseline up to date.** Verify a fresh install and an upgrade from the previous baseline. Check that Tables can create columns, sort rows and save views before enabling new bulk edits.
+1. **Expand Tables coverage.** Test saved views, bulk edits and sorting on large imports. Verify that upgrades preserve custom views.
 2. **Verify campaign planning on a fresh workspace.** Test plan creation and retrieval across two separate organizations with fictional contacts and sending disabled.
 3. **Review workflow and LinkedIn updates.** Check branch routing, stop-on-reply behavior and duplicate delivery prevention with simulated providers before making these changes available to self-hosters.
 

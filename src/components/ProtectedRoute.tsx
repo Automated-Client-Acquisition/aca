@@ -148,11 +148,11 @@ export function ProtectedRoute({
         <Card className="max-w-md">
           <CardContent className="py-12 text-center">
             <ShieldAlert className="w-12 h-12 mx-auto mb-4 text-muted-foreground opacity-50" />
-            <h3 className="font-medium mb-1">Your 3-day trial just ended</h3>
+            <h3 className="font-medium mb-1">Your 3-day free trial has ended</h3>
             <p className="text-sm text-muted-foreground mb-4">
-              Add a card to keep your pipeline running. $67/mo or $490/yr - cancel any time.
+              Choose a plan to reactivate your workspace and keep your pipeline running. $67/mo or $490/yr (save 39%) — cancel anytime.
             </p>
-            <Button onClick={() => navigate("/settings/billing")}>Keep my pipeline running</Button>
+            <Button onClick={() => navigate("/settings/billing")}>Choose a plan</Button>
           </CardContent>
         </Card>
       </div>

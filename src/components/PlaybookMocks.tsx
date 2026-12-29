@@ -43,7 +43,7 @@ export function SavedFilterMock() {
       role: "VP RevOps · Hartwood",
       trigger: "Started VP role 41d ago",
       triggerKind: "exec",
-      email: "lena@hartwood.io",
+      email: "person1@examplecompany18.test",
       score: "96",
     },
     {
@@ -52,7 +52,7 @@ export function SavedFilterMock() {
       role: "Founder · Wendover",
       trigger: "Hiring 3 SDRs · ATS 12h ago",
       triggerKind: "hiring",
-      email: "david@wendover.co",
+      email: "person2@examplecompany19.test",
       score: "94",
     },
     {
@@ -61,7 +61,7 @@ export function SavedFilterMock() {
       role: "Head of GTM · Plenum",
       trigger: "Engaged on outbound topic · 4h",
       triggerKind: "social",
-      email: "mara@plenum.ai",
+      email: "person3@examplecompany20.test",
       score: "92",
     },
     {
@@ -70,7 +70,7 @@ export function SavedFilterMock() {
       role: "CEO · Ardent Labs",
       trigger: "Series A ($14M) · 2d ago",
       triggerKind: "funding",
-      email: "hugo@ardentlabs.com",
+      email: "person4@examplecompany21.test",
       score: "90",
     },
   ];
