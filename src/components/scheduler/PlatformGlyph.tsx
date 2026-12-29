@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { getPlatformConfig } from "@/components/autopilot/PlatformBadge";
 import { cn } from "@/lib/utils";
 import { normPlatform, ruleFor } from "@/lib/scheduler";
@@ -44,6 +44,9 @@ export function AccountAvatar({
   className?: string;
 }) {
   const [broken, setBroken] = useState(false);
+  useEffect(() => {
+    setBroken(false);
+  }, [avatarUrl]);
   const initials = name
     .split(/\s+/)
     .map((w) => w[0])

@@ -5,6 +5,7 @@ import {
   Hourglass,
   MinusCircle,
   AlertTriangle,
+  ArrowLeft,
   CalendarClock,
   CalendarDays,
   Check,
@@ -14,7 +15,9 @@ import {
   ImagePlus,
   Info,
   Loader2,
+  Maximize2,
   MessageSquarePlus,
+  Play,
   RotateCcw,
   Send,
   Sparkles,
@@ -74,6 +77,7 @@ import { AccountPickerList, NativeBadge } from "./AccountPickerList";
 import { ConnectAccountMenu } from "./ConnectAccountMenu";
 import { PostPreview } from "./PostPreview";
 import { PostStatsPanel } from "./PostStatsPanel";
+import { MediaLightbox } from "./MediaLightbox";
 
 export interface ComposerPrefill {
   caption?: string;
@@ -151,6 +155,16 @@ export function PostComposer({ open, onOpenChange, post, initialAt, prefill, acc
   const [uploading, setUploading] = useState(0);
   const [firstComment, setFirstComment] = useState("");
   const [showComment, setShowComment] = useState(false);
+  const firstCommentSectionRef = useRef<HTMLElement>(null);
+  const firstCommentRef = useRef<HTMLTextAreaElement>(null);
+  const shouldFocusComment = useRef(false);
+  useEffect(() => {
+    if (showComment && shouldFocusComment.current) {
+      shouldFocusComment.current = false;
+      firstCommentSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+      firstCommentRef.current?.focus({ preventScroll: true });
+    }
+  }, [showComment]);
   const [when, setWhenState] = useState<Date>(defaultTime);
   // Until the person picks a time, a new post follows the best free slot. A ref,
   // not state: the reset-on-open effect and the best-slot effect run in the same
@@ -169,6 +183,7 @@ export function PostComposer({ open, onOpenChange, post, initialAt, prefill, acc
   const [dateOpen, setDateOpen] = useState(false);
   const [postFormat, setPostFormat] = useState<PostFormat>("feed");
   const [meta, setMeta] = useState<Record<string, MediaMeta>>({});
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const probed = useRef(new Set<string>());
 
   // Measure every picture and video (size, shape, length) so the per-channel
@@ -204,7 +219,11 @@ export function PostComposer({ open, onOpenChange, post, initialAt, prefill, acc
 
   // Reset on open.
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setLightboxIndex(null);
+      return;
+    }
+    setLightboxIndex(null);
     setHistory([]);
     setOptions([]);
     setPrompt("");
@@ -427,10 +446,32 @@ export function PostComposer({ open, onOpenChange, post, initialAt, prefill, acc
   const saving = save.isPending;
 
   return (
+    <>
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent side="right" className="flex w-full flex-col gap-0 p-0 sm:max-w-[1120px]" onKeyDown={onKeyDown}>
+      <SheetContent
+        side="right"
+        className="flex w-full flex-col gap-0 p-0 sm:max-w-[1120px]"
+        onKeyDown={onKeyDown}
+        onEscapeKeyDown={(e) => {
+          if (lightboxIndex !== null) e.preventDefault();
+        }}
+        onPointerDownOutside={(e) => {
+          if (lightboxIndex !== null) e.preventDefault();
+        }}
+      >
         {/* Header */}
-        <div className="flex items-center gap-3 border-b px-6 py-4 pr-14">
+        <div className="flex items-center gap-2 border-b px-4 py-4 pr-14 sm:px-6">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="h-8 w-8 shrink-0 text-muted-foreground hover:text-foreground"
+            onClick={() => onOpenChange(false)}
+            aria-label="Back to calendar"
+            title="Back to calendar"
+          >
+            <ArrowLeft className="h-4 w-4" />
+          </Button>
           <div className="min-w-0">
             <SheetTitle className="flex items-center gap-2 text-lg">
               {post?.origin === "agent" && <Sparkles className="h-4 w-4 text-[hsl(var(--status-purple))]" />}
@@ -689,15 +730,33 @@ export function PostComposer({ open, onOpenChange, post, initialAt, prefill, acc
 
               {/* Media */}
               {(media.images.length > 0 || media.video || uploading > 0) && (
-                <div className="flex flex-wrap gap-2 px-4 py-3">
+                <div className="flex flex-wrap items-start gap-2.5 px-4 py-3">
                   {media.images.map((src, i) => (
-                    <div key={src + i} className="group relative h-20 w-20 overflow-hidden rounded-lg border">
-                      <img src={src} alt="" className="h-full w-full object-cover" />
+                    <div key={src + i} className="group relative overflow-hidden rounded-lg border bg-muted/30">
+                      <button
+                        type="button"
+                        onClick={() => setLightboxIndex(i)}
+                        className="block cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                        aria-label={`Open image ${i + 1}`}
+                        title="Click to enlarge"
+                      >
+                        <img
+                          src={src}
+                          alt=""
+                          className="block max-h-36 w-auto max-w-[220px] object-contain"
+                        />
+                        <span className="pointer-events-none absolute inset-0 grid place-items-center bg-black/0 text-white opacity-0 transition-all group-hover:bg-black/30 group-hover:opacity-100">
+                          <Maximize2 className="h-4 w-4" />
+                        </span>
+                      </button>
                       {!readOnly && (
                         <button
                           type="button"
-                          onClick={() => setMedia((m) => ({ ...m, images: m.images.filter((_, j) => j !== i) }))}
-                          className="absolute right-1 top-1 hidden rounded-full bg-black/70 p-0.5 text-white group-hover:block"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setMedia((m) => ({ ...m, images: m.images.filter((_, j) => j !== i) }));
+                          }}
+                          className="absolute right-1 top-1 z-10 hidden rounded-full bg-black/70 p-0.5 text-white group-hover:block"
                           aria-label="Remove picture"
                         >
                           <X className="h-3 w-3" />
@@ -706,13 +765,35 @@ export function PostComposer({ open, onOpenChange, post, initialAt, prefill, acc
                     </div>
                   ))}
                   {media.video && (
-                    <div className="group relative h-20 w-32 overflow-hidden rounded-lg border bg-black">
-                      <video src={media.video} className="h-full w-full object-cover" muted preload="metadata" />
+                    <div className="group relative overflow-hidden rounded-lg border bg-black">
+                      <button
+                        type="button"
+                        onClick={() => setLightboxIndex(0)}
+                        className="block cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                        aria-label="Open video preview"
+                        title="Click to play video"
+                      >
+                        <video
+                          src={media.video}
+                          className="block max-h-40 w-auto max-w-[240px] object-contain opacity-95 transition-opacity group-hover:opacity-100"
+                          muted
+                          playsInline
+                          preload="metadata"
+                        />
+                        <span className="pointer-events-none absolute inset-0 grid place-items-center">
+                          <span className="grid h-8 w-8 place-items-center rounded-full bg-black/60 text-white transition-transform group-hover:scale-105 group-hover:bg-black/80">
+                            <Play className="ml-0.5 h-4 w-4 fill-current" />
+                          </span>
+                        </span>
+                      </button>
                       {!readOnly && (
                         <button
                           type="button"
-                          onClick={() => setMedia({ images: [] })}
-                          className="absolute right-1 top-1 hidden rounded-full bg-black/70 p-0.5 text-white group-hover:block"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setMedia({ images: [] });
+                          }}
+                          className="absolute right-1 top-1 z-10 hidden rounded-full bg-black/70 p-0.5 text-white group-hover:block"
                           aria-label="Remove video"
                         >
                           <X className="h-3 w-3" />
@@ -773,8 +854,13 @@ export function PostComposer({ open, onOpenChange, post, initialAt, prefill, acc
                     type="button"
                     variant="ghost"
                     size="sm"
-                    className="h-8 gap-1.5 px-2 text-xs"
-                    onClick={() => setShowComment((v) => !v)}
+                    aria-pressed={showComment}
+                    className={cn("h-8 gap-1.5 px-2 text-xs", showComment && "bg-muted font-medium text-foreground")}
+                    onClick={() => {
+                      const next = !showComment;
+                      if (next) shouldFocusComment.current = true;
+                      setShowComment(next);
+                    }}
                   >
                     <MessageSquarePlus className="h-4 w-4" /> First comment
                   </Button>
@@ -850,9 +936,21 @@ export function PostComposer({ open, onOpenChange, post, initialAt, prefill, acc
             )}
 
             {showComment && (
-              <section>
-                <h4 className="mb-1.5 text-sm font-semibold">First comment</h4>
+              <section ref={firstCommentSectionRef}>
+                <div className="mb-1.5 flex items-center justify-between">
+                  <h4 className="text-sm font-semibold">First comment</h4>
+                  {!readOnly && (
+                    <button
+                      type="button"
+                      className="text-xs text-muted-foreground hover:text-foreground"
+                      onClick={() => setShowComment(false)}
+                    >
+                      Hide
+                    </button>
+                  )}
+                </div>
                 <Textarea
+                  ref={firstCommentRef}
                   value={firstComment}
                   onChange={(e) => setFirstComment(e.target.value)}
                   readOnly={readOnly}
@@ -915,6 +1013,7 @@ export function PostComposer({ open, onOpenChange, post, initialAt, prefill, acc
                   handle={previewAccount?.username}
                   firstComment={showComment ? firstComment : undefined}
                   format={effectiveFormat}
+                  onOpenMedia={(i = 0) => setLightboxIndex(i)}
                 />
               ) : (
                 <div className="grid h-64 place-items-center rounded-lg border border-dashed text-center text-sm text-muted-foreground">
@@ -1067,5 +1166,14 @@ export function PostComposer({ open, onOpenChange, post, initialAt, prefill, acc
         </div>
       </SheetContent>
     </Sheet>
+    <MediaLightbox
+      open={lightboxIndex !== null}
+      onOpenChange={(v) => {
+        if (!v) setLightboxIndex(null);
+      }}
+      media={media}
+      initialIndex={lightboxIndex ?? 0}
+    />
+    </>
   );
 }

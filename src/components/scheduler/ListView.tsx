@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { format, isToday, isTomorrow, isYesterday } from "date-fns";
-import { CheckCheck, Plus, RotateCcw, Sparkles, Trash2, Zap } from "lucide-react";
+import { CheckCheck, Film, Maximize2, Plus, RotateCcw, Sparkles, Trash2, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { EmptyState } from "@/components/EmptyState";
@@ -32,6 +32,7 @@ interface ListViewProps {
   lists: Record<ListTab, SchedulerPost[]>;
   accountsById: Map<string, ConnectedAccount>;
   onOpen: (post: SchedulerPost) => void;
+  onOpenMedia?: (post: SchedulerPost) => void;
   onCreate?: () => void;
   onApprove: (posts: SchedulerPost[]) => void;
   onRetry: (posts: SchedulerPost[]) => void;
@@ -39,7 +40,7 @@ interface ListViewProps {
   busy?: boolean;
 }
 
-export function ListView({ tab, onTabChange, lists, accountsById, onOpen, onCreate, onApprove, onRetry, onDelete, busy }: ListViewProps) {
+export function ListView({ tab, onTabChange, lists, accountsById, onOpen, onOpenMedia, onCreate, onApprove, onRetry, onDelete, busy }: ListViewProps) {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const posts = lists[tab];
   const ordered = tab === "published" || tab === "failed" ? [...posts].sort((a, b) => b.at.getTime() - a.at.getTime()) : posts;
@@ -183,8 +184,27 @@ export function ListView({ tab, onTabChange, lists, accountsById, onOpen, onCrea
                           </div>
                           <StatsLine post={p} withReach className="mt-1 text-xs [&_svg]:h-3 [&_svg]:w-3" />
                         </div>
-                        {thumb && <img src={thumb} alt="" loading="lazy" className="h-12 w-12 shrink-0 rounded-md object-cover" />}
                       </button>
+                      {(thumb || p.media.video) && (
+                        <button
+                          type="button"
+                          onClick={() => (onOpenMedia ? onOpenMedia(p) : onOpen(p))}
+                          aria-label="Open visual"
+                          title="Open visual"
+                          className="group/thumb relative h-12 w-12 shrink-0 cursor-zoom-in overflow-hidden rounded-md border bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          {thumb ? (
+                            <img src={thumb} alt="" loading="lazy" className="h-full w-full object-cover" />
+                          ) : (
+                            <span className="grid h-full w-full place-items-center bg-foreground/85 text-background">
+                              <Film className="h-4 w-4" />
+                            </span>
+                          )}
+                          <span className="pointer-events-none absolute inset-0 grid place-items-center bg-black/0 text-white opacity-0 transition-all group-hover/thumb:bg-black/35 group-hover/thumb:opacity-100">
+                            <Maximize2 className="h-3.5 w-3.5" />
+                          </span>
+                        </button>
+                      )}
                     </li>
                   );
                 })}

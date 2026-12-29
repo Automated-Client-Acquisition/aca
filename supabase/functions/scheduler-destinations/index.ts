@@ -21,7 +21,7 @@ import { createUnipileClientFromAccount } from '../_shared/unipile-client.ts';
 import { createLinkedInDestination, getLinkedInManagedPages } from '../_shared/linkedin-identity.ts';
 import { UnipileV2Client } from '../_shared/unipile/v2-client.ts';
 import { v2ApiKeyForAccount } from '../_shared/unipile/v2-accounts.ts';
-import { listCompanyPagesV2 } from '../_shared/unipile/posts-v2.ts';
+import { fillPageLogosV2, listCompanyPagesV2 } from '../_shared/unipile/posts-v2.ts';
 import { resolveApiKey } from '../_shared/resolve-api-key.ts';
 import { decryptApiKey } from '../_shared/unipile-client.ts';
 import { createZernioDestination, listZernioAccounts } from '../_shared/zernio.ts';
@@ -131,6 +131,19 @@ Deno.serve(async (req) => {
       let pages: Array<{ id: string; name: string; avatar_url?: string }>;
       if (pageCache?.fresh) {
         pages = withCachedLogos(pageCache.pages);
+        if (acc.api_version === 'v2' && pages.some((p) => !p.avatar_url)) {
+          try {
+            pages = await fillPageLogosV2(
+              new UnipileV2Client({ apiKey: await v2ApiKeyForAccount(acc, encryptionKey) }),
+              acc.unipile_account_id,
+              pages,
+              cached,
+            );
+            await patchAccountMetadata(supabase, acc.id, pageLogosPatch(cached, pages));
+          } catch (err) {
+            console.warn(`[scheduler-destinations] company page logo refresh failed: ${err instanceof Error ? err.message.slice(0, 200) : 'unknown error'}`);
+          }
+        }
       } else {
         try {
           pages = acc.api_version === 'v2'

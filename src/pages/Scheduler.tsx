@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   DndContext,
@@ -59,11 +59,12 @@ import {
   useSchedulerPosts,
 } from "@/hooks/useScheduler";
 import { projectPosts } from "@/lib/autopilot-schedule";
-import { buildInsights, isSocialPlatform, normPlatform, ruleFor, type Insight, type SchedulerPost } from "@/lib/scheduler";
+import { buildInsights, isSocialPlatform, normPlatform, ruleFor, type Insight, type Media, type SchedulerPost } from "@/lib/scheduler";
 import { WeekView, type Projection } from "@/components/scheduler/WeekView";
 import { MonthView } from "@/components/scheduler/MonthView";
 import { ListView, type ListTab } from "@/components/scheduler/ListView";
 import { PostComposer, type ComposerPrefill } from "@/components/scheduler/PostComposer";
+import { MediaLightbox } from "@/components/scheduler/MediaLightbox";
 import { BriefingPanel } from "@/components/scheduler/BriefingPanel";
 import { PostCardGhost } from "@/components/scheduler/PostCard";
 import { PlatformGlyph } from "@/components/scheduler/PlatformGlyph";
@@ -216,19 +217,120 @@ export default function Scheduler() {
   const retry = useRetryPosts();
   const remove = useDeletePosts();
 
-  // ---- Composer ----------------------------------------------------------
+  // ---- Composer & Visual Lightbox (history-backed so Browser Back returns to Calendar) ----
   const [composer, setComposer] = useState<{ open: boolean; post: SchedulerPost | null; at: Date | null; prefill: ComposerPrefill | null }>({
     open: false,
     post: null,
     at: null,
     prefill: null,
   });
-  const openComposer = useCallback((opts: { post?: SchedulerPost; at?: Date; prefill?: ComposerPrefill } = {}) => {
-    setComposer({ open: true, post: opts.post ?? null, at: opts.at ?? null, prefill: opts.prefill ?? null });
+  const composerPushedRef = useRef(false);
+  const openComposer = useCallback(
+    (opts: { post?: SchedulerPost; at?: Date; prefill?: ComposerPrefill; pushHistory?: boolean } = {}) => {
+      const shouldPush = opts.pushHistory !== false && !composerPushedRef.current;
+      if (shouldPush) {
+        composerPushedRef.current = true;
+        setParams(
+          (p) => {
+            p.set("open", opts.post ? opts.post.key : "new");
+            return p;
+          },
+          { replace: false },
+        );
+      } else if (composerPushedRef.current) {
+        setParams(
+          (p) => {
+            p.set("open", opts.post ? opts.post.key : "new");
+            return p;
+          },
+          { replace: true },
+        );
+      }
+      setComposer({ open: true, post: opts.post ?? null, at: opts.at ?? null, prefill: opts.prefill ?? null });
+    },
+    [setParams],
+  );
+  const closeComposer = useCallback(() => {
+    setComposer((c) => ({ ...c, open: false }));
+    if (composerPushedRef.current) {
+      composerPushedRef.current = false;
+      navigate(-1);
+    } else if (params.has("open")) {
+      setParams((p) => { p.delete("open"); return p; }, { replace: true });
+    }
+  }, [navigate, params, setParams]);
+
+  const [lightboxMedia, setLightboxMedia] = useState<Media | null>(null);
+  const lightboxPushedRef = useRef(false);
+  const openMedia = useCallback(
+    (post: SchedulerPost) => {
+      if (post.media.images.length > 0 || post.media.video) {
+        if (!lightboxPushedRef.current) {
+          lightboxPushedRef.current = true;
+          setParams(
+            (p) => {
+              p.set("visual", post.key);
+              return p;
+            },
+            { replace: false },
+          );
+        }
+        setLightboxMedia(post.media);
+      }
+    },
+    [setParams],
+  );
+  const closeMedia = useCallback(() => {
+    setLightboxMedia(null);
+    if (lightboxPushedRef.current) {
+      lightboxPushedRef.current = false;
+      navigate(-1);
+    } else if (params.has("visual")) {
+      setParams((p) => { p.delete("visual"); return p; }, { replace: true });
+    }
+  }, [navigate, params, setParams]);
+
+  // Close composer / lightbox when the user hits Browser Back (param transitions from set -> cleared).
+  const openParam = params.get("open");
+  const visualParam = params.get("visual");
+  const prevOpenParam = useRef(openParam);
+  const prevVisualParam = useRef(visualParam);
+  useEffect(() => {
+    const had = prevOpenParam.current;
+    prevOpenParam.current = openParam;
+    if (had && !openParam && composer.open && composerPushedRef.current) {
+      composerPushedRef.current = false;
+      setComposer((c) => ({ ...c, open: false }));
+    }
+  }, [openParam, composer.open]);
+  useEffect(() => {
+    const had = prevVisualParam.current;
+    prevVisualParam.current = visualParam;
+    if (had && !visualParam && lightboxMedia && lightboxPushedRef.current) {
+      lightboxPushedRef.current = false;
+      setLightboxMedia(null);
+    }
+  }, [visualParam, lightboxMedia]);
+
+  // Strip orphaned ?open / ?visual params if returning from a subpage (e.g. /jobs/:id).
+  useEffect(() => {
+    if ((params.has("open") && !composer.open) || (params.has("visual") && !lightboxMedia)) {
+      setParams(
+        (p) => {
+          if (!composer.open) p.delete("open");
+          if (!lightboxMedia) p.delete("visual");
+          return p;
+        },
+        { replace: true },
+      );
+    }
+    // Only on initial mount.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
   useEffect(() => {
     if (params.get("compose") !== "1" || !canPublish) return;
-    openComposer();
+    openComposer({ pushHistory: false });
     setParams((current) => { current.delete("compose"); return current; }, { replace: true });
   }, [canPublish, openComposer, params, setParams]);
   // A published post's stats keep updating while it's open: show the latest copy of it.
@@ -288,7 +390,7 @@ export default function Scheduler() {
   // ---- Keyboard shortcuts ------------------------------------------------
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (composer.open || isTyping(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (composer.open || lightboxMedia || isTyping(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
       const k = e.key.toLowerCase();
       if (k === "c") { e.preventDefault(); openComposer(); }
       else if (k === "t") setAnchor(new Date());
@@ -464,6 +566,7 @@ export default function Scheduler() {
                       heatPlatforms={heatPlatforms}
                       showHeat={!!dragging}
                       onOpen={(post) => openComposer({ post })}
+                      onOpenMedia={openMedia}
                       onCreate={(at) => openComposer({ at })}
                       onOpenAutopilot={(id) => navigate(`/autopilots/${id}`)}
                       selectedKey={composer.open ? composer.post?.key : null}
@@ -494,6 +597,7 @@ export default function Scheduler() {
                       lists={lists}
                       accountsById={accountsById}
                       onOpen={(post) => openComposer({ post })}
+                      onOpenMedia={openMedia}
                       onCreate={() => openComposer()}
                       onApprove={(ps) => approve.mutate(ps)}
                       onRetry={(ps) => retry.mutate(ps)}
@@ -522,7 +626,9 @@ export default function Scheduler() {
 
       <PostComposer
         open={composer.open}
-        onOpenChange={(open) => setComposer((c) => ({ ...c, open }))}
+        onOpenChange={(open) => {
+          if (!open) closeComposer();
+        }}
         post={composerPost}
         initialAt={composer.at}
         prefill={composer.prefill}
@@ -531,6 +637,14 @@ export default function Scheduler() {
         replacedBy={replacedBy}
         busy={busy}
         onDuplicate={(prefill) => openComposer({ prefill })}
+      />
+
+      <MediaLightbox
+        open={!!lightboxMedia}
+        onOpenChange={(open) => {
+          if (!open) closeMedia();
+        }}
+        media={lightboxMedia}
       />
 
     </AppLayout>

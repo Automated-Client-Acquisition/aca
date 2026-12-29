@@ -45,28 +45,65 @@ export function StatusIcon({ post, className }: { post: SchedulerPost; className
   return null;
 }
 
-function Thumb({ post, className }: { post: SchedulerPost; className?: string }) {
+function Thumb({
+  post,
+  className,
+  onOpenMedia,
+}: {
+  post: SchedulerPost;
+  className?: string;
+  onOpenMedia?: (post: SchedulerPost) => void;
+}) {
   const src = post.media.images[0];
-  if (src) return <img src={src} alt="" loading="lazy" className={cn("rounded object-cover", className)} />;
-  if (post.media.video) {
-    return (
-      <span className={cn("grid place-items-center rounded bg-foreground/80 text-background", className)}>
-        <Film className="h-3 w-3" />
-      </span>
-    );
+  if (!src && !post.media.video) return null;
+  const content = src ? (
+    <img src={src} alt="" loading="lazy" className="h-full w-full rounded object-cover" />
+  ) : (
+    <span className="grid h-full w-full place-items-center rounded bg-foreground/80 text-background">
+      <Film className="h-3 w-3" />
+    </span>
+  );
+  if (!onOpenMedia) {
+    return <span className={cn("block overflow-hidden rounded", className)}>{content}</span>;
   }
-  return null;
+  return (
+    <span
+      role="button"
+      tabIndex={0}
+      aria-label="Open visual"
+      title="Open visual"
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        e.stopPropagation();
+        onOpenMedia(post);
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          e.stopPropagation();
+          onOpenMedia(post);
+        }
+      }}
+      className={cn(
+        "block cursor-zoom-in overflow-hidden rounded ring-1 ring-transparent transition-all hover:scale-105 hover:ring-primary/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        className,
+      )}
+    >
+      {content}
+    </span>
+  );
 }
 
 interface PostCardProps {
   post: SchedulerPost;
   variant: "week" | "month";
   onOpen: (post: SchedulerPost) => void;
+  onOpenMedia?: (post: SchedulerPost) => void;
   selected?: boolean;
 }
 
 /** A post on the calendar. Drafts, scheduled and failed posts can be dragged to a new time. */
-export function PostCard({ post, variant, onOpen, selected }: PostCardProps) {
+export function PostCard({ post, variant, onOpen, onOpenMedia, selected }: PostCardProps) {
   const draggable = isEditable(post);
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({ id: `post:${post.key}`, data: { post }, disabled: !draggable });
   const accent = ruleFor(post.platforms[0]).color;
@@ -78,8 +115,8 @@ export function PostCard({ post, variant, onOpen, selected }: PostCardProps) {
       <button
         ref={setNodeRef}
         type="button"
-        {...listeners}
-        {...attributes}
+        {...(draggable ? listeners : {})}
+        {...(draggable ? attributes : {})}
         onClick={(e) => {
           e.stopPropagation();
           onOpen(post);
@@ -105,8 +142,8 @@ export function PostCard({ post, variant, onOpen, selected }: PostCardProps) {
     <button
       ref={setNodeRef}
       type="button"
-      {...listeners}
-      {...attributes}
+      {...(draggable ? listeners : {})}
+      {...(draggable ? attributes : {})}
       onClick={(e) => {
         e.stopPropagation();
         onOpen(post);
@@ -129,7 +166,7 @@ export function PostCard({ post, variant, onOpen, selected }: PostCardProps) {
       </span>
       <span className="flex min-w-0 items-start gap-1.5">
         <span className={cn("line-clamp-2 min-w-0 flex-1 text-[11.5px] leading-snug", post.status === "open" ? "text-muted-foreground" : "text-foreground/85")}>{firstLine}</span>
-        <Thumb post={post} className="h-7 w-7 shrink-0" />
+        <Thumb post={post} className="h-7 w-7 shrink-0" onOpenMedia={onOpenMedia} />
       </span>
       <StatsLine post={post} />
     </button>

@@ -6,6 +6,7 @@ import {
   FileText,
   Globe,
   Heart,
+  Maximize2,
   MessageCircle,
   MoreHorizontal,
   Music2,
@@ -30,6 +31,8 @@ interface PreviewProps {
   format?: PostFormat;
   /** LinkedIn turns several pictures into one PDF document (GHL and native alike). False shows them as a grid. */
   linkedinDocument?: boolean;
+  /** Open the visual (image at index, or video) in a full-size viewer. */
+  onOpenMedia?: (index?: number) => void;
 }
 
 /** The account's @handle as the feed prints it: its username when known, else its name squeezed. */
@@ -69,11 +72,47 @@ function FoldedText({
 }
 
 /** `natural` shows a lone picture at its own shape, as LinkedIn does with a 4:5 post, instead of cropping it to `aspect`. */
-function MediaGrid({ media, rounded = "rounded-none", aspect = "aspect-[4/3]", natural = false }: { media: Media; rounded?: string; aspect?: string; natural?: boolean }) {
+function MediaGrid({
+  media,
+  rounded = "rounded-none",
+  aspect = "aspect-[4/3]",
+  natural = false,
+  onOpenMedia,
+}: {
+  media: Media;
+  rounded?: string;
+  aspect?: string;
+  natural?: boolean;
+  onOpenMedia?: (index?: number) => void;
+}) {
   if (media.video) {
+    const frameClass = cn(
+      "relative grid w-full place-items-center overflow-hidden bg-black",
+      !natural && aspect,
+      rounded,
+    );
+    const videoClass = cn(
+      "w-full opacity-90",
+      natural ? "block h-auto max-h-[520px] object-contain" : "h-full object-cover",
+    );
+    if (onOpenMedia) {
+      return (
+        <button
+          type="button"
+          onClick={() => onOpenMedia(0)}
+          aria-label="Open video preview"
+          className={cn("group cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring", frameClass)}
+        >
+          <video src={media.video} className={cn(videoClass, "transition-opacity group-hover:opacity-100")} muted playsInline preload="metadata" />
+          <span className="absolute grid h-12 w-12 place-items-center rounded-full bg-black/55 text-white transition-transform group-hover:scale-105 group-hover:bg-black/75">
+            <Play className="ml-0.5 h-5 w-5 fill-current" />
+          </span>
+        </button>
+      );
+    }
     return (
-      <div className={cn("relative grid w-full place-items-center overflow-hidden bg-black", aspect, rounded)}>
-        <video src={media.video} className="h-full w-full object-cover opacity-90" muted playsInline preload="metadata" />
+      <div className={frameClass}>
+        <video src={media.video} className={videoClass} muted playsInline preload="metadata" />
         <span className="absolute grid h-12 w-12 place-items-center rounded-full bg-black/55 text-white">
           <Play className="ml-0.5 h-5 w-5 fill-current" />
         </span>
@@ -82,15 +121,48 @@ function MediaGrid({ media, rounded = "rounded-none", aspect = "aspect-[4/3]", n
   }
   const imgs = media.images;
   if (!imgs.length) return null;
-  if (imgs.length === 1) return <img src={imgs[0]} alt="" className={cn("w-full", natural ? "h-auto" : cn("object-cover", aspect), rounded)} />;
+  if (imgs.length === 1) {
+    if (onOpenMedia) {
+      return (
+        <button
+          type="button"
+          onClick={() => onOpenMedia(0)}
+          aria-label="Open visual preview"
+          className={cn("group relative block w-full cursor-zoom-in overflow-hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring", rounded)}
+        >
+          <img src={imgs[0]} alt="" className={cn("w-full", natural ? "h-auto" : cn("object-cover", aspect))} />
+          <span className="pointer-events-none absolute bottom-2 right-2 grid h-7 w-7 place-items-center rounded-full bg-black/60 text-white opacity-0 transition-opacity group-hover:opacity-100">
+            <Maximize2 className="h-3.5 w-3.5" />
+          </span>
+        </button>
+      );
+    }
+    return <img src={imgs[0]} alt="" className={cn("w-full", natural ? "h-auto" : cn("object-cover", aspect), rounded)} />;
+  }
   const shown = imgs.slice(0, 4);
   return (
     <div className={cn("grid w-full gap-0.5 overflow-hidden", aspect, rounded, shown.length === 2 ? "grid-cols-2" : "grid-cols-2 grid-rows-2")}>
       {shown.map((src, i) => (
         <div key={src + i} className={cn("relative overflow-hidden", shown.length === 3 && i === 0 && "row-span-2")}>
-          <img src={src} alt="" className="h-full w-full object-cover" />
-          {i === 3 && imgs.length > 4 && (
-            <span className="absolute inset-0 grid place-items-center bg-black/50 text-lg font-semibold text-white">+{imgs.length - 4}</span>
+          {onOpenMedia ? (
+            <button
+              type="button"
+              onClick={() => onOpenMedia(i)}
+              aria-label={`Open image ${i + 1}`}
+              className="group block h-full w-full cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            >
+              <img src={src} alt="" className="h-full w-full object-cover" />
+              {i === 3 && imgs.length > 4 && (
+                <span className="absolute inset-0 grid place-items-center bg-black/50 text-lg font-semibold text-white">+{imgs.length - 4}</span>
+              )}
+            </button>
+          ) : (
+            <>
+              <img src={src} alt="" className="h-full w-full object-cover" />
+              {i === 3 && imgs.length > 4 && (
+                <span className="absolute inset-0 grid place-items-center bg-black/50 text-lg font-semibold text-white">+{imgs.length - 4}</span>
+              )}
+            </>
           )}
         </div>
       ))}
@@ -111,6 +183,7 @@ function Carousel({
   label = "picture",
   arrowsAt = "top-1/2",
   onIndex,
+  onOpenMedia,
 }: {
   images: string[];
   /** Size of the frame, e.g. "aspect-[4/5]" or "h-full". */
@@ -124,6 +197,7 @@ function Carousel({
   arrowsAt?: string;
   /** For a feed that draws its own dots (Instagram's sit in the action row). */
   onIndex?: (index: number) => void;
+  onOpenMedia?: (index?: number) => void;
 }) {
   const track = useRef<HTMLDivElement>(null);
   const [index, setIndex] = useState(0);
@@ -158,16 +232,33 @@ function Carousel({
   );
 
   return (
-    <div className={cn("relative w-full", className)}>
+    <div className={cn("group relative w-full", className)}>
       <div
         ref={track}
         onScroll={onScroll}
         className="flex h-full w-full snap-x snap-mandatory overflow-x-auto overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
         {images.map((src, i) => (
-          <img key={src + i} src={src} alt="" draggable={false} className="h-full w-full shrink-0 snap-center object-cover" />
+          <img
+            key={src + i}
+            src={src}
+            alt=""
+            draggable={false}
+            onClick={onOpenMedia ? () => onOpenMedia(i) : undefined}
+            className={cn("h-full w-full shrink-0 snap-center object-cover", onOpenMedia && "cursor-zoom-in")}
+          />
         ))}
       </div>
+      {onOpenMedia && (
+        <button
+          type="button"
+          onClick={() => onOpenMedia(index)}
+          aria-label="Open visual preview"
+          className="absolute left-2 top-2 grid h-7 w-7 place-items-center rounded-full bg-black/60 text-white opacity-0 transition-opacity hover:bg-black/80 group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+        >
+          <Maximize2 className="h-3.5 w-3.5" />
+        </button>
+      )}
       {index > 0 && (
         <button type="button" onClick={() => step(-1)} className={cn(arrow, "left-2")} aria-label={`Previous ${label}`}>
           <ChevronLeft className="h-4 w-4" />
@@ -193,19 +284,19 @@ function Carousel({
 }
 
 /** GHL posts several pictures to LinkedIn as a PDF document: one page at a time, swipeable. */
-function LinkedInDocument({ images, title }: { images: string[]; title: string }) {
+function LinkedInDocument({ images, title, onOpenMedia }: { images: string[]; title: string; onOpenMedia?: (index?: number) => void }) {
   return (
     <div className="bg-zinc-100 dark:bg-zinc-800">
       <div className="flex items-center gap-1.5 px-3 py-1.5 text-[11px] text-zinc-600 dark:text-zinc-300">
         <FileText className="h-3.5 w-3.5" />
         <span className="truncate">{title || "Document"} · {images.length} pages</span>
       </div>
-      <Carousel images={images} className="aspect-[4/5]" arrows="dark" counter="bottom" dots={false} label="page" />
+      <Carousel images={images} className="aspect-[4/5]" arrows="dark" counter="bottom" dots={false} label="page" onOpenMedia={onOpenMedia} />
     </div>
   );
 }
 
-function LinkedInPreview({ caption, media, accountName, avatarUrl, firstComment, linkedinDocument = true }: PreviewProps) {
+function LinkedInPreview({ caption, media, accountName, avatarUrl, firstComment, linkedinDocument = true, onOpenMedia }: PreviewProps) {
   return (
     <div className="overflow-hidden rounded-lg border bg-white text-[13px] text-[#191919] shadow-sm dark:bg-zinc-900 dark:text-zinc-100">
       <div className="flex items-start gap-2 p-3 pb-2">
@@ -217,7 +308,7 @@ function LinkedInPreview({ caption, media, accountName, avatarUrl, firstComment,
         <MoreHorizontal className="h-4 w-4 text-zinc-500" />
       </div>
       <FoldedText text={caption} fold={ruleFor("linkedin").fold} className="px-3 pb-2 leading-snug" />
-      {linkedinDocument && !media.video && media.images.length > 1 ? <LinkedInDocument images={media.images} title={caption.split("\n")[0]} /> : <MediaGrid media={media} natural />}
+      {linkedinDocument && !media.video && media.images.length > 1 ? <LinkedInDocument images={media.images} title={caption.split("\n")[0]} onOpenMedia={onOpenMedia} /> : <MediaGrid media={media} natural onOpenMedia={onOpenMedia} />}
       <div className="flex justify-around border-t px-2 py-1.5 text-[12px] font-medium text-zinc-500">
         {[[ThumbsUp, "Like"], [MessageCircle, "Comment"], [Repeat2, "Repost"], [Send, "Send"]].map(([Icon, label]) => {
           const I = Icon as typeof ThumbsUp;
@@ -234,7 +325,7 @@ function LinkedInPreview({ caption, media, accountName, avatarUrl, firstComment,
   );
 }
 
-function XPreview({ caption, media, accountName, avatarUrl, handle }: PreviewProps) {
+function XPreview({ caption, media, accountName, avatarUrl, handle, onOpenMedia }: PreviewProps) {
   const cut = xMeasure(caption).overflowAt ?? caption.length;
   return (
     <div className="flex gap-3 rounded-lg border bg-white p-3 text-[14px] text-[#0f1419] shadow-sm dark:bg-black dark:text-zinc-100">
@@ -250,7 +341,7 @@ function XPreview({ caption, media, accountName, avatarUrl, handle }: PreviewPro
         </p>
         {(media.images.length > 0 || media.video) && (
           <div className="mt-2 overflow-hidden rounded-2xl border">
-            <MediaGrid media={{ images: media.images.slice(0, 4), video: media.video }} aspect="aspect-video" />
+            <MediaGrid media={{ images: media.images.slice(0, 4), video: media.video }} aspect="aspect-video" onOpenMedia={onOpenMedia} />
           </div>
         )}
         <div className="mt-2 flex max-w-[300px] justify-between text-zinc-500">
@@ -261,7 +352,7 @@ function XPreview({ caption, media, accountName, avatarUrl, handle }: PreviewPro
   );
 }
 
-function InstagramPreview({ caption, media, accountName, avatarUrl, handle: rawHandle, firstComment }: PreviewProps) {
+function InstagramPreview({ caption, media, accountName, avatarUrl, handle: rawHandle, firstComment, onOpenMedia }: PreviewProps) {
   const handle = toHandle(rawHandle, accountName);
   const hasMedia = media.images.length > 0 || !!media.video;
   const carousel = !media.video && media.images.length > 1;
@@ -278,9 +369,9 @@ function InstagramPreview({ caption, media, accountName, avatarUrl, handle: rawH
         <MoreHorizontal className="h-4 w-4" />
       </div>
       {carousel ? (
-        <Carousel images={media.images.slice(0, 20)} className="aspect-[4/5]" dots={false} onIndex={setSlide} />
+        <Carousel images={media.images.slice(0, 20)} className="aspect-[4/5]" dots={false} onIndex={setSlide} onOpenMedia={onOpenMedia} />
       ) : hasMedia ? (
-        <MediaGrid media={{ images: media.images.slice(0, 1), video: media.video }} aspect={media.video ? "aspect-[9/16] max-h-[520px]" : "aspect-[4/5]"} />
+        <MediaGrid media={{ images: media.images.slice(0, 1), video: media.video }} aspect={media.video ? "aspect-[9/16] max-h-[520px]" : "aspect-[4/5]"} onOpenMedia={onOpenMedia} />
       ) : (
         <div className="grid aspect-square place-items-center bg-gradient-to-br from-zinc-100 to-zinc-200 px-8 text-center text-xs text-zinc-500 dark:from-zinc-900 dark:to-zinc-800">
           Instagram needs a picture or video
@@ -317,7 +408,7 @@ function InstagramPreview({ caption, media, accountName, avatarUrl, handle: rawH
   );
 }
 
-function FacebookPreview({ caption, media, accountName, avatarUrl }: PreviewProps) {
+function FacebookPreview({ caption, media, accountName, avatarUrl, onOpenMedia }: PreviewProps) {
   return (
     <div className="overflow-hidden rounded-lg border bg-white text-[14px] text-[#050505] shadow-sm dark:bg-zinc-900 dark:text-zinc-100">
       <div className="flex items-center gap-2 p-3 pb-2">
@@ -329,7 +420,7 @@ function FacebookPreview({ caption, media, accountName, avatarUrl }: PreviewProp
         <MoreHorizontal className="h-5 w-5 text-zinc-500" />
       </div>
       <FoldedText text={caption} fold={ruleFor("facebook").fold} moreLabel="… See more" className="px-3 pb-2 leading-snug" />
-      <MediaGrid media={media} />
+      <MediaGrid media={media} onOpenMedia={onOpenMedia} />
       <div className="mx-3 flex justify-around border-t py-1.5 text-[13px] font-semibold text-zinc-500">
         <span className="flex items-center gap-1.5"><ThumbsUp className="h-4 w-4" />Like</span>
         <span className="flex items-center gap-1.5"><MessageCircle className="h-4 w-4" />Comment</span>
@@ -339,20 +430,43 @@ function FacebookPreview({ caption, media, accountName, avatarUrl }: PreviewProp
   );
 }
 
-function TikTokPreview({ caption, media, accountName, avatarUrl, handle }: PreviewProps) {
+function TikTokPreview({ caption, media, accountName, avatarUrl, handle, onOpenMedia }: PreviewProps) {
   const poster = media.images[0];
+  const hasSingleVisual = !!media.video || (media.images.length === 1 && !!poster);
   return (
-    <div className="relative mx-auto aspect-[9/16] w-full max-w-[260px] overflow-hidden rounded-2xl bg-black text-white shadow-lg">
+    <div className="group relative mx-auto aspect-[9/16] w-full max-w-[260px] overflow-hidden rounded-2xl bg-black text-white shadow-lg">
       {media.video ? (
-        <video src={media.video} className="h-full w-full object-cover" muted playsInline preload="metadata" />
+        <video
+          src={media.video}
+          onClick={onOpenMedia ? () => onOpenMedia(0) : undefined}
+          className={cn("h-full w-full object-cover", onOpenMedia && "cursor-pointer")}
+          muted
+          playsInline
+          preload="metadata"
+        />
       ) : media.images.length > 1 ? (
         <div className="absolute inset-0">
-          <Carousel images={media.images} className="h-full" dots={false} arrowsAt="top-[22%]" />
+          <Carousel images={media.images} className="h-full" dots={false} arrowsAt="top-[22%]" onOpenMedia={onOpenMedia} />
         </div>
       ) : poster ? (
-        <img src={poster} alt="" className="h-full w-full object-cover" />
+        <img
+          src={poster}
+          alt=""
+          onClick={onOpenMedia ? () => onOpenMedia(0) : undefined}
+          className={cn("h-full w-full object-cover", onOpenMedia && "cursor-zoom-in")}
+        />
       ) : (
         <div className="grid h-full place-items-center px-6 text-center text-xs text-white/60">TikTok needs a video or pictures</div>
+      )}
+      {onOpenMedia && hasSingleVisual && (
+        <button
+          type="button"
+          onClick={() => onOpenMedia(0)}
+          aria-label={media.video ? "Open video preview" : "Open visual preview"}
+          className="absolute right-2.5 top-2.5 z-10 grid h-7 w-7 place-items-center rounded-full bg-black/60 text-white opacity-0 transition-opacity hover:bg-black/80 group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+        >
+          {media.video ? <Play className="ml-0.5 h-3.5 w-3.5 fill-current" /> : <Maximize2 className="h-3.5 w-3.5" />}
+        </button>
       )}
       <div className="absolute bottom-24 right-2 flex flex-col items-center gap-4">
         <AccountAvatar name={accountName} avatarUrl={avatarUrl} platform="tiktok" size={36} />
@@ -367,7 +481,7 @@ function TikTokPreview({ caption, media, accountName, avatarUrl, handle }: Previ
   );
 }
 
-function GenericPreview({ platform, caption, media, accountName, avatarUrl }: PreviewProps) {
+function GenericPreview({ platform, caption, media, accountName, avatarUrl, onOpenMedia }: PreviewProps) {
   return (
     <div className="overflow-hidden rounded-lg border bg-card text-sm shadow-sm">
       <div className="flex items-center gap-2 p-3">
@@ -377,22 +491,44 @@ function GenericPreview({ platform, caption, media, accountName, avatarUrl }: Pr
           <div className="text-xs text-muted-foreground">{ruleFor(platform).label}</div>
         </div>
       </div>
-      <MediaGrid media={media} />
+      <MediaGrid media={media} onOpenMedia={onOpenMedia} />
       <FoldedText text={caption} fold={ruleFor(platform).fold} className="p-3 leading-snug" />
     </div>
   );
 }
 
 /** Instagram / Facebook Story: full-screen 9:16, no caption. */
-function StoryPreview({ platform, media, accountName, avatarUrl }: PreviewProps) {
+function StoryPreview({ platform, media, accountName, avatarUrl, onOpenMedia }: PreviewProps) {
   const poster = media.images[0];
   return (
-    <div className="relative mx-auto aspect-[9/16] w-full max-w-[260px] overflow-hidden rounded-2xl bg-black text-white shadow-lg">
+    <div className="group relative mx-auto aspect-[9/16] w-full max-w-[260px] overflow-hidden rounded-2xl bg-black text-white shadow-lg">
       {media.video ? (
-        <video src={media.video} className="h-full w-full object-cover" muted playsInline preload="metadata" />
+        <video
+          src={media.video}
+          onClick={onOpenMedia ? () => onOpenMedia(0) : undefined}
+          className={cn("h-full w-full object-cover", onOpenMedia && "cursor-pointer")}
+          muted
+          playsInline
+          preload="metadata"
+        />
       ) : poster ? (
-        <img src={poster} alt="" className="h-full w-full object-cover" />
+        <img
+          src={poster}
+          alt=""
+          onClick={onOpenMedia ? () => onOpenMedia(0) : undefined}
+          className={cn("h-full w-full object-cover", onOpenMedia && "cursor-zoom-in")}
+        />
       ) : null}
+      {onOpenMedia && (media.video || poster) && (
+        <button
+          type="button"
+          onClick={() => onOpenMedia(0)}
+          aria-label={media.video ? "Open video preview" : "Open visual preview"}
+          className="absolute right-2.5 top-4 z-10 grid h-7 w-7 place-items-center rounded-full bg-black/60 text-white opacity-0 transition-opacity hover:bg-black/80 group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+        >
+          {media.video ? <Play className="ml-0.5 h-3.5 w-3.5 fill-current" /> : <Maximize2 className="h-3.5 w-3.5" />}
+        </button>
+      )}
       <div className="absolute inset-x-2 top-2 h-0.5 rounded-full bg-white/40"><div className="h-full w-1/3 rounded-full bg-white" /></div>
       <div className="absolute left-3 top-4 flex items-center gap-2 text-[12px] font-semibold">
         <AccountAvatar name={accountName} avatarUrl={avatarUrl} platform={platform} size={28} />

@@ -55,22 +55,22 @@ function str(value: unknown): string | undefined {
 }
 
 /**
- * Company pages the account's member administers. Ids are LinkedIn's numeric organization ids.
- * The pages list carries no picture, so `withLogos` reads each page's company profile
- * (GET /linkedin/company/{id}, `public_picture_url`) in parallel; a failed lookup just leaves that page without one.
+ * Fetches company page logos (GET /linkedin/company/{id}) for pages missing one, three at a time.
+ * Logos already present in `knownLogos` skip the network call; failed lookups leave that page without one.
  */
-export async function listCompanyPagesV2(
-  client: V2Client, accountId: string, opts: { withLogos?: boolean; knownLogos?: Record<string, string> } = {},
+export async function fillPageLogosV2(
+  client: V2Client,
+  accountId: string,
+  listed: V2CompanyPage[],
+  knownLogos?: Record<string, string>,
 ): Promise<V2CompanyPage[]> {
-  const listed = await listCompanyPagesRaw(client, accountId);
-  if (!opts.withLogos) return listed;
-  // Logos cached by the caller skip the lookup.
-  const pages = listed.map((p) => (!p.avatar_url && opts.knownLogos?.[p.id] ? { ...p, avatar_url: opts.knownLogos[p.id] } : p));
+  const pages = listed.map((p) => (!p.avatar_url && knownLogos?.[p.id] ? { ...p, avatar_url: knownLogos[p.id] } : p));
+  if (pages.every((p) => p.avatar_url)) return pages;
   const logoOf = async (id: string): Promise<string | undefined> => {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         const profile = record(await client.get<unknown>(accountPath(accountId, `/linkedin/company/${encodeURIComponent(id)}`)));
-        return str(profile.public_picture_url);
+        return str(profile.public_picture_url) ?? str(profile.logo) ?? str(profile.picture_url);
       } catch {
         if (attempt === 0) await new Promise((r) => setTimeout(r, 700));
       }
@@ -87,6 +87,19 @@ export async function listCompanyPagesV2(
     }));
   }
   return out;
+}
+
+/**
+ * Company pages the account's member administers. Ids are LinkedIn's numeric organization ids.
+ * The pages list carries no picture, so `withLogos` reads each page's company profile
+ * (GET /linkedin/company/{id}, `public_picture_url`) in parallel; a failed lookup just leaves that page without one.
+ */
+export async function listCompanyPagesV2(
+  client: V2Client, accountId: string, opts: { withLogos?: boolean; knownLogos?: Record<string, string> } = {},
+): Promise<V2CompanyPage[]> {
+  const listed = await listCompanyPagesRaw(client, accountId);
+  if (!opts.withLogos) return listed;
+  return fillPageLogosV2(client, accountId, listed, opts.knownLogos);
 }
 
 async function listCompanyPagesRaw(client: V2Client, accountId: string): Promise<V2CompanyPage[]> {

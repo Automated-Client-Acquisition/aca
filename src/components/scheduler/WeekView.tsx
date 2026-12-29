@@ -39,12 +39,13 @@ interface CellProps {
   posts: SchedulerPost[];
   projections: Projection[];
   onOpen: (post: SchedulerPost) => void;
+  onOpenMedia?: (post: SchedulerPost) => void;
   onCreate: (at: Date) => void;
   onOpenAutopilot: (id: string) => void;
   selectedKey?: string | null;
 }
 
-function HourCell({ day, hour, now, heat, showHeat, posts, projections, onOpen, onCreate, onOpenAutopilot, selectedKey }: CellProps) {
+function HourCell({ day, hour, now, heat, showHeat, posts, projections, onOpen, onOpenMedia, onCreate, onOpenAutopilot, selectedKey }: CellProps) {
   const at = useMemo(() => new Date(day.getFullYear(), day.getMonth(), day.getDate(), hour, 0), [day, hour]);
   const past = at.getTime() + 3600_000 <= now.getTime();
   const { setNodeRef, isOver } = useDroppable({ id: `slot:${at.toISOString()}`, data: { at, granularity: "hour" }, disabled: past });
@@ -74,7 +75,7 @@ function HourCell({ day, hour, now, heat, showHeat, posts, projections, onOpen, 
       )}
       <div className="flex flex-col gap-1">
         {posts.map((p) => (
-          <PostCard key={p.key} post={p} variant="week" onOpen={onOpen} selected={selectedKey === p.key} />
+          <PostCard key={p.key} post={p} variant="week" onOpen={onOpen} onOpenMedia={onOpenMedia} selected={selectedKey === p.key} />
         ))}
         {projections.map((pr) => (
           <button
@@ -139,12 +140,13 @@ interface WeekViewProps {
   /** Tint the best hours; the page turns this on while a post is being dragged. */
   showHeat?: boolean;
   onOpen: (post: SchedulerPost) => void;
+  onOpenMedia?: (post: SchedulerPost) => void;
   onCreate: (at: Date) => void;
   onOpenAutopilot: (id: string) => void;
   selectedKey?: string | null;
 }
 
-export function WeekView({ days, posts, projections, heatPlatforms, showHeat = false, onOpen, onCreate, onOpenAutopilot, selectedKey }: WeekViewProps) {
+export function WeekView({ days, posts, projections, heatPlatforms, showHeat = false, onOpen, onOpenMedia, onCreate, onOpenAutopilot, selectedKey }: WeekViewProps) {
   const now = useNow();
   const scrollRef = useRef<HTMLDivElement>(null);
   const firstRowRef = useRef<HTMLDivElement>(null);
@@ -228,6 +230,7 @@ export function WeekView({ days, posts, projections, heatPlatforms, showHeat = f
                   posts={byCell.get(k) ?? []}
                   projections={projByCell.get(k) ?? []}
                   onOpen={onOpen}
+                  onOpenMedia={onOpenMedia}
                   onCreate={onCreate}
                   onOpenAutopilot={onOpenAutopilot}
                   selectedKey={selectedKey}

@@ -30,6 +30,12 @@
   <a href="https://www.automatedclientacquisition.com/pricing"><img src="https://img.shields.io/badge/hosted-%2467%2Fmonth-f2c351" alt="Hosted: $67/month"></a>
 </p>
 
+## Contribute to ACA
+
+[Pick a first issue](https://github.com/Automated-Client-Acquisition/aca/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) to improve CSV imports, calendar accessibility or self-hosting docs. Comment on the issue to let others know you're working on it.
+
+[Contribution guide](CONTRIBUTING.md) · [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md) · [Contributors](#contributors)
+
 ## Four subscriptions, one workspace
 
 Most outbound teams pay for a data-enrichment table, a cold email tool, a LinkedIn tool and a
@@ -275,6 +281,10 @@ bring your own mailboxes into warmup today, with tenant and mailbox ordering nex
 Issues and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first; your first pull
 request asks you to sign the [CLA](CLA.md). Report security problems privately, as described in
 [SECURITY.md](SECURITY.md).
+
+## Contributors
+
+Thanks to [@seguelaCedric](https://github.com/seguelaCedric) for maintaining ACA and to everyone testing self-hosted installs and reporting problems. Meet the [people whose changes have shipped](https://github.com/Automated-Client-Acquisition/aca/graphs/contributors).
 
 ## License
 
