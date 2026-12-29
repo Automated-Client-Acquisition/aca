@@ -123,6 +123,25 @@ docker compose --profile outreach --profile leads up -d    # plus company analys
 docker compose --profile all up -d                         # everything
 ```
 
+Check the workers came up healthy:
+
+```bash
+docker compose --profile outreach ps
+docker compose ps campaign-processor
+```
+
+The first command lists the outreach containers and their status; the second inspects one
+service (`campaign-processor` here — swap in any service name from `docker-compose.yml`, such
+as `sequence-sender`, `imap-poller`, `email-sequence-generator` or `tracking-proxy`). In the
+`STATUS` column:
+
+- `(health: starting)` — the container is up but its healthcheck (`GET /health` every 30s,
+  after a 40s start period) has not passed yet. Wait about a minute and check again.
+- `(healthy)` — `/health` is answering; the worker is ready.
+- `(unhealthy)` — the healthcheck failed three times in a row. Look at
+  `docker compose logs <service>` for the cause (missing `.env` values are the usual one),
+  fix it, then restart the service with `docker compose --profile outreach up -d <service>`.
+
 Every worker reads the root `.env`; each worker's block in `.env.example` lists what it needs, at
 least `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY`. Each one answers `GET /health`, and compose
 restarts any that stop answering.
