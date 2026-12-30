@@ -139,11 +139,15 @@ export function MediaLightbox({ open, onOpenChange, media, initialIndex = 0 }: M
                   type="button"
                   onClick={() => setIndex(i)}
                   aria-label={`View image ${i + 1}`}
-                  className={cn(
-                    "h-2 w-2 rounded-full transition-colors",
-                    i === index ? "bg-white" : "bg-white/40 hover:bg-white/70",
-                  )}
-                />
+                  className="grid h-6 w-6 place-items-center"
+                >
+                  <span
+                    className={cn(
+                      "h-2 w-2 rounded-full transition-colors",
+                      i === index ? "bg-white" : "bg-white/40 hover:bg-white/70",
+                    )}
+                  />
+                </button>
               ))}
             </div>
           )}
