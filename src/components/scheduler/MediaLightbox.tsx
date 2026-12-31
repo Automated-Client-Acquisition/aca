@@ -6,7 +6,8 @@ import { cn } from "@/lib/utils";
 
 interface MediaLightboxProps {
   open: boolean;
-  onOpenChange: (open: boolean) => void;
+  onOpenChange: (open: boolean) => void
+  ;
   media: Media | null;
   initialIndex?: number;
 }
