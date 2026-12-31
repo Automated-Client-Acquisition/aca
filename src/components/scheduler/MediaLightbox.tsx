@@ -6,7 +6,7 @@ import { cn } from "@/lib/utils";
 
 interface MediaLightboxProps {
   open: boolean;
-  onOpenChange: (open: boolean) => void;
+  onOpenChange: (open: boolean) => void  ;
   media: Media | null;
   initialIndex?: number;
 }
@@ -139,6 +139,7 @@ export function MediaLightbox({ open, onOpenChange, media, initialIndex = 0 }: M
                   type="button"
                   onClick={() => setIndex(i)}
                   aria-label={`View image ${i + 1}`}
+                  aria-current={i === index ? "true" : undefined }
                   className={cn(
                     "h-2 w-2 rounded-full transition-colors",
                     i === index ? "bg-white" : "bg-white/40 hover:bg-white/70",
